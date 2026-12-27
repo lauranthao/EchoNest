@@ -1,0 +1,7 @@
+import test from "node:test";import assert from "node:assert/strict";import {createServer} from "../src/server.js";
+async function withServer(run){const s=createServer({configRevision:"test"});await new Promise(r=>s.listen(0,"127.0.0.1",r));try{await run("http://127.0.0.1:"+s.address().port);}finally{await new Promise((r,j)=>s.close(e=>e?j(e):r()));}}
+test("health reports ok",async()=>withServer(async b=>{const r=await fetch(b+"/healthz");assert.equal(r.status,200);assert.equal((await r.json()).status,"ok");}));
+test("config returns revision and disabled commercial features",async()=>withServer(async b=>{const d=await(await fetch(b+"/v1/config")).json();assert.equal(d.revision,"test");assert.equal(d.features.subscriptions,false);}));
+test("telemetry allowlists events and does not echo submitted URLs",async()=>withServer(async b=>{const r=await fetch(b+"/v1/telemetry/playback",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"first_audio",durationMs:1200,streamURL:"secret"})});const d=await r.json();assert.equal(r.status,202);assert.equal(d.accepted,true);assert.equal(JSON.stringify(d).includes("secret"),false);}));
+test("unknown telemetry events are rejected",async()=>withServer(async b=>{const r=await fetch(b+"/v1/telemetry/playback",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({type:"dump"})});assert.equal(r.status,422);}));
+test("unknown routes return 404",async()=>withServer(async b=>assert.equal((await fetch(b+"/missing")).status,404)));
