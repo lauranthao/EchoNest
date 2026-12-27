@@ -105,6 +105,20 @@ final class PlaybackCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioStartupFailureIsNotReportedAsPlaying() async throws {
+        let player = PlaybackCoordinator(sources: [TestMusicSource()], engine: FailingAudioEngine())
+        let track = Track(sourceID: "test", sourceTrackID: "failed", title: "Broken", artist: "Artist")
+        do {
+            try await player.play(track)
+            XCTFail("A failed audio item must not enter the playing state.")
+        } catch {
+            XCTAssertTrue(error is AudioPlaybackEngineError)
+        }
+        let state = await player.stateMachine.state
+        XCTAssertEqual(state, .failed(trackID: track.id, reason: .invalidAudioResponse))
+    }
+
+    @MainActor
     func testInterruptionDuringResolutionPreventsLatePlayback() async throws {
         let source = SuspendedMusicSource()
         let engine = TestAudioEngine()
@@ -171,5 +185,15 @@ private final class TestAudioEngine: AudioPlaybackEngine {
     func play(url: URL) async throws { playCount += 1 }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }
+    func stop() {}
+}
+
+@MainActor
+private final class FailingAudioEngine: AudioPlaybackEngine {
+    func play(url: URL) async throws {
+        throw AudioPlaybackEngineError.itemFailed("fixture failure")
+    }
+    func pause() {}
+    func resume() {}
     func stop() {}
 }
