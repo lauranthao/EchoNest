@@ -1,6 +1,6 @@
 {
   "openapi": "3.1.0",
-  "info": { "title": "Soda Commercial API", "version": "1.0.0" },
+  "info": { "title": "EchoNest API", "version": "1.0.0" },
   "servers": [{ "url": "https://api.example.invalid" }],
   "paths": {
     "/healthz": {
