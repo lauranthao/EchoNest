@@ -68,18 +68,25 @@ public actor PlaybackCoordinator: Player {
 
     public func stop() async {
         activeAttempt = UUID()
+        resumeAfterInterruption = false
         await engine.stop()
         try? stateMachine.transition(to: .idle)
     }
 
     public func handleInterruptionBegan() async {
-        guard case let .playing(trackID) = stateMachine.state else {
+        switch stateMachine.state {
+        case let .playing(trackID):
+            resumeAfterInterruption = true
+            await engine.pause()
+            try? stateMachine.transition(to: .paused(trackID: trackID))
+        case let .preparing(trackID):
+            // Do not allow an in-flight resolver to start audio after an incoming call/Siri interruption.
             resumeAfterInterruption = false
-            return
+            activeAttempt = UUID()
+            try? stateMachine.transition(to: .failed(trackID: trackID, reason: .cancelled))
+        default:
+            resumeAfterInterruption = false
         }
-        resumeAfterInterruption = true
-        await engine.pause()
-        try? stateMachine.transition(to: .paused(trackID: trackID))
     }
 
     public func handleInterruptionEnded(shouldResume: Bool) async {

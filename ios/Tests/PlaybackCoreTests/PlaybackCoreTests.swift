@@ -74,6 +74,28 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertEqual(finalState, .paused(trackID: track.id))
         XCTAssertEqual(engine.resumeCount, 0)
     }
+
+    @MainActor
+    func testInterruptionDuringResolutionPreventsLatePlayback() async throws {
+        let source = SuspendedMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "slow", sourceTrackID: "3", title: "Slow", artist: "Artist")
+        let task = Task { try await player.play(track) }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await player.handleInterruptionBegan()
+        source.resume()
+        do {
+            try await task.value
+            XCTFail("The interrupted resolution must not start playback.")
+        } catch {
+            // Cancellation is expected after the resolver returns.
+        }
+        let finalState = await player.stateMachine.state
+        XCTAssertEqual(finalState, .failed(trackID: track.id, reason: .cancelled))
+        XCTAssertEqual(engine.playCount, 0)
+    }
 }
 
 private struct TestMusicSource: MusicSource {
@@ -84,11 +106,25 @@ private struct TestMusicSource: MusicSource {
     }
 }
 
+private actor SuspendedMusicSource: MusicSource {
+    nonisolated let id = "slow"
+    private var continuation: CheckedContinuation<URL, Never>?
+    func search(_ query: String) async throws -> [Track] { [] }
+    func streamURL(for track: Track) async throws -> URL {
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func resume() {
+        continuation?.resume(returning: URL(string: "https://example.test/audio")!)
+        continuation = nil
+    }
+}
+
 @MainActor
 private final class TestAudioEngine: AudioPlaybackEngine {
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
-    func play(url: URL) throws {}
+    private(set) var playCount = 0
+    func play(url: URL) throws { playCount += 1 }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }
     func stop() {}
