@@ -41,6 +41,17 @@ test("telemetry accepts allowlisted event without echoing sensitive fields", asy
   assert.equal(JSON.stringify(body).includes("must-not-be-echoed"), false);
 }));
 
+test("telemetry rejects non-object JSON payloads without a server error", async () => withServer(async base => {
+  for (const body of ["null", "[]", '"text"', "42"]) {
+    const response = await fetch(`${base}/v1/telemetry/playback`, {
+      method: "POST", headers: { "content-type": "application/json" }, body
+    });
+    const payload = await response.json();
+    assert.equal(response.status, 400, body);
+    assert.equal(payload.error, "invalid_payload_shape", body);
+  }
+}));
+
 test("telemetry rejects unknown events and malformed durations", async () => withServer(async base => {
   const unknown = await fetch(`${base}/v1/telemetry/playback`, json({ type: "account_dump" }));
   const invalid = await fetch(`${base}/v1/telemetry/playback`, json({ type: "first_audio", durationMs: -1 }));
