@@ -41,9 +41,9 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                 let message = item.error.map { String(describing: $0) } ?? "Unknown AVPlayerItem failure"
                 throw AudioPlaybackEngineError.itemFailed(message)
             case .unknown:
-                throw AVPlayerEngineError.readinessTimedOut
+                throw AudioPlaybackEngineError.readinessTimedOut
             @unknown default:
-                throw AVPlayerEngineError.itemFailed("Unsupported AVPlayerItem status")
+                throw AudioPlaybackEngineError.itemFailed("Unsupported AVPlayerItem status")
             }
         } catch {
             discard(candidate)
