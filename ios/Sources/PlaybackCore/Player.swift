@@ -99,6 +99,7 @@ public actor PlaybackCoordinator: Player {
         case let .preparing(trackID):
             resumeAfterInterruption = false
             activeAttempt = UUID()
+            await engine.stop()
             try? stateMachine.transition(to: .failed(trackID: trackID, reason: .cancelled))
         default:
             resumeAfterInterruption = false
