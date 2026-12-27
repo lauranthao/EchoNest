@@ -105,8 +105,8 @@ public actor UnifiedMusicLibrary {
             guard let variants = groups[key], !variants.isEmpty else { return nil }
             return LibraryTrack(variants: variants)
         }
-        let failed = indexedResults.compactMap { index, result in
-            result == nil ? sources[index].id : nil
+        let failed = indexedResults.compactMap { item in
+            item.1 == nil ? sources[item.0].id : nil
         }
         return LibrarySearchResponse(
             tracks: merged,
