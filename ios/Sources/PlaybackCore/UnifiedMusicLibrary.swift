@@ -37,6 +37,20 @@ public enum LibrarySearchError: Error, Equatable, Sendable {
     case allSourcesFailed
 }
 
+public struct LibrarySearchResponse: Equatable, Sendable {
+    public let tracks: [LibraryTrack]
+    public let searchedSourceIDs: [String]
+    public let failedSourceIDs: [String]
+
+    public var isPartial: Bool { !failedSourceIDs.isEmpty }
+
+    public init(tracks: [LibraryTrack], searchedSourceIDs: [String], failedSourceIDs: [String]) {
+        self.tracks = tracks
+        self.searchedSourceIDs = searchedSourceIDs
+        self.failedSourceIDs = failedSourceIDs
+    }
+}
+
 /// Searches all configured MusicSource adapters concurrently and merges duplicate recordings.
 /// A failed source does not hide successful results from the other sources.
 public actor UnifiedMusicLibrary {
@@ -49,8 +63,14 @@ public actor UnifiedMusicLibrary {
     }
 
     public func search(_ query: String) async throws -> [LibraryTrack] {
+        try await searchDetailed(query).tracks
+    }
+
+    public func searchDetailed(_ query: String) async throws -> LibrarySearchResponse {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return [] }
+        guard !normalized.isEmpty else {
+            return LibrarySearchResponse(tracks: [], searchedSourceIDs: [], failedSourceIDs: [])
+        }
         guard !sources.isEmpty else { throw LibrarySearchError.noSources }
 
         let searchID = UUID()
@@ -67,9 +87,9 @@ public actor UnifiedMusicLibrary {
             for await result in group { collected.append(result) }
             return collected.sorted { $0.0 < $1.0 }
         }
-        let successfulResults = indexedResults.compactMap(\.1)
 
         guard activeSearchID == searchID else { throw CancellationError() }
+        let successfulResults = indexedResults.compactMap(\.1)
         guard !successfulResults.isEmpty else { throw LibrarySearchError.allSourcesFailed }
 
         var groups: [String: [Track]] = [:]
@@ -81,12 +101,19 @@ public actor UnifiedMusicLibrary {
             if groups[key] == nil { order.append(key); groups[key] = [] }
             groups[key, default: []].append(track)
         }
-        return order.compactMap { key in
+        let merged = order.compactMap { key -> LibraryTrack? in
             guard let variants = groups[key], !variants.isEmpty else { return nil }
             return LibraryTrack(variants: variants)
         }
+        let failed = indexedResults.compactMap { index, result in
+            result == nil ? sources[index].id : nil
+        }
+        return LibrarySearchResponse(
+            tracks: merged,
+            searchedSourceIDs: sources.map(\.id),
+            failedSourceIDs: failed
+        )
     }
-
     private static func recordingKey(_ track: Track) -> String {
         [track.title, track.artist, track.album ?? ""]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
