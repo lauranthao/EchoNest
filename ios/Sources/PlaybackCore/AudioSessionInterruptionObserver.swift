@@ -18,11 +18,15 @@ public final class AudioSessionInterruptionObserver {
                   let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
             switch type {
             case .began:
-                Task { await self?.player.handleInterruptionBegan() }
+                Task { @MainActor [weak self] in
+                    await self?.player.handleInterruptionBegan()
+                }
             case .ended:
                 let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-                Task { await self?.player.handleInterruptionEnded(shouldResume: options.contains(.shouldResume)) }
+                Task { @MainActor [weak self] in
+                    await self?.player.handleInterruptionEnded(shouldResume: options.contains(.shouldResume))
+                }
             @unknown default:
                 break
             }
