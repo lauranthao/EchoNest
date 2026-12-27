@@ -34,7 +34,9 @@ public struct RootView: View {
                     .padding(.bottom, 4)
             }
         }
-        .sheet(isPresented: $showPlayer) { PlayerView(model: model) }
+        .sheet(isPresented: $showPlayer) {
+            PlayerView(model: model).presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showSettings) { SettingsView(model: model) }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
@@ -247,6 +249,7 @@ public struct PlayerView: View {
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var scrubValue: Double?
+    @Environment(\.dismiss) private var dismiss
     public init(model: AppModel) { self.model = model }
 
     public var body: some View {
@@ -255,6 +258,16 @@ public struct PlayerView: View {
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
             VStack(spacing: 18) {
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("关闭播放页")
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
                 if showLyrics, let lyrics = model.lyrics {
                     LyricsView(lyrics: lyrics, currentTime: model.position) { time in
                         Task { await model.seek(to: time) }
@@ -418,6 +431,7 @@ struct QueueView: View {
 struct HomeView: View {
     @ObservedObject var model: AppModel
     @Binding var showSettings: Bool
+    @State private var importing = false
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -489,23 +503,54 @@ struct HomeView: View {
                     }
                     if model.albums.isEmpty && model.playlists.isEmpty && model.recent.isEmpty
                         && model.localTracks.isEmpty {
-                        EmptyState(icon: "music.note.house", title: "EchoNest",
-                                   message: model.hasServer
-                                       ? "服务器里还没有专辑，导入本地歌曲或搜索试试"
-                                       : "在设置里连接你的音乐服务器，或在资料库导入本地歌曲")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
+                        VStack(spacing: 16) {
+                            EmptyState(icon: "music.note.house", title: "EchoNest",
+                                       message: model.hasServer
+                                           ? "服务器里还没有专辑，导入本地歌曲或搜索试试"
+                                           : "连接你的音乐服务器，或导入本地歌曲，开始听")
+                            if !model.hasServer {
+                                Button {
+                                    showSettings = true
+                                } label: {
+                                    Label("连接音乐服务器", systemImage: "server.rack")
+                                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                            Button {
+                                importing = true
+                            } label: {
+                                Label("导入本地歌曲或文件夹", systemImage: "folder")
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(.horizontal, 32)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
                     }
                 }
                 .padding(.vertical, 16)
             }
             .navigationTitle("主页")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape")
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("设置")
                 }
             }
             .refreshable { await model.refreshLibrary() }
+            .fileImporter(isPresented: $importing,
+                          allowedContentTypes: [.audio, .folder, .plainText,
+                                                UTType(filenameExtension: "lrc") ?? .data],
+                          allowsMultipleSelection: true) { result in
+                if case let .success(urls) = result {
+                    Task { await model.importLocal(urls) }
+                }
+            }
         }
     }
     private func sectionTitle(_ text: String) -> some View {
@@ -583,12 +628,13 @@ struct DiscoverView: View {
                                    message: model.hasServer
                                        ? "下拉刷新，或往服务器里加些歌"
                                        : "连接服务器后这里会有随机推荐，本地歌曲在资料库")
-                            .frame(maxWidth: .infinity).padding(.top, 60)
+                            .frame(maxWidth: .infinity).padding(.top, 40)
                     }
                 }
                 .padding(.vertical, 16)
             }
             .navigationTitle("发现")
+            .navigationBarTitleDisplayMode(.large)
             .refreshable { await model.refreshLibrary() }
         }
     }
@@ -700,6 +746,12 @@ struct AlbumsListView: View {
             }
         }
         .navigationTitle("专辑")
+        .overlay {
+            if model.allAlbums.isEmpty {
+                EmptyState(icon: "opticaldisc", title: "还没有专辑",
+                           message: "连接服务器或导入本地歌曲后这里会出现")
+            }
+        }
     }
 }
 
@@ -871,6 +923,7 @@ struct SearchView: View {
                 }
             }
             .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.large)
             .searchable(text: $query, prompt: "歌名、歌手或专辑")
             .onSubmit(of: .search) { Task { await model.search(query) } }
             .overlay {
@@ -878,6 +931,7 @@ struct SearchView: View {
                     && model.searchArtists.isEmpty && !model.isSearching {
                     EmptyState(icon: "magnifyingglass", title: "搜你的服务器和本地歌曲",
                                message: model.errorMessage ?? "输入歌名回车搜索，本地和服务器一起搜")
+                        .allowsHitTesting(false)
                 }
             }
         }
@@ -923,8 +977,11 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("资料库")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                Button { importing = true } label: { Label("导入", systemImage: "plus") }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { importing = true } label: { Label("导入", systemImage: "plus") }
+                }
             }
             .fileImporter(isPresented: $importing,
                           allowedContentTypes: [.audio, .folder, .plainText,
@@ -1101,7 +1158,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 3").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 4").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
