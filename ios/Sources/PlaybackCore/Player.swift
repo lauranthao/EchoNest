@@ -45,16 +45,15 @@ public actor PlaybackCoordinator: Player {
         activeAttempt = attempt
         queue.play(track)
         try stateMachine.transition(to: .preparing(trackID: track.id))
+        await engine.stop()
+        guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
             let url = try await source.streamURL(for: track)
             try Task.checkCancellation()
             guard activeAttempt == attempt else { throw CancellationError() }
             try await engine.play(url: url)
-            guard activeAttempt == attempt else {
-                await engine.stop()
-                throw CancellationError()
-            }
+            guard activeAttempt == attempt else { throw CancellationError() }
             try stateMachine.transition(to: .playing(trackID: track.id))
         } catch {
             guard activeAttempt == attempt else { throw error }
