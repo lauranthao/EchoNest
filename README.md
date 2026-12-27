@@ -1,4 +1,4 @@
-# Soda Commercial
+# EchoNest
 
 A clean-room commercial music application foundation, developed independently from the legacy Soda app.
 
