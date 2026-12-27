@@ -1,25 +1,25 @@
-name: SodaCommercial
+name: EchoNest
 options:
   bundleIdPrefix: com.haostudio
   deploymentTarget:
     iOS: "16.0"
 packages:
-  SodaCommercialCore:
+  EchoNestCore:
     path: .
 targets:
-  SodaCommercial:
+  EchoNest:
     type: application
     platform: iOS
     sources:
       - App
     dependencies:
-      - package: SodaCommercialCore
+      - package: EchoNestCore
         product: SodaAppUI
     info:
       path: App/Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.haostudio.soda-commercial
+        PRODUCT_BUNDLE_IDENTIFIER: com.haostudio.echonest
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.9"

@@ -2,7 +2,7 @@ import SwiftUI
 import SodaAppUI
 
 @main
-struct SodaCommercialApp: App {
+struct EchoNestApp: App {
     var body: some Scene {
         WindowGroup { RootView() }
     }

@@ -19,7 +19,7 @@ public actor SubsonicMusicSource: MusicSource {
         username: String,
         password: String,
         session: URLSession = .shared,
-        clientName: String = "SodaCommercial",
+        clientName: String = "EchoNest",
         apiVersion: String = "1.16.1"
     ) throws {
         guard let scheme = baseURL.scheme?.lowercased(),
@@ -45,7 +45,7 @@ public actor SubsonicMusicSource: MusicSource {
         serverID: String,
         credentialStore: SubsonicCredentialStore,
         session: URLSession = .shared,
-        clientName: String = "SodaCommercial",
+        clientName: String = "EchoNest",
         apiVersion: String = "1.16.1"
     ) async throws -> SubsonicMusicSource {
         guard let credentials = try await credentialStore.load(for: serverID) else {
@@ -112,10 +112,11 @@ public actor SubsonicMusicSource: MusicSource {
         // Subsonic token authentication uses a fresh salt for every request.
         let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let digest = Insecure.MD5.hash(data: Data((password + salt).utf8))
-        let token = digest.map { String(format: "%02x", $0) }.joined() + ":" + salt
+        let token = digest.map { String(format: "%02x", $0) }.joined()
         return [
             URLQueryItem(name: "u", value: username),
             URLQueryItem(name: "t", value: token),
+            URLQueryItem(name: "s", value: salt),
             URLQueryItem(name: "v", value: apiVersion),
             URLQueryItem(name: "c", value: clientName),
             URLQueryItem(name: "f", value: "json")

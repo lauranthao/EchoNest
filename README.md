@@ -16,3 +16,7 @@ The iOS core implements playback queue invariants, explicit playback state trans
 The server provides health, revisioned non-secret configuration, and allowlisted playback telemetry acknowledgement. It is stateless and does not persist telemetry, credentials, or media URLs.
 
 Cloud sync, subscriptions, account management, persistent telemetry storage, and additional provider adapters are not implemented. Future integrations must use documented and authorized interfaces.
+
+## Packaging
+
+On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build1.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 1).

@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Credentials for one user-owned Subsonic server. Never send this value to the Soda API.
+/// Credentials for one user-owned Subsonic server. Never send this value to the EchoNest API.
 public struct SubsonicCredentials: Sendable, Equatable, Codable {
     public let username: String
     public let password: String
@@ -25,7 +25,7 @@ public enum SubsonicCredentialStoreError: Error, Equatable {
 public actor SubsonicCredentialStore {
     private let service: String
 
-    public init(service: String = Bundle.main.bundleIdentifier ?? "com.haostudio.soda-commercial") {
+    public init(service: String = Bundle.main.bundleIdentifier ?? "com.haostudio.echonest") {
         self.service = service
     }
 

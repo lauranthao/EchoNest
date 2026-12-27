@@ -55,6 +55,9 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertEqual(items["id"], "track-7")
         XCTAssertEqual(items["u"], "demo-user")
         XCTAssertNotNil(items["t"])
+        XCTAssertNotNil(items["s"])
+        XCTAssertEqual(items["t"]?.count, 32)
+        XCTAssertFalse(items["t"]?.contains(":") ?? true)
         XCTAssertFalse(url.absoluteString.contains("do-not-leak-this"))
     }
 
@@ -72,9 +75,14 @@ final class PlaybackCoreTests: XCTestCase {
         let firstToken = firstItems.first(where: { $0.name == "t" })?.value
         let secondToken = secondItems.first(where: { $0.name == "t" })?.value
 
+        let firstSalt = firstItems.first(where: { $0.name == "s" })?.value
+        let secondSalt = secondItems.first(where: { $0.name == "s" })?.value
         XCTAssertNotNil(firstToken)
         XCTAssertNotNil(secondToken)
+        XCTAssertNotNil(firstSalt)
+        XCTAssertNotNil(secondSalt)
         XCTAssertNotEqual(firstToken, secondToken)
+        XCTAssertNotEqual(firstSalt, secondSalt)
         XCTAssertFalse(firstURL.absoluteString.contains("password"))
         XCTAssertFalse(secondURL.absoluteString.contains("password"))
     }
