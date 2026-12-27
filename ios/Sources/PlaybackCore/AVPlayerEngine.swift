@@ -46,9 +46,15 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                 throw AVPlayerEngineError.itemFailed("Unsupported AVPlayerItem status")
             }
         } catch {
-            stop()
+            discard(candidate)
             throw error
         }
+    }
+
+    private func discard(_ candidate: AVPlayer) {
+        candidate.pause()
+        candidate.replaceCurrentItem(with: nil)
+        if player === candidate { player = nil }
     }
 
     public func pause() { player?.pause() }
