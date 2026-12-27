@@ -58,6 +58,27 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertFalse(url.absoluteString.contains("do-not-leak-this"))
     }
 
+    func testSubsonicRotatesAuthenticationSaltForEachRequest() async throws {
+        let source = try SubsonicMusicSource(
+            baseURL: URL(string: "http://127.0.0.1:4040/music")!,
+            username: "demo-user",
+            password: "password"
+        )
+        let track = Track(sourceID: "subsonic", sourceTrackID: "track-8", title: "Song", artist: "Artist")
+        let firstURL = try await source.streamURL(for: track)
+        let secondURL = try await source.streamURL(for: track)
+        let firstItems = URLComponents(url: firstURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let secondItems = URLComponents(url: secondURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let firstToken = firstItems.first(where: { $0.name == "t" })?.value
+        let secondToken = secondItems.first(where: { $0.name == "t" })?.value
+
+        XCTAssertNotNil(firstToken)
+        XCTAssertNotNil(secondToken)
+        XCTAssertNotEqual(firstToken, secondToken)
+        XCTAssertFalse(firstURL.absoluteString.contains("password"))
+        XCTAssertFalse(secondURL.absoluteString.contains("password"))
+    }
+
     func testSubsonicRejectsNonTLSRemoteServer() {
         XCTAssertThrowsError(try SubsonicMusicSource(
             baseURL: URL(string: "http://music.example.com")!,
