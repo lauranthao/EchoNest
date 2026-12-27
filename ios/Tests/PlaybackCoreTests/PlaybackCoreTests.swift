@@ -39,6 +39,36 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertNotEqual(lossless.storageKey, standard.storageKey)
     }
 
+    func testSubsonicStreamURLUsesTrackIDAndDoesNotExposePassword() async throws {
+        let source = try SubsonicMusicSource(
+            baseURL: URL(string: "http://127.0.0.1:4040/music")!,
+            username: "demo-user",
+            password: "do-not-leak-this"
+        )
+        let track = Track(sourceID: "subsonic", sourceTrackID: "track-7", title: "Song", artist: "Artist")
+        let url = try await source.streamURL(for: track)
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let items = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).compactMap {
+            item in item.value.map { (item.name, $0) }
+        })
+        XCTAssertEqual(url.path, "/music/rest/stream.view")
+        XCTAssertEqual(items["id"], "track-7")
+        XCTAssertEqual(items["u"], "demo-user")
+        XCTAssertNotNil(items["t"])
+        XCTAssertFalse(url.absoluteString.contains("do-not-leak-this"))
+    }
+
+    func testSubsonicRejectsNonTLSRemoteServer() {
+        XCTAssertThrowsError(try SubsonicMusicSource(
+            baseURL: URL(string: "http://music.example.com")!,
+            username: "user",
+            password: "password"
+        )) { error in
+            XCTAssertEqual(error as? MusicSourceError, .invalidServerURL)
+        }
+    }
+
+
     @MainActor
     func testInterruptionOnlyResumesPlaybackThatWasPlaying() async throws {
         let source = TestMusicSource()
