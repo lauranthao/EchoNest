@@ -2,7 +2,7 @@
 import Foundation
 import AVFoundation
 
-public enum AVPlayerEngineError: Error, Equatable {
+public enum AudioPlaybackEngineError: Error, Equatable {
     case itemFailed(String)
     case readinessTimedOut
 }
@@ -32,7 +32,7 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             while item.status == .unknown {
                 try Task.checkCancellation()
                 guard Date() < deadline else {
-                    throw AVPlayerEngineError.readinessTimedOut
+                    throw AudioPlaybackEngineError.readinessTimedOut
                 }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -42,7 +42,7 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                 return
             case .failed:
                 let message = item.error.map { String(describing: $0) } ?? "Unknown AVPlayerItem failure"
-                throw AVPlayerEngineError.itemFailed(message)
+                throw AudioPlaybackEngineError.itemFailed(message)
             case .unknown:
                 throw AVPlayerEngineError.readinessTimedOut
             @unknown default:
