@@ -91,5 +91,5 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], "file:").hre
   const port = Number(process.env.PORT ?? 8787);
   const host = process.env.HOST ?? "127.0.0.1";
   createServer({ configRevision: process.env.CONFIG_REVISION ?? "local" })
-    .listen(port, host, () => process.stdout.write(`EchoNest API listening on ${host}:${port}\\n`));
+    .listen(port, host, () => process.stdout.write(`EchoNest API listening on ${host}:${port}\n`));
 }
