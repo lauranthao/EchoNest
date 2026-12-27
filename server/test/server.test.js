@@ -55,6 +55,13 @@ test("telemetry requires JSON content type", async () => withServer(async base =
   assert.equal(response.status, 415);
 }));
 
+test("telemetry rejects JSON-like but invalid media types", async () => withServer(async base => {
+  const response = await fetch(`${base}/v1/telemetry/playback`, {
+    method: "POST", headers: { "content-type": "application/jsonp" }, body: "{}"
+  });
+  assert.equal(response.status, 415);
+}));
+
 test("malformed JSON is rejected", async () => withServer(async base => {
   const response = await fetch(`${base}/v1/telemetry/playback`, {
     method: "POST", headers: { "content-type": "application/json" }, body: "{"
