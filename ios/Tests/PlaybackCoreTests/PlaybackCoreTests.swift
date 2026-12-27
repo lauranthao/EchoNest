@@ -83,9 +83,9 @@ final class PlaybackCoreTests: XCTestCase {
         let track = Track(sourceID: "slow", sourceTrackID: "3", title: "Slow", artist: "Artist")
         let task = Task { try await player.play(track) }
 
-        try await Task.sleep(nanoseconds: 20_000_000)
+        await source.waitUntilRequested()
         await player.handleInterruptionBegan()
-        source.resume()
+        await source.resume()
         do {
             try await task.value
             XCTFail("The interrupted resolution must not start playback.")
@@ -109,10 +109,23 @@ private struct TestMusicSource: MusicSource {
 private actor SuspendedMusicSource: MusicSource {
     nonisolated let id = "slow"
     private var continuation: CheckedContinuation<URL, Never>?
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+
     func search(_ query: String) async throws -> [Track] { [] }
+
     func streamURL(for track: Track) async throws -> URL {
-        await withCheckedContinuation { continuation = $0 }
+        started = true
+        startWaiter?.resume()
+        startWaiter = nil
+        return await withCheckedContinuation { continuation = $0 }
     }
+
+    func waitUntilRequested() async {
+        if started { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
     func resume() {
         continuation?.resume(returning: URL(string: "https://example.test/audio")!)
         continuation = nil
