@@ -2,21 +2,55 @@
 import Foundation
 import AVFoundation
 
+public enum AVPlayerEngineError: Error, Equatable {
+    case itemFailed(String)
+    case readinessTimedOut
+}
+
 @MainActor
 public final class AVPlayerEngine: AudioPlaybackEngine {
     private var player: AVPlayer?
+    private let readinessTimeout: TimeInterval
 
-    public init() throws {
+    public init(readinessTimeout: TimeInterval = 12) throws {
+        self.readinessTimeout = max(1, readinessTimeout)
         #if os(iOS) || os(tvOS)
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         try AVAudioSession.sharedInstance().setActive(true)
         #endif
     }
 
-    public func play(url: URL) throws {
-        player?.pause()
-        player = AVPlayer(url: url)
-        player?.play()
+    public func play(url: URL) async throws {
+        stop()
+        let item = AVPlayerItem(url: url)
+        let candidate = AVPlayer(playerItem: item)
+        player = candidate
+        candidate.play()
+
+        let deadline = Date().addingTimeInterval(readinessTimeout)
+        while item.status == .unknown {
+            try Task.checkCancellation()
+            guard Date() < deadline else {
+                stop()
+                throw AVPlayerEngineError.readinessTimedOut
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        switch item.status {
+        case .readyToPlay:
+            return
+        case .failed:
+            let message = item.error.map { String(describing: $0) } ?? "Unknown AVPlayerItem failure"
+            stop()
+            throw AVPlayerEngineError.itemFailed(message)
+        case .unknown:
+            stop()
+            throw AVPlayerEngineError.readinessTimedOut
+        @unknown default:
+            stop()
+            throw AVPlayerEngineError.itemFailed("Unsupported AVPlayerItem status")
+        }
     }
 
     public func pause() { player?.pause() }
