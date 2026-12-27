@@ -20,7 +20,6 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         let item = AVPlayerItem(url: url)
         let candidate = AVPlayer(playerItem: item)
         player = candidate
-        candidate.play()
 
         do {
             let deadline = Date().addingTimeInterval(readinessTimeout)
@@ -36,6 +35,8 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             guard player === candidate else { throw CancellationError() }
             switch item.status {
             case .readyToPlay:
+                // Do not ask AVPlayer to start buffering/playing until the item is playable.
+                candidate.play()
                 return
             case .failed:
                 let message = item.error.map { String(describing: $0) } ?? "Unknown AVPlayerItem failure"
