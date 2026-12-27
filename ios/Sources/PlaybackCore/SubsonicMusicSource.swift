@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import CryptoKit
 
 public actor SubsonicMusicSource: MusicSource {
@@ -41,7 +44,6 @@ public actor SubsonicMusicSource: MusicSource {
     public func search(_ query: String) async throws -> [Track] {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return [] }
-
         let data = try await request(
             path: "rest/search3.view",
             parameters: [
@@ -56,39 +58,25 @@ public actor SubsonicMusicSource: MusicSource {
 
     public func streamURL(for track: Track) async throws -> URL {
         guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("rest/stream.view"),
-            resolvingAgainstBaseURL: false
-        )
-        components?.queryItems = authItems() + [
-            URLQueryItem(name: "id", value: track.sourceTrackID)
-        ]
+        var components = URLComponents(url: baseURL.appendingPathComponent("rest/stream.view"), resolvingAgainstBaseURL: false)
+        components?.queryItems = authItems() + [URLQueryItem(name: "id", value: track.sourceTrackID)]
         guard let url = components?.url else { throw MusicSourceError.invalidServerURL }
         return url
     }
 
     private func request(path: String, parameters: [URLQueryItem]) async throws -> Data {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent(path),
-            resolvingAgainstBaseURL: false
-        )
+        var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         components?.queryItems = authItems() + parameters
         guard let url = components?.url else { throw MusicSourceError.invalidServerURL }
-
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 12
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw MusicSourceError.malformedResponse
-            }
+            guard let http = response as? HTTPURLResponse else { throw MusicSourceError.malformedResponse }
             guard (200..<300).contains(http.statusCode) else {
-                if http.statusCode == 401 || http.statusCode == 403 {
-                    throw MusicSourceError.unauthorized
-                }
+                if http.statusCode == 401 || http.statusCode == 403 { throw MusicSourceError.unauthorized }
                 throw MusicSourceError.serverUnavailable
             }
             return data
@@ -111,11 +99,8 @@ public actor SubsonicMusicSource: MusicSource {
 
     public nonisolated static func decodeSearchResponse(_ data: Data, sourceID: String) throws -> [Track] {
         let envelope: SubsonicEnvelope
-        do {
-            envelope = try JSONDecoder().decode(SubsonicEnvelope.self, from: data)
-        } catch {
-            throw MusicSourceError.malformedResponse
-        }
+        do { envelope = try JSONDecoder().decode(SubsonicEnvelope.self, from: data) }
+        catch { throw MusicSourceError.malformedResponse }
         guard envelope.response.status == "ok" else {
             if let error = envelope.response.error {
                 throw MusicSourceError.providerError(code: error.code, message: error.message)
@@ -123,15 +108,9 @@ public actor SubsonicMusicSource: MusicSource {
             throw MusicSourceError.malformedResponse
         }
         return (envelope.response.searchResult?.songs ?? []).map {
-            Track(
-                sourceID: sourceID,
-                sourceTrackID: $0.id,
-                title: $0.title,
-                artist: $0.artist ?? "未知艺术家",
-                album: $0.album,
-                durationSeconds: $0.duration,
-                coverArtID: $0.coverArt
-            )
+            Track(sourceID: sourceID, sourceTrackID: $0.id, title: $0.title,
+                  artist: $0.artist ?? "未知艺术家", album: $0.album,
+                  durationSeconds: $0.duration, coverArtID: $0.coverArt)
         }
     }
 
@@ -145,38 +124,23 @@ private struct SubsonicEnvelope: Decodable {
     let response: SubsonicResponse
     enum CodingKeys: String, CodingKey { case response = "subsonic-response" }
 }
-
 private struct SubsonicResponse: Decodable {
     let status: String
     let error: SubsonicAPIError?
     let searchResult: SubsonicSearchResult?
-    enum CodingKeys: String, CodingKey {
-        case status, error
-        case searchResult = "searchResult3"
-    }
+    enum CodingKeys: String, CodingKey { case status, error; case searchResult = "searchResult3" }
 }
-
-private struct SubsonicAPIError: Decodable {
-    let code: Int
-    let message: String
-}
-
+private struct SubsonicAPIError: Decodable { let code: Int; let message: String }
 private struct SubsonicSearchResult: Decodable {
     let songs: [SubsonicSong]?
     enum CodingKeys: String, CodingKey { case songs = "song" }
-
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let array = try? container.decode([SubsonicSong].self, forKey: .songs) {
-            songs = array
-        } else if let single = try? container.decode(SubsonicSong.self, forKey: .songs) {
-            songs = [single]
-        } else {
-            songs = []
-        }
+        if let array = try? container.decode([SubsonicSong].self, forKey: .songs) { songs = array }
+        else if let single = try? container.decode(SubsonicSong.self, forKey: .songs) { songs = [single] }
+        else { songs = [] }
     }
 }
-
 private struct SubsonicSong: Decodable {
     let id: String
     let title: String

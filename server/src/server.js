@@ -29,9 +29,8 @@ async function readJSON(req) {
     chunks.push(chunk);
   }
   if (size === 0) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch {
     const error = new Error("Malformed JSON");
     error.statusCode = 400;
     throw error;
@@ -67,7 +66,6 @@ export function createServer({ configRevision = "dev" } = {}) {
             (!Number.isInteger(event.durationMs) || event.durationMs < 0 || event.durationMs > 600000)) {
           return sendJSON(res, 422, { error: "invalid_duration", requestId });
         }
-        // This endpoint validates and acknowledges only. It deliberately does not persist event payloads.
         return sendJSON(res, 202, { accepted: true, requestId });
       }
       if (req.method !== "GET" && req.method !== "POST") {
@@ -87,6 +85,7 @@ export function createServer({ configRevision = "dev" } = {}) {
 
 if (process.argv[1] && import.meta.url === new URL(process.argv[1], "file:").href) {
   const port = Number(process.env.PORT ?? 8787);
+  const host = process.env.HOST ?? "127.0.0.1";
   createServer({ configRevision: process.env.CONFIG_REVISION ?? "local" })
-    .listen(port, "127.0.0.1", () => process.stdout.write(`Soda Commercial API listening on 127.0.0.1:${port}\n`));
+    .listen(port, host, () => process.stdout.write(`Soda Commercial API listening on ${host}:${port}\n`));
 }
