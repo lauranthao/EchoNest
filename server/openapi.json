@@ -1,0 +1,45 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Soda Commercial API", "version": "1.0.0" },
+  "servers": [{ "url": "https://api.example.invalid" }],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Liveness check",
+        "responses": { "200": { "description": "Service is alive" } }
+      }
+    },
+    "/v1/config": {
+      "get": {
+        "summary": "Fetch non-secret app configuration",
+        "responses": { "200": { "description": "Versioned configuration; clients must retain safe local defaults" } }
+      }
+    },
+    "/v1/telemetry/playback": {
+      "post": {
+        "summary": "Validate and acknowledge a minimal playback event",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlaybackEvent" } } } },
+        "responses": {
+          "202": { "description": "Accepted for validation; current server does not persist payloads" },
+          "400": { "description": "Malformed JSON" },
+          "413": { "description": "Payload exceeds 16 KiB" },
+          "415": { "description": "JSON content type required" },
+          "422": { "description": "Unsupported event or invalid duration" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PlaybackEvent": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["resolve_started", "resolve_failed", "first_audio", "playback_failed"] },
+          "durationMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

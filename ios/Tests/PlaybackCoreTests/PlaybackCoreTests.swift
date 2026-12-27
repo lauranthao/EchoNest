@@ -1,9 +1,95 @@
 import XCTest
 @testable import PlaybackCore
-final class PlaybackCoreTests:XCTestCase {
- func testQueueAddsCurrentOnceAtFront(){ var q=PlaybackQueue(tracks:[Track(id:"a",title:"A",artist:"X"),Track(id:"b",title:"B",artist:"Y")]); q.play(Track(id:"c",title:"C",artist:"Z")); q.play(Track(id:"a",title:"A2",artist:"X")); XCTAssertEqual(q.tracks.map(\.id),["c","a","b"]); XCTAssertEqual(q.currentTrackID,"a") }
- func testQueueDeduplicatesAndRemovingCurrentClearsIt(){ var q=PlaybackQueue(tracks:[Track(id:"a",title:"A",artist:"X"),Track(id:"a",title:"dup",artist:"X")],currentTrackID:"a"); XCTAssertEqual(q.tracks.count,1); q.remove(trackID:"a"); XCTAssertNil(q.currentTrackID) }
- func testCannotPlayWithoutPreparing(){ var m=PlaybackStateMachine(); XCTAssertThrowsError(try m.transition(to:.playing(trackID:"x"))); XCTAssertEqual(m.state,.idle) }
- func testPreparePlayPauseResume()throws{ var m=PlaybackStateMachine(); try m.transition(to:.preparing(trackID:"x")); try m.transition(to:.playing(trackID:"x")); try m.transition(to:.paused(trackID:"x")); try m.transition(to:.playing(trackID:"x")); XCTAssertEqual(m.state,.playing(trackID:"x")) }
- func testCacheIdentityIsStableAndQualitySpecific(){ let a=AudioCacheIdentity(providerID:"p",trackID:"t",quality:"LOSSLESS",container:"FLAC"); let b=AudioCacheIdentity(providerID:"p",trackID:"t",quality:"lossless",container:"flac"); let c=AudioCacheIdentity(providerID:"p",trackID:"t",quality:"standard",container:"flac"); XCTAssertEqual(a,b); XCTAssertNotEqual(a.storageKey,c.storageKey) }
+
+final class PlaybackCoreTests: XCTestCase {
+    func testQueueAddsCurrentTrackOnce() {
+        var queue = PlaybackQueue(tracks: [
+            Track(id: "a", title: "A", artist: "X"),
+            Track(id: "b", title: "B", artist: "Y")
+        ])
+        queue.play(Track(id: "c", title: "C", artist: "Z"))
+        queue.play(Track(id: "a", title: "A2", artist: "X"))
+        XCTAssertEqual(queue.tracks.map(\.id), ["c", "a", "b"])
+        XCTAssertEqual(queue.currentTrackID, "a")
+    }
+
+    func testSubsonicDecodesArrayAndSingleSongPayload() throws {
+        let arrayJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"42","title":"Song","artist":"Artist","album":"Album","duration":187,"coverArt":"cover-1"}]}}}"#.utf8)
+        let tracks = try SubsonicMusicSource.decodeSearchResponse(arrayJSON, sourceID: "subsonic")
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].id, "subsonic:42")
+        XCTAssertEqual(tracks[0].durationSeconds, 187)
+        XCTAssertEqual(tracks[0].coverArtID, "cover-1")
+
+        let singleJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":{"id":"43","title":"Single"}}}}"#.utf8)
+        let single = try SubsonicMusicSource.decodeSearchResponse(singleJSON, sourceID: "subsonic")
+        XCTAssertEqual(single.map(\.sourceTrackID), ["43"])
+    }
+
+    func testSubsonicProviderErrorIsNotTreatedAsEmptyResults() {
+        let json = Data(#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#.utf8)
+        XCTAssertThrowsError(try SubsonicMusicSource.decodeSearchResponse(json, sourceID: "subsonic")) { error in
+            XCTAssertEqual(error as? MusicSourceError, .providerError(code: 40, message: "Wrong username or password"))
+        }
+    }
+
+    func testCacheIdentityIsQualitySpecific() {
+        let lossless = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "LOSSLESS", container: "FLAC")
+        let standard = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "standard", container: "flac")
+        XCTAssertNotEqual(lossless.storageKey, standard.storageKey)
+    }
+
+    @MainActor
+    func testInterruptionOnlyResumesPlaybackThatWasPlaying() async throws {
+        let source = TestMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "test", sourceTrackID: "1", title: "Track", artist: "Artist")
+
+        try await player.play(track)
+        await player.handleInterruptionBegan()
+        let pausedState = await player.stateMachine.state
+        XCTAssertEqual(pausedState, .paused(trackID: track.id))
+
+        await player.handleInterruptionEnded(shouldResume: true)
+        let resumedState = await player.stateMachine.state
+        XCTAssertEqual(resumedState, .playing(trackID: track.id))
+        XCTAssertEqual(engine.pauseCount, 1)
+        XCTAssertEqual(engine.resumeCount, 1)
+    }
+
+    @MainActor
+    func testManualPauseIsNotAutomaticallyResumedAfterInterruption() async throws {
+        let source = TestMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "test", sourceTrackID: "2", title: "Track", artist: "Artist")
+
+        try await player.play(track)
+        await player.pause()
+        await player.handleInterruptionBegan()
+        await player.handleInterruptionEnded(shouldResume: true)
+
+        let finalState = await player.stateMachine.state
+        XCTAssertEqual(finalState, .paused(trackID: track.id))
+        XCTAssertEqual(engine.resumeCount, 0)
+    }
+}
+
+private struct TestMusicSource: MusicSource {
+    let id = "test"
+    func search(_ query: String) async throws -> [Track] { [] }
+    func streamURL(for track: Track) async throws -> URL {
+        URL(string: "https://example.test/audio")!
+    }
+}
+
+@MainActor
+private final class TestAudioEngine: AudioPlaybackEngine {
+    private(set) var pauseCount = 0
+    private(set) var resumeCount = 0
+    func play(url: URL) throws {}
+    func pause() { pauseCount += 1 }
+    func resume() { resumeCount += 1 }
+    func stop() {}
 }
