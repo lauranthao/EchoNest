@@ -384,8 +384,8 @@ public final class AppModel: ObservableObject {
             if restoredPosition > 1 { await seek(to: restoredPosition) }
             return
         }
-        if !isPlaying, duration > 0, position >= duration - 0.5, let track = currentTrack {
-            await playCurrent(track); return
+        if !isPlaying, duration > 0, position >= duration - 0.5 {
+            await playCurrent(currentTrack); return
         }
         if isPlaying { await coordinator.pause(); isPlaying = false }
         else { await coordinator.resume(); isPlaying = true }
