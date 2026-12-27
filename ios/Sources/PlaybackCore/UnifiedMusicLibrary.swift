@@ -56,27 +56,26 @@ public actor UnifiedMusicLibrary {
         let searchID = UUID()
         activeSearchID = searchID
         let sources = self.sources
-        let results = await withTaskGroup(of: [Track]?.self, returning: [[Track]].self) { group in
-            for source in sources {
+        let indexedResults = await withTaskGroup(of: (Int, [Track]?).self, returning: [(Int, [Track]?)].self) { group in
+            for (index, source) in sources.enumerated() {
                 group.addTask {
-                    do { return try await source.search(normalized) }
-                    catch { return nil }
+                    do { return (index, try await source.search(normalized)) }
+                    catch { return (index, nil) }
                 }
             }
-            var collected: [[Track]] = []
-            for await result in group {
-                if let result { collected.append(result) }
-            }
-            return collected
+            var collected: [(Int, [Track]?)] = []
+            for await result in group { collected.append(result) }
+            return collected.sorted { $0.0 < $1.0 }
         }
+        let successfulResults = indexedResults.compactMap(\.1)
 
         guard activeSearchID == searchID else { throw CancellationError() }
-        guard !results.isEmpty else { throw LibrarySearchError.allSourcesFailed }
+        guard !successfulResults.isEmpty else { throw LibrarySearchError.allSourcesFailed }
 
         var groups: [String: [Track]] = [:]
         var order: [String] = []
         var exactIDs = Set<String>()
-        for track in results.flatMap({ $0 }) {
+        for track in successfulResults.flatMap({ $0 }) {
             guard exactIDs.insert(track.id).inserted else { continue }
             let key = Self.recordingKey(track)
             if groups[key] == nil { order.append(key); groups[key] = [] }
