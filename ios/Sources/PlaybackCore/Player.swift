@@ -2,7 +2,8 @@ import Foundation
 
 @MainActor
 public protocol AudioPlaybackEngine: AnyObject {
-    func play(url: URL) throws
+    /// Returns only after the underlying player item is ready to begin playback.
+    func play(url: URL) async throws
     func pause()
     func resume()
     func stop()
@@ -45,6 +46,10 @@ public actor PlaybackCoordinator: Player {
             try Task.checkCancellation()
             guard activeAttempt == attempt else { throw CancellationError() }
             try await engine.play(url: url)
+            guard activeAttempt == attempt else {
+                await engine.stop()
+                throw CancellationError()
+            }
             try stateMachine.transition(to: .playing(trackID: track.id))
         } catch {
             guard activeAttempt == attempt else { throw error }
