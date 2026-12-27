@@ -91,3 +91,21 @@ test("unknown routes and unsupported methods return explicit errors", async () =
   assert.equal((await fetch(`${base}/unknown`)).status, 404);
   assert.equal((await fetch(`${base}/healthz`, { method: "PUT" })).status, 405);
 }));
+
+test("telemetry accepts JSON with charset parameters and duration upper boundary", async () => withServer(async base => {
+  const response = await fetch(`${base}/v1/telemetry/playback`, {
+    method: "POST",
+    headers: { "content-type": "application/json; charset=UTF-8" },
+    body: JSON.stringify({ type: "first_audio", durationMs: 600000 })
+  });
+  assert.equal(response.status, 202);
+}));
+
+test("telemetry rejects duration above the documented upper boundary", async () => withServer(async base => {
+  const response = await fetch(`${base}/v1/telemetry/playback`, json({
+    type: "first_audio", durationMs: 600001
+  }));
+  const payload = await response.json();
+  assert.equal(response.status, 422);
+  assert.equal(payload.error, "invalid_duration");
+}));
