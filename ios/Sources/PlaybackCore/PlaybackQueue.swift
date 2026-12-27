@@ -32,13 +32,13 @@ public struct PlaybackQueue: Equatable, Sendable {
 
     /// Add tracks to the end without introducing duplicate identities.
     public mutating func append(contentsOf incoming: [Track]) {
-        var known = Set(tracks.map(\\.id))
+        var known = Set(tracks.map(\.id))
         tracks.append(contentsOf: incoming.filter { known.insert($0.id).inserted })
     }
 
     /// Insert upcoming tracks immediately after the current item, preserving their order.
     public mutating func insertNext(_ incoming: [Track]) {
-        var known = Set(tracks.map(\\.id))
+        var known = Set(tracks.map(\.id))
         let unique = incoming.filter { known.insert($0.id).inserted }
         let insertionIndex = currentIndex.map { $0 + 1 } ?? tracks.endIndex
         tracks.insert(contentsOf: unique, at: insertionIndex)
