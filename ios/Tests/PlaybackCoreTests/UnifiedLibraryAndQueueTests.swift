@@ -43,8 +43,11 @@ final class UnifiedLibraryAndQueueTests: XCTestCase {
             StubMusicSource(id: "broken", tracks: [], shouldFail: true),
             StubMusicSource(id: "working", tracks: [track])
         ])
-        let results = try await library.search("Song")
-        XCTAssertEqual(results.map(\.preferredTrack.id), [track.id])
+        let response = try await library.searchDetailed("Song")
+        XCTAssertEqual(response.tracks.map(\.preferredTrack.id), [track.id])
+        XCTAssertEqual(response.searchedSourceIDs, ["broken", "working"])
+        XCTAssertEqual(response.failedSourceIDs, ["broken"])
+        XCTAssertTrue(response.isPartial)
     }
 
     func testUnifiedSearchRejectsWhenEverySourceFails() async {
