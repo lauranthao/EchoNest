@@ -68,7 +68,6 @@ final class PlaybackCoreTests: XCTestCase {
         }
     }
 
-
     @MainActor
     func testInterruptionOnlyResumesPlaybackThatWasPlaying() async throws {
         let source = TestMusicSource()
@@ -169,7 +168,7 @@ private final class TestAudioEngine: AudioPlaybackEngine {
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
     private(set) var playCount = 0
-    func play(url: URL) throws { playCount += 1 }
+    func play(url: URL) async throws { playCount += 1 }
     func pause() { pauseCount += 1 }
     func resume() { resumeCount += 1 }
     func stop() {}
