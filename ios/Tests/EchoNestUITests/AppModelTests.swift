@@ -16,6 +16,13 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(AppModel.validatedServerURL(""))
     }
 
+    func testLocalRelativePathKeepsFolderStructure() {
+        let base = URL(fileURLWithPath: "/tmp/ImportedMusic")
+        let file = base.appendingPathComponent("Artist/Album/Song.mp3")
+        XCTAssertEqual(LocalMusicSource.relativePath(of: file, in: base),
+                       "Artist/Album/Song.mp3")
+    }
+
     func testLocalSourceSearchAndStream() async throws {
         let source = LocalMusicSource()
         let empty = try await source.search("anything")

@@ -31,7 +31,15 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var searchResults: [Track] = []
     @Published public private(set) var localTracks: [Track] = []
     @Published public private(set) var albums: [Album] = []
+    @Published public private(set) var artists: [Artist] = []
+    @Published public private(set) var discoverSongs: [Track] = []
+    @Published public private(set) var searchAlbums: [Album] = []
+    @Published public private(set) var searchArtists: [Artist] = []
     @Published public private(set) var playlists: [Playlist] = []
+    @Published public private(set) var isDownloading = false
+    @Published public var onboardingDone: Bool {
+        didSet { UserDefaults.standard.set(onboardingDone, forKey: Self.onboardingKey) }
+    }
     @Published public private(set) var favorites: [Track] = []
     @Published public private(set) var recent: [Track] = []
     @Published public private(set) var lyrics: Lyrics?
@@ -63,6 +71,8 @@ public final class AppModel: ObservableObject {
     private static let repeatKey = "echonest.repeat"
     private static let rateKey = "echonest.rate"
     private static let favoritesKey = "echonest.favorites"
+    private static let onboardingKey = "echonest.onboardingDone"
+    private static let queueKey = "echonest.queueSnapshot"
     private static let recentKey = "echonest.recent"
     private static let serverID = "primary-subsonic"
 
@@ -74,6 +84,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
     private var playGeneration = 0
+    private var restoredPosition: Double?
+    private var lastSnapshotSave: Date = .distantPast
     #if os(iOS)
     private var interruptionObserver: AudioSessionInterruptionObserver?
     #endif
@@ -88,6 +100,7 @@ public final class AppModel: ObservableObject {
         playbackRate = savedRate > 0 ? savedRate : 1
         favorites = Self.loadTracks(Self.favoritesKey)
         recent = Self.loadTracks(Self.recentKey)
+        onboardingDone = defaults.bool(forKey: Self.onboardingKey)
     }
 
     public var hasServer: Bool { subsonicSource != nil }
@@ -97,9 +110,61 @@ public final class AppModel: ObservableObject {
     public func isFavorite(_ track: Track) -> Bool { favorites.contains { $0.id == track.id } }
 
     public func toggleFavorite(_ track: Track) {
-        if isFavorite(track) { favorites.removeAll { $0.id == track.id } }
-        else { favorites.insert(track, at: 0) }
+        let nowFavorite = !isFavorite(track)
+        if nowFavorite { favorites.insert(track, at: 0) }
+        else { favorites.removeAll { $0.id == track.id } }
         Self.saveTracks(favorites, Self.favoritesKey)
+        // 服务器歌曲同步星标；失败不回滚本地，联网后刷新会再对齐。
+        if track.sourceID != localSource.id, let subsonicSource {
+            Task { try? await subsonicSource.setStarred(track, starred: nowFavorite) }
+        }
+    }
+
+    // MARK: - 统一曲库（本地 + 服务器同一套界面）
+
+    public var localAlbums: [Album] {
+        var seen: [String: Album] = [:]
+        var counts: [String: Int] = [:]
+        for track in localTracks {
+            let title = track.album ?? "未知专辑"
+            let key = "\(track.artist)|\(title)"
+            counts[key, default: 0] += 1
+            if seen[key] == nil {
+                seen[key] = Album(sourceID: localSource.id, sourceAlbumID: key,
+                                  title: title, artist: track.artist, year: track.year)
+            }
+        }
+        return seen.values.map {
+            Album(sourceID: $0.sourceID, sourceAlbumID: $0.sourceAlbumID, title: $0.title,
+                  artist: $0.artist, year: $0.year,
+                  songCount: counts[$0.sourceAlbumID])
+        }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    public var localArtists: [Artist] {
+        var albumKeys: [String: Set<String>] = [:]
+        for track in localTracks {
+            albumKeys[track.artist, default: []].insert(track.album ?? "未知专辑")
+        }
+        return albumKeys.map {
+            Artist(sourceID: localSource.id, sourceArtistID: $0.key, name: $0.key,
+                   albumCount: $0.value.count)
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public var allAlbums: [Album] { albums + localAlbums }
+    public var allArtists: [Artist] {
+        var merged = artists
+        for artist in localArtists where !merged.contains(where: { $0.name == artist.name }) {
+            merged.append(artist)
+        }
+        return merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public func isDownloaded(_ track: Track) -> Bool {
+        track.sourceID == localSource.id || localTracks.contains {
+            $0.title == track.title && $0.artist == track.artist
+        }
     }
 
     // MARK: - 启动 / 服务器
@@ -107,6 +172,7 @@ public final class AppModel: ObservableObject {
     public func restore() async {
         localTracks = await localSource.reload()
         rebuildCoordinator()
+        restoreQueueSnapshot()
         guard let url = Self.validatedServerURL(serverURLText),
               let credentials = try? await credentialStore.load(for: Self.serverID) else { return }
         usernameText = credentials.username
@@ -147,7 +213,7 @@ public final class AppModel: ObservableObject {
         try? await credentialStore.delete(for: Self.serverID)
         subsonicSource = nil
         usernameText = ""
-        albums = []; playlists = []
+        albums = []; playlists = []; artists = []; discoverSongs = []
         serverStatus = "未配置服务器"
         rebuildCoordinator()
     }
@@ -158,11 +224,39 @@ public final class AppModel: ObservableObject {
         defer { isLoadingLibrary = false }
         async let albumsTask = try? subsonicSource.recentAlbums(limit: 30)
         async let playlistsTask = try? subsonicSource.playlists()
-        albums = await albumsTask ?? []
-        playlists = await playlistsTask ?? []
+        async let artistsTask = try? subsonicSource.artists()
+        async let randomTask = try? subsonicSource.randomSongs(limit: 30)
+        async let starredTask = try? subsonicSource.starredTracks()
+        albums = await albumsTask ?? albums
+        playlists = await playlistsTask ?? playlists
+        artists = await artistsTask ?? artists
+        discoverSongs = await randomTask ?? discoverSongs
+        if let starred = await starredTask {
+            // 服务器星标并入我喜欢，本地喜欢保留。
+            var merged = favorites
+            for track in starred where !merged.contains(where: { $0.id == track.id }) {
+                merged.append(track)
+            }
+            favorites = merged
+            Self.saveTracks(favorites, Self.favoritesKey)
+        }
+    }
+
+    public func artistAlbums(_ artist: Artist) async -> [Album] {
+        if artist.sourceID == localSource.id {
+            return localAlbums.filter { $0.artist == artist.name }
+        }
+        guard let subsonicSource else { return [] }
+        do { return try await subsonicSource.artistAlbums(artist) }
+        catch { errorMessage = Self.humanError(error); return [] }
     }
 
     public func albumTracks(_ album: Album) async -> [Track] {
+        if album.sourceID == localSource.id {
+            return localTracks.filter {
+                $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
+            }.sorted { ($0.trackNumber ?? 0) < ($1.trackNumber ?? 0) }
+        }
         guard let subsonicSource else { return [] }
         do { return try await subsonicSource.albumTracks(album) }
         catch { errorMessage = Self.humanError(error); return [] }
@@ -183,19 +277,55 @@ public final class AppModel: ObservableObject {
 
     public func search(_ query: String) async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { searchResults = []; return }
+        guard !q.isEmpty else {
+            searchResults = []; searchAlbums = []; searchArtists = []; return
+        }
         isSearching = true
         errorMessage = nil
         defer { isSearching = false }
         var results: [Track] = []
+        var foundAlbums: [Album] = []
+        var foundArtists: [Artist] = []
         if let subsonicSource {
-            do { results += try await subsonicSource.search(q) }
-            catch { errorMessage = Self.humanError(error) }
+            do {
+                let catalog = try await subsonicSource.searchCatalog(q)
+                results += catalog.tracks
+                foundAlbums += catalog.albums
+                foundArtists += catalog.artists
+            } catch { errorMessage = Self.humanError(error) }
         }
         if let local = try? await localSource.search(q) { results += local }
+        let needle = q.lowercased()
+        foundAlbums += localAlbums.filter {
+            $0.title.lowercased().contains(needle) || $0.artist.lowercased().contains(needle)
+        }
+        foundArtists += localArtists.filter { $0.name.lowercased().contains(needle) }
         searchResults = results
-        if results.isEmpty && errorMessage == nil {
+        searchAlbums = foundAlbums
+        searchArtists = foundArtists
+        if results.isEmpty && foundAlbums.isEmpty && foundArtists.isEmpty && errorMessage == nil {
             errorMessage = hasServer ? "没搜到" : "没搜到。先在设置里配服务器，或导入本地歌曲"
+        }
+    }
+
+    /// 下载服务器歌曲到本地曲库，离线也能播。
+    public func download(_ track: Track) async {
+        guard track.sourceID != localSource.id, let subsonicSource, !isDownloading else { return }
+        isDownloading = true
+        defer { isDownloading = false }
+        do {
+            let url = try await subsonicSource.streamURL(for: track)
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode), !data.isEmpty else {
+                throw MusicSourceError.serverUnavailable
+            }
+            let ext = http.mimeType?.contains("flac") == true ? "flac"
+                : http.mimeType?.contains("mp4") == true ? "m4a" : "mp3"
+            localTracks = try await localSource.saveDownloaded(
+                data, suggestedName: "\(track.artist) - \(track.title).\(ext)")
+        } catch {
+            errorMessage = "下载失败：\(Self.humanError(error))"
         }
     }
 
@@ -226,13 +356,40 @@ public final class AppModel: ObservableObject {
         await playCurrent(queue[index])
     }
 
+    public func playNext(_ track: Track) {
+        if queue.isEmpty {
+            Task { await play(track, in: [track]) }
+            return
+        }
+        queue.removeAll { $0.id == track.id && $0.id != currentTrack?.id }
+        let insertAt = min(queueIndex + 1, queue.count)
+        queue.insert(track, at: insertAt)
+        saveQueueSnapshot(force: true)
+    }
+
+    public func addToQueue(_ track: Track) {
+        if queue.isEmpty {
+            Task { await play(track, in: [track]) }
+            return
+        }
+        if !queue.contains(where: { $0.id == track.id }) { queue.append(track) }
+        saveQueueSnapshot(force: true)
+    }
+
     public func toggle() async {
-        guard let coordinator, currentTrack != nil else { return }
+        guard let coordinator, let currentTrack else { return }
+        if let restoredPosition {
+            self.restoredPosition = nil
+            await playCurrent(currentTrack)
+            if restoredPosition > 1 { await seek(to: restoredPosition) }
+            return
+        }
         if !isPlaying, duration > 0, position >= duration - 0.5, let track = currentTrack {
             await playCurrent(track); return
         }
         if isPlaying { await coordinator.pause(); isPlaying = false }
         else { await coordinator.resume(); isPlaying = true }
+        saveQueueSnapshot(force: true)
         publishNowPlaying()
     }
 
@@ -260,6 +417,7 @@ public final class AppModel: ObservableObject {
     public func seek(to seconds: Double) async {
         position = max(0, seconds)
         await coordinator?.seek(to: seconds)
+        saveQueueSnapshot(force: true)
         publishNowPlaying()
     }
 
@@ -273,6 +431,9 @@ public final class AppModel: ObservableObject {
     }
 
     private func handleFinished() async {
+        if let track = currentTrack, track.sourceID != localSource.id, let subsonicSource {
+            Task { await subsonicSource.scrobble(track, submission: true) }
+        }
         await coordinator?.markFinished()
         if repeatMode == .one, let track = currentTrack {
             await playCurrent(track); return
@@ -302,6 +463,10 @@ public final class AppModel: ObservableObject {
             recent.insert(track, at: 0)
             recent = Array(recent.prefix(50))
             Self.saveTracks(recent, Self.recentKey)
+            saveQueueSnapshot(force: true)
+            if track.sourceID != localSource.id, let subsonicSource {
+                Task { await subsonicSource.scrobble(track, submission: false) }
+            }
         } catch is CancellationError {
             // 切歌取消旧请求，不报错。
         } catch {
@@ -331,6 +496,42 @@ public final class AppModel: ObservableObject {
         publishNowPlaying()
     }
 
+    // MARK: - 队列恢复（关掉 App 再打开接着听）
+
+    private struct QueueSnapshot: Codable {
+        let queue: [Track]
+        let index: Int
+        let position: Double
+    }
+
+    private func saveQueueSnapshot(force: Bool = false) {
+        guard !queue.isEmpty, currentTrack != nil else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(lastSnapshotSave) > 5 else { return }
+        lastSnapshotSave = now
+        let snapshot = QueueSnapshot(queue: queue, index: queueIndex, position: position)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: Self.queueKey)
+        }
+    }
+
+    private func restoreQueueSnapshot() {
+        guard currentTrack == nil,
+              let data = UserDefaults.standard.data(forKey: Self.queueKey),
+              let snapshot = try? JSONDecoder().decode(QueueSnapshot.self, from: data),
+              snapshot.queue.indices.contains(snapshot.index) else { return }
+        queue = snapshot.queue
+        queueIndex = snapshot.index
+        let track = snapshot.queue[snapshot.index]
+        currentTrack = track
+        duration = Double(track.durationSeconds ?? 0)
+        position = min(snapshot.position, duration > 0 ? duration : snapshot.position)
+        restoredPosition = position
+        isPlaying = false
+        Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
+        publishNowPlaying()
+    }
+
     private func rebuildCoordinator() {
         if engine == nil {
             engine = try? AVPlayerEngine()
@@ -339,6 +540,7 @@ public final class AppModel: ObservableObject {
                 guard let self else { return }
                 if !self.isPreparing { self.position = time }
                 if total > 0 { self.duration = total }
+                self.saveQueueSnapshot()
             }
             engine?.onBufferingChange = { [weak self] buffering in
                 self?.isBuffering = buffering && (self?.isPlaying ?? false)

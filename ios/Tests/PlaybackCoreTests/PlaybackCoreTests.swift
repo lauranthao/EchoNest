@@ -190,6 +190,27 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertThrowsError(try SubsonicMusicSource(
             baseURL: URL(string: "http://8.8.8.8:4533")!, username: "u", password: "p"))
     }
+    func testSubsonicDecodesUnifiedCatalogArtistsRandomAndStarred() throws {
+        let searchJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"1","title":"One","artist":"A"}],"album":[{"id":"al1","name":"Album","artist":"A"}],"artist":[{"id":"ar1","name":"A","albumCount":2}]}}}"#.utf8)
+        let catalog = try SubsonicMusicSource.decodeSearchCatalog(searchJSON, sourceID: "subsonic")
+        XCTAssertEqual(catalog.tracks.map(\.title), ["One"])
+        XCTAssertEqual(catalog.albums.map(\.title), ["Album"])
+        XCTAssertEqual(catalog.artists.map(\.name), ["A"])
+        XCTAssertEqual(catalog.artists.first?.albumCount, 2)
+
+        let artistsJSON = Data(#"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"ar1","name":"A","albumCount":2},{"id":"ar2","name":"B"}]}]}}}"#.utf8)
+        let artists = try SubsonicMusicSource.decodeArtists(artistsJSON, sourceID: "subsonic")
+        XCTAssertEqual(artists.map(\.name), ["A", "B"])
+
+        let artistJSON = Data(#"{"subsonic-response":{"status":"ok","artist":{"id":"ar1","name":"A","album":[{"id":"al1","name":"Album","artist":"A"}]}}}"#.utf8)
+        XCTAssertEqual(try SubsonicMusicSource.decodeArtistAlbums(artistJSON, sourceID: "subsonic").map(\.title), ["Album"])
+
+        let randomJSON = Data(#"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"9","title":"Random"}]}}}"#.utf8)
+        XCTAssertEqual(try SubsonicMusicSource.decodeRandomSongs(randomJSON, sourceID: "subsonic").map(\.title), ["Random"])
+
+        let starredJSON = Data(#"{"subsonic-response":{"status":"ok","starred2":{"song":[{"id":"5","title":"Starred"}]}}}"#.utf8)
+        XCTAssertEqual(try SubsonicMusicSource.decodeStarredTracks(starredJSON, sourceID: "subsonic").map(\.title), ["Starred"])
+    }
 }
 
 private struct TestMusicSource: MusicSource {

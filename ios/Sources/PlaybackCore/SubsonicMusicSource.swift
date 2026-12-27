@@ -64,15 +64,21 @@ public actor SubsonicMusicSource: MusicSource {
     }
 
     public func search(_ query: String) async throws -> [Track] {
+        try await searchCatalog(query).tracks
+    }
+
+    /// One search3 round trip for songs, albums and artists, so local and
+    /// server results can be shown as one unified library.
+    public func searchCatalog(_ query: String) async throws -> SearchCatalog {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return [] }
+        guard !normalized.isEmpty else { return SearchCatalog() }
         let data = try await request(path: "rest/search3.view", parameters: [
             URLQueryItem(name: "query", value: normalized),
             URLQueryItem(name: "songCount", value: "50"),
-            URLQueryItem(name: "albumCount", value: "0"),
-            URLQueryItem(name: "artistCount", value: "0")
+            URLQueryItem(name: "albumCount", value: "20"),
+            URLQueryItem(name: "artistCount", value: "20")
         ])
-        return try Self.decodeSearchResponse(data, sourceID: id)
+        return try Self.decodeSearchCatalog(data, sourceID: id)
     }
 
     public func streamURL(for track: Track) async throws -> URL {
@@ -127,6 +133,41 @@ public actor SubsonicMusicSource: MusicSource {
         let data = try await request(path: "rest/getPlaylist.view",
             parameters: [URLQueryItem(name: "id", value: playlist.sourcePlaylistID)])
         return try Self.decodePlaylistTracks(data, sourceID: id)
+    }
+
+    public func artists() async throws -> [Artist] {
+        let data = try await request(path: "rest/getArtists.view", parameters: [])
+        return try Self.decodeArtists(data, sourceID: id)
+    }
+
+    public func artistAlbums(_ artist: Artist) async throws -> [Album] {
+        let data = try await request(path: "rest/getArtist.view",
+            parameters: [URLQueryItem(name: "id", value: artist.sourceArtistID)])
+        return try Self.decodeArtistAlbums(data, sourceID: id)
+    }
+
+    public func randomSongs(limit: Int) async throws -> [Track] {
+        let data = try await request(path: "rest/getRandomSongs.view", parameters: [
+            URLQueryItem(name: "size", value: String(min(100, max(1, limit))))])
+        return try Self.decodeRandomSongs(data, sourceID: id)
+    }
+
+    public func starredTracks() async throws -> [Track] {
+        let data = try await request(path: "rest/getStarred2.view", parameters: [])
+        return try Self.decodeStarredTracks(data, sourceID: id)
+    }
+
+    public func setStarred(_ track: Track, starred: Bool) async throws {
+        let data = try await request(
+            path: starred ? "rest/star.view" : "rest/unstar.view",
+            parameters: [URLQueryItem(name: "id", value: track.sourceTrackID)])
+        try Self.validateEnvelope(data)
+    }
+
+    public func scrobble(_ track: Track, submission: Bool) async {
+        _ = try? await request(path: "rest/scrobble.view", parameters: [
+            URLQueryItem(name: "id", value: track.sourceTrackID),
+            URLQueryItem(name: "submission", value: submission ? "true" : "false")])
     }
 
     // MARK: - Transport
@@ -237,6 +278,55 @@ public actor SubsonicMusicSource: MusicSource {
         return lines.isEmpty ? nil : Lyrics(lines: lines)
     }
 
+    public nonisolated static func decodeSearchCatalog(_ data: Data, sourceID: String) throws -> SearchCatalog {
+        let envelope = try decodeEnvelope(data)
+        guard envelope.response.status == "ok" else { throw providerError(envelope) }
+        let result = envelope.response.searchResult
+        return SearchCatalog(
+            tracks: (result?.songs ?? []).map { track(from: $0, sourceID: sourceID) },
+            albums: (result?.albums ?? []).map { album(from: $0, sourceID: sourceID) },
+            artists: (result?.artists ?? []).map { artist(from: $0, sourceID: sourceID) })
+    }
+
+    public nonisolated static func decodeArtists(_ data: Data, sourceID: String) throws -> [Artist] {
+        let envelope = try decodeEnvelope(data)
+        guard envelope.response.status == "ok" else { throw providerError(envelope) }
+        return (envelope.response.artists?.index ?? [])
+            .flatMap { $0.artists ?? [] }
+            .map { artist(from: $0, sourceID: sourceID) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public nonisolated static func decodeArtistAlbums(_ data: Data, sourceID: String) throws -> [Album] {
+        let envelope = try decodeEnvelope(data)
+        guard envelope.response.status == "ok" else { throw providerError(envelope) }
+        return (envelope.response.artist?.albums ?? []).map { album(from: $0, sourceID: sourceID) }
+    }
+
+    public nonisolated static func decodeRandomSongs(_ data: Data, sourceID: String) throws -> [Track] {
+        let envelope = try decodeEnvelope(data)
+        guard envelope.response.status == "ok" else { throw providerError(envelope) }
+        return (envelope.response.randomSongs?.songs ?? []).map { track(from: $0, sourceID: sourceID) }
+    }
+
+    public nonisolated static func decodeStarredTracks(_ data: Data, sourceID: String) throws -> [Track] {
+        let envelope = try decodeEnvelope(data)
+        guard envelope.response.status == "ok" else { throw providerError(envelope) }
+        return (envelope.response.starred?.songs ?? []).map { track(from: $0, sourceID: sourceID) }
+    }
+
+    private nonisolated static func album(from value: SubsonicAlbum, sourceID: String) -> Album {
+        Album(sourceID: sourceID, sourceAlbumID: value.id,
+              title: value.name ?? value.title ?? "未知专辑",
+              artist: value.artist ?? "未知艺术家", year: value.year,
+              coverArtID: value.coverArt, songCount: value.songCount)
+    }
+
+    private nonisolated static func artist(from value: SubsonicArtist, sourceID: String) -> Artist {
+        Artist(sourceID: sourceID, sourceArtistID: value.id, name: value.name,
+               albumCount: value.albumCount, coverArtID: value.coverArt)
+    }
+
     private nonisolated static func track(from song: SubsonicSong, sourceID: String) -> Track {
         Track(sourceID: sourceID, sourceTrackID: song.id, title: song.title,
               artist: song.artist ?? "未知艺术家", album: song.album,
@@ -283,14 +373,66 @@ private struct SubsonicResponse: Decodable {
     let playlist: SubsonicPlaylistDetail?
     let lyrics: SubsonicLyrics?
     let lyricsList: SubsonicLyricsList?
+    let artists: SubsonicArtists?
+    let artist: SubsonicArtistDetail?
+    let randomSongs: SubsonicRandomSongs?
+    let starred: SubsonicStarred?
     enum CodingKeys: String, CodingKey {
-        case status, error, album, playlists, playlist, lyrics, lyricsList
+        case status, error, album, playlists, playlist, lyrics, lyricsList, artists, artist, randomSongs
         case searchResult = "searchResult3"
         case albumList = "albumList2"
+        case starred = "starred2"
     }
 }
 private struct SubsonicAPIError: Decodable { let code: Int; let message: String }
 private struct SubsonicSearchResult: Decodable {
+    let songs: [SubsonicSong]?
+    let albums: [SubsonicAlbum]?
+    let artists: [SubsonicArtist]?
+    enum CodingKeys: String, CodingKey { case songs = "song", albums = "album", artists = "artist" }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        songs = try c.decodeIfPresent(FlexArray<SubsonicSong>.self, forKey: .songs)?.values
+        albums = try c.decodeIfPresent(FlexArray<SubsonicAlbum>.self, forKey: .albums)?.values
+        artists = try c.decodeIfPresent(FlexArray<SubsonicArtist>.self, forKey: .artists)?.values
+    }
+}
+private struct SubsonicArtist: Decodable {
+    let id: String; let name: String; let albumCount: Int?; let coverArt: String?
+}
+private struct SubsonicArtists: Decodable {
+    let index: [SubsonicArtistIndex]?
+    enum CodingKeys: String, CodingKey { case index }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = try c.decodeIfPresent(FlexArray<SubsonicArtistIndex>.self, forKey: .index)?.values
+    }
+}
+private struct SubsonicArtistIndex: Decodable {
+    let artists: [SubsonicArtist]?
+    enum CodingKeys: String, CodingKey { case artists = "artist" }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artists = try c.decodeIfPresent(FlexArray<SubsonicArtist>.self, forKey: .artists)?.values
+    }
+}
+private struct SubsonicArtistDetail: Decodable {
+    let albums: [SubsonicAlbum]?
+    enum CodingKeys: String, CodingKey { case albums = "album" }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        albums = try c.decodeIfPresent(FlexArray<SubsonicAlbum>.self, forKey: .albums)?.values
+    }
+}
+private struct SubsonicRandomSongs: Decodable {
+    let songs: [SubsonicSong]?
+    enum CodingKeys: String, CodingKey { case songs = "song" }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        songs = try c.decodeIfPresent(FlexArray<SubsonicSong>.self, forKey: .songs)?.values
+    }
+}
+private struct SubsonicStarred: Decodable {
     let songs: [SubsonicSong]?
     enum CodingKeys: String, CodingKey { case songs = "song" }
     init(from decoder: Decoder) throws {

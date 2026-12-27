@@ -42,6 +42,30 @@ public struct Playlist: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct Artist: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let sourceID: String
+    public let sourceArtistID: String
+    public let name: String
+    public let albumCount: Int?
+    public let coverArtID: String?
+    public init(sourceID: String, sourceArtistID: String, name: String,
+                albumCount: Int? = nil, coverArtID: String? = nil) {
+        self.id = "\(sourceID):artist:\(sourceArtistID)"
+        self.sourceID = sourceID; self.sourceArtistID = sourceArtistID
+        self.name = name; self.albumCount = albumCount; self.coverArtID = coverArtID
+    }
+}
+
+public struct SearchCatalog: Equatable, Sendable {
+    public let tracks: [Track]
+    public let albums: [Album]
+    public let artists: [Artist]
+    public init(tracks: [Track] = [], albums: [Album] = [], artists: [Artist] = []) {
+        self.tracks = tracks; self.albums = albums; self.artists = artists
+    }
+}
+
 public protocol MusicSource: Sendable {
     var id: String { get }
     func search(_ query: String) async throws -> [Track]
@@ -54,6 +78,12 @@ public protocol MusicSource: Sendable {
     func albumTracks(_ album: Album) async throws -> [Track]
     func playlists() async throws -> [Playlist]
     func playlistTracks(_ playlist: Playlist) async throws -> [Track]
+    func artists() async throws -> [Artist]
+    func artistAlbums(_ artist: Artist) async throws -> [Album]
+    func randomSongs(limit: Int) async throws -> [Track]
+    func starredTracks() async throws -> [Track]
+    func setStarred(_ track: Track, starred: Bool) async throws
+    func scrobble(_ track: Track, submission: Bool) async
 }
 
 public extension MusicSource {
@@ -64,4 +94,10 @@ public extension MusicSource {
     func albumTracks(_ album: Album) async throws -> [Track] { [] }
     func playlists() async throws -> [Playlist] { [] }
     func playlistTracks(_ playlist: Playlist) async throws -> [Track] { [] }
+    func artists() async throws -> [Artist] { [] }
+    func artistAlbums(_ artist: Artist) async throws -> [Album] { [] }
+    func randomSongs(limit: Int) async throws -> [Track] { [] }
+    func starredTracks() async throws -> [Track] { [] }
+    func setStarred(_ track: Track, starred: Bool) async throws {}
+    func scrobble(_ track: Track, submission: Bool) async {}
 }

@@ -4,7 +4,7 @@ A clean-room commercial music application foundation, developed independently fr
 
 ## Repository layout
 
-- `ios/`: Swift package (PlaybackCore + EchoNestUI) and the iOS app target. Generate the Xcode project with `xcodegen` in `ios/` (see `project.yml`). App: Subsonic/Navidrome server (HTTPS, or HTTP on a private LAN) with Keychain credentials, home with recent albums/playlists/recently played, search, local file + .lrc import, favorites, full player with cover art, synced lyrics, seek, queue, shuffle/repeat/rate, lock-screen Now Playing with artwork and remote seek, background audio (iOS 16+).
+- `ios/`: Swift package (PlaybackCore + EchoNestUI) and the iOS app target. Generate the Xcode project with `xcodegen` in `ios/` (see `project.yml`). App: Subsonic/Navidrome server (HTTPS, or HTTP on a private LAN) with Keychain credentials, local files/folders and a self-hosted server in one unified library: first-launch source setup, Home / Discover / Library / Search, browse artists/albums/playlists/favorites across both sources, unified search, download server tracks for offline playback, server star sync and scrobbling, queue restoration, full player with cover art, synced lyrics, seek, queue, shuffle/repeat/rate, AirPlay, lock-screen Now Playing with artwork and remote seek, background audio (iOS 16+). No account, no subscription, no tracking; credentials stay in Keychain and playback goes directly between the device and the user server.
 - `server/`: dependency-free Node.js API foundation and endpoint tests.
 - `docs/`: architecture, API contract, privacy, deployment, and development notes.
 - `.github/workflows/ci.yml`: automated Swift and Node test jobs.
@@ -19,4 +19,4 @@ Cloud sync, subscriptions, account management, persistent telemetry storage, and
 
 ## Packaging
 
-On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build2.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 2).
+On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build3.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 3).

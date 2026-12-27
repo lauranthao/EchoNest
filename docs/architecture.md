@@ -9,3 +9,8 @@
 - Remote configuration is advisory and is validated locally.
 - This is a clean-room baseline. Legacy source reuse requires file-level license and dependency review first.
 - Provider adapters require documented, authorized interfaces.
+
+- Local files/folders and the user server are equal sources behind one `MusicSource` interface: same browse UI, unified search, and one playback queue.
+- Server favorites sync through star/unstar and starred listing; local favorites stay on device.
+- Downloaded server tracks land in the local library and then behave like any local file.
+- The playback queue and position are restored on relaunch without autoplaying.
