@@ -115,10 +115,12 @@ private actor SuspendedMusicSource: MusicSource {
     func search(_ query: String) async throws -> [Track] { [] }
 
     func streamURL(for track: Track) async throws -> URL {
-        started = true
-        startWaiter?.resume()
-        startWaiter = nil
-        return await withCheckedContinuation { continuation = $0 }
+        return await withCheckedContinuation { pending in
+            continuation = pending
+            started = true
+            startWaiter?.resume()
+            startWaiter = nil
+        }
     }
 
     func waitUntilRequested() async {
