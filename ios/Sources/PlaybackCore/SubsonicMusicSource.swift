@@ -41,6 +41,30 @@ public actor SubsonicMusicSource: MusicSource {
         self.token = digest.map { String(format: "%02x", $0) }.joined() + ":" + salt
     }
 
+    /// Builds a source from credentials previously saved in the device Keychain.
+    public static func usingStoredCredentials(
+        id: String = "subsonic",
+        baseURL: URL,
+        serverID: String,
+        credentialStore: SubsonicCredentialStore,
+        session: URLSession = .shared,
+        clientName: String = "SodaCommercial",
+        apiVersion: String = "1.16.1"
+    ) async throws -> SubsonicMusicSource {
+        guard let credentials = try await credentialStore.load(for: serverID) else {
+            throw MusicSourceError.unauthorized
+        }
+        return try SubsonicMusicSource(
+            id: id,
+            baseURL: baseURL,
+            username: credentials.username,
+            password: credentials.password,
+            session: session,
+            clientName: clientName,
+            apiVersion: apiVersion
+        )
+    }
+
     public func search(_ query: String) async throws -> [Track] {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return [] }
