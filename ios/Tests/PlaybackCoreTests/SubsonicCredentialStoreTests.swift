@@ -9,14 +9,17 @@ final class SubsonicCredentialStoreTests: XCTestCase {
 
         let original = try SubsonicCredentials(username: "listener", password: "first-secret")
         try await store.save(original, for: serverID)
-        XCTAssertEqual(try await store.load(for: serverID), original)
+        let firstLoad = try await store.load(for: serverID)
+        XCTAssertEqual(firstLoad, original)
 
         let updated = try SubsonicCredentials(username: "listener-2", password: "second-secret")
         try await store.save(updated, for: serverID)
-        XCTAssertEqual(try await store.load(for: serverID), updated)
+        let secondLoad = try await store.load(for: serverID)
+        XCTAssertEqual(secondLoad, updated)
 
         try await store.delete(for: serverID)
-        XCTAssertNil(try await store.load(for: serverID))
+        let afterDelete = try await store.load(for: serverID)
+        XCTAssertNil(afterDelete)
     }
 
     func testEmptyCredentialsAreRejected() {
