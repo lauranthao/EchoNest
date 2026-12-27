@@ -55,7 +55,8 @@ export function createServer({ configRevision = "dev" } = {}) {
         });
       }
       if (req.method === "POST" && url.pathname === "/v1/telemetry/playback") {
-        if (!req.headers["content-type"]?.toLowerCase().startsWith("application/json")) {
+        const mediaType = req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+        if (mediaType !== "application/json") {
           return sendJSON(res, 415, { error: "content_type_must_be_json", requestId });
         }
         const event = await readJSON(req);
