@@ -21,7 +21,7 @@
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlaybackEvent" } } } },
         "responses": {
           "202": { "description": "Accepted for validation; current server does not persist payloads" },
-          "400": { "description": "Malformed JSON" },
+          "400": { "description": "Malformed JSON or JSON payload must be an object" },
           "413": { "description": "Payload exceeds 16 KiB" },
           "415": { "description": "JSON content type required" },
           "422": { "description": "Unsupported event or invalid duration" }
