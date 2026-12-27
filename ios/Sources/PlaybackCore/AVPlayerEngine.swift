@@ -26,12 +26,14 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             let deadline = Date().addingTimeInterval(readinessTimeout)
             while item.status == .unknown {
                 try Task.checkCancellation()
+                guard player === candidate else { throw CancellationError() }
                 guard Date() < deadline else {
                     throw AudioPlaybackEngineError.readinessTimedOut
                 }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
 
+            guard player === candidate else { throw CancellationError() }
             switch item.status {
             case .readyToPlay:
                 return
