@@ -4,7 +4,7 @@ A clean-room commercial music application foundation, developed independently fr
 
 ## Repository layout
 
-- `ios/`: Swift package for local playback domain logic, Subsonic direct-client adapter, device Keychain credential storage, and deterministic tests (iOS 16+).
+- `ios/`: Swift package (PlaybackCore + SodaAppUI) and the iOS app target. Generate the Xcode project with `xcodegen` in `ios/` (see `project.yml`). App: Subsonic server settings with Keychain credentials, search, local file import, player, lock-screen Now Playing and remote controls, background audio (iOS 16+).
 - `server/`: dependency-free Node.js API foundation and endpoint tests.
 - `docs/`: architecture, API contract, privacy, deployment, and development notes.
 - `.github/workflows/ci.yml`: automated Swift and Node test jobs.

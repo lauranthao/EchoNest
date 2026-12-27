@@ -1,0 +1,27 @@
+name: SodaCommercial
+options:
+  bundleIdPrefix: com.haostudio
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  SodaCommercialCore:
+    path: .
+targets:
+  SodaCommercial:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - package: SodaCommercialCore
+        product: SodaAppUI
+    info:
+      path: App/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.haostudio.soda-commercial
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: "NO"
