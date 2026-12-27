@@ -1,5 +1,5 @@
 import SwiftUI
-import SodaAppUI
+import EchoNestUI
 
 @main
 struct EchoNestApp: App {

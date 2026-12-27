@@ -8,6 +8,7 @@ import AVFoundation
 public actor LocalMusicSource: MusicSource {
     public nonisolated let id = "local"
     private var files: [String: URL] = [:]
+    private var artworkCache: [String: Data] = [:]
     public private(set) var tracks: [Track] = []
 
     public init() {}
@@ -59,6 +60,7 @@ public actor LocalMusicSource: MusicSource {
         if q.isEmpty { return tracks }
         return tracks.filter {
             $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q)
+                || ($0.album?.lowercased().contains(q) ?? false)
         }
     }
 
@@ -67,6 +69,39 @@ public actor LocalMusicSource: MusicSource {
             throw MusicSourceError.unsupportedTrack
         }
         return url
+    }
+
+    public func lyrics(for track: Track) async -> Lyrics? {
+        guard let url = files[track.sourceTrackID] else { return nil }
+        return LyricsLoader.loadSidecar(forAudioURL: url)
+    }
+
+    /// Embedded cover image data, read once and cached.
+    public func artworkData(for track: Track) async -> Data? {
+        if let cached = artworkCache[track.sourceTrackID] { return cached }
+        guard let url = files[track.sourceTrackID] else { return nil }
+        #if canImport(AVFoundation)
+        let asset = AVURLAsset(url: url)
+        if let items = try? await asset.load(.commonMetadata) {
+            for item in items where item.commonKey == .commonKeyArtwork {
+                if let data = try? await item.load(.dataValue), !data.isEmpty {
+                    artworkCache[track.sourceTrackID] = data
+                    return data
+                }
+            }
+        }
+        #endif
+        return nil
+    }
+
+    @discardableResult
+    public func delete(_ track: Track) async -> [Track] {
+        if let url = files[track.sourceTrackID] {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: LyricsLoader.sidecarURL(forAudioURL: url))
+        }
+        artworkCache[track.sourceTrackID] = nil
+        return await reload()
     }
 
     static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aiff", "ogg", "opus"]

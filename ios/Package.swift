@@ -5,12 +5,12 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [
         .library(name: "PlaybackCore", targets: ["PlaybackCore"]),
-        .library(name: "SodaAppUI", targets: ["SodaAppUI"])
+        .library(name: "EchoNestUI", targets: ["EchoNestUI"])
     ],
     targets: [
         .target(name: "PlaybackCore"),
-        .target(name: "SodaAppUI", dependencies: ["PlaybackCore"]),
+        .target(name: "EchoNestUI", dependencies: ["PlaybackCore"]),
         .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"]),
-        .testTarget(name: "SodaAppUITests", dependencies: ["SodaAppUI"])
+        .testTarget(name: "EchoNestUITests", dependencies: ["EchoNestUI"])
     ]
 )

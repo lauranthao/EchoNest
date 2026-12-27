@@ -168,6 +168,28 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertEqual(finalState, .failed(trackID: track.id, reason: .cancelled))
         XCTAssertEqual(engine.playCount, 0)
     }
+    func testSubsonicDecodesAlbumsPlaylistsAndLyrics() throws {
+        let albumsJSON = Data(#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"Album","artist":"Artist","year":2020,"coverArt":"c1","songCount":9}]}}}"#.utf8)
+        let albums = try SubsonicMusicSource.decodeAlbumList(albumsJSON, sourceID: "subsonic")
+        XCTAssertEqual(albums.first?.title, "Album")
+        XCTAssertEqual(albums.first?.songCount, 9)
+
+        let playlistJSON = Data(#"{"subsonic-response":{"status":"ok","playlist":{"entry":[{"id":"1","title":"One","artist":"A"}]}}}"#.utf8)
+        let tracks = try SubsonicMusicSource.decodePlaylistTracks(playlistJSON, sourceID: "subsonic")
+        XCTAssertEqual(tracks.map(\.title), ["One"])
+
+        let lyricsJSON = Data(#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"line":[{"start":1000,"value":"first"},{"start":2500,"value":"second"}]}]}}}"#.utf8)
+        let lyrics = SubsonicMusicSource.decodeStructuredLyrics(lyricsJSON)
+        XCTAssertEqual(lyrics?.lines.map(\.text), ["first", "second"])
+        XCTAssertEqual(lyrics?.lines.last?.time, 2.5)
+    }
+
+    func testSubsonicAllowsLANButNotPublicHTTP() throws {
+        _ = try SubsonicMusicSource(baseURL: URL(string: "http://192.168.1.10:4533")!,
+                                    username: "u", password: "p")
+        XCTAssertThrowsError(try SubsonicMusicSource(
+            baseURL: URL(string: "http://8.8.8.8:4533")!, username: "u", password: "p"))
+    }
 }
 
 private struct TestMusicSource: MusicSource {

@@ -1,5 +1,5 @@
 import XCTest
-@testable import SodaAppUI
+@testable import EchoNestUI
 import PlaybackCore
 
 final class AppModelTests: XCTestCase {
@@ -8,6 +8,10 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(AppModel.validatedServerURL("https://music.example.com"))
         XCTAssertNotNil(AppModel.validatedServerURL("http://localhost:4533"))
         XCTAssertNil(AppModel.validatedServerURL("http://music.example.com"))
+        XCTAssertNotNil(AppModel.validatedServerURL("http://192.168.1.10:4533"))
+        XCTAssertNotNil(AppModel.validatedServerURL("http://10.0.0.5:4040"))
+        XCTAssertNotNil(AppModel.validatedServerURL("http://nas.local:4533"))
+        XCTAssertNil(AppModel.validatedServerURL("http://8.8.8.8:4533"))
         XCTAssertNil(AppModel.validatedServerURL("music.example.com"))
         XCTAssertNil(AppModel.validatedServerURL(""))
     }

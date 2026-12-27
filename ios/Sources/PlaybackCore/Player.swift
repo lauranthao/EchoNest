@@ -12,6 +12,27 @@ public protocol AudioPlaybackEngine: AnyObject {
     func pause()
     func resume()
     func stop()
+    func seek(to seconds: Double) async
+    var currentTime: Double { get }
+    var duration: Double { get }
+    var onTimeUpdate: (@MainActor (Double, Double) -> Void)? { get set }
+    var onFinish: (@MainActor () -> Void)? { get set }
+    var onBufferingChange: (@MainActor (Bool) -> Void)? { get set }
+}
+
+public extension AudioPlaybackEngine {
+    func seek(to seconds: Double) async {}
+    var currentTime: Double { 0 }
+    var duration: Double { 0 }
+    var onTimeUpdate: (@MainActor (Double, Double) -> Void)? {
+        get { nil } set {}
+    }
+    var onFinish: (@MainActor () -> Void)? {
+        get { nil } set {}
+    }
+    var onBufferingChange: (@MainActor (Bool) -> Void)? {
+        get { nil } set {}
+    }
 }
 
 public protocol Player: Sendable {
@@ -21,6 +42,8 @@ public protocol Player: Sendable {
     func stop() async
     func handleInterruptionBegan() async
     func handleInterruptionEnded(shouldResume: Bool) async
+    func seek(to seconds: Double) async
+    func markFinished() async
 }
 
 public actor PlaybackCoordinator: Player {
@@ -80,6 +103,16 @@ public actor PlaybackCoordinator: Player {
         guard case let .paused(trackID) = stateMachine.state else { return }
         await engine.resume()
         try? stateMachine.transition(to: .playing(trackID: trackID))
+    }
+
+    public func seek(to seconds: Double) async {
+        await engine.seek(to: max(0, seconds))
+    }
+
+    /// Playback reached the end of the current item.
+    public func markFinished() async {
+        resumeAfterInterruption = false
+        try? stateMachine.transition(to: .idle)
     }
 
     public func stop() async {
