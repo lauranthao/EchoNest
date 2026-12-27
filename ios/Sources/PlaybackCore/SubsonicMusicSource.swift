@@ -8,7 +8,7 @@ public actor SubsonicMusicSource: MusicSource {
     public nonisolated let id: String
     private let baseURL: URL
     private let username: String
-    private let token: String
+    private let password: String
     private let session: URLSession
     private let clientName: String
     private let apiVersion: String
@@ -32,13 +32,10 @@ public actor SubsonicMusicSource: MusicSource {
         self.id = id
         self.baseURL = baseURL
         self.username = username
+        self.password = password
         self.session = session
         self.clientName = clientName
         self.apiVersion = apiVersion
-
-        let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let digest = Insecure.MD5.hash(data: Data((password + salt).utf8))
-        self.token = digest.map { String(format: "%02x", $0) }.joined() + ":" + salt
     }
 
     /// Builds a source from credentials previously saved in the device Keychain.
@@ -112,7 +109,11 @@ public actor SubsonicMusicSource: MusicSource {
     }
 
     private func authItems() -> [URLQueryItem] {
-        [
+        // Subsonic token authentication uses a fresh salt for every request.
+        let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let digest = Insecure.MD5.hash(data: Data((password + salt).utf8))
+        let token = digest.map { String(format: "%02x", $0) }.joined() + ":" + salt
+        return [
             URLQueryItem(name: "u", value: username),
             URLQueryItem(name: "t", value: token),
             URLQueryItem(name: "v", value: apiVersion),
