@@ -1,5 +1,10 @@
 import Foundation
 
+public enum AudioPlaybackEngineError: Error, Equatable {
+    case itemFailed(String)
+    case readinessTimedOut
+}
+
 @MainActor
 public protocol AudioPlaybackEngine: AnyObject {
     /// Returns only after the underlying player item is ready to begin playback.
@@ -53,7 +58,14 @@ public actor PlaybackCoordinator: Player {
             try stateMachine.transition(to: .playing(trackID: track.id))
         } catch {
             guard activeAttempt == attempt else { throw error }
-            let failure: PlaybackFailure = error is CancellationError ? .cancelled : .resolveFailed
+            let failure: PlaybackFailure
+            if error is CancellationError {
+                failure = .cancelled
+            } else if error is AudioPlaybackEngineError {
+                failure = .invalidAudioResponse
+            } else {
+                failure = .resolveFailed
+            }
             try? stateMachine.transition(to: .failed(trackID: track.id, reason: failure))
             throw error
         }
@@ -85,7 +97,6 @@ public actor PlaybackCoordinator: Player {
             await engine.pause()
             try? stateMachine.transition(to: .paused(trackID: trackID))
         case let .preparing(trackID):
-            // Do not allow an in-flight resolver to start audio after an incoming call/Siri interruption.
             resumeAfterInterruption = false
             activeAttempt = UUID()
             try? stateMachine.transition(to: .failed(trackID: trackID, reason: .cancelled))
