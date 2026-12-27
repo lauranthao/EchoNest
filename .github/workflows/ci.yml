@@ -1,4 +1,4 @@
-name: Soda Commercial CI
+name: EchoNest CI
 on:
   push:
     branches: ["main", "foundation/**"]
