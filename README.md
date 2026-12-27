@@ -1,13 +1,22 @@
-# Soda Commercial
+# EchoNest
 
-A clean-room commercial-grade music application foundation. The repository is developed independently from the legacy Soda app; source integrations must be authorized and must respect provider terms and copyright.
+A clean-room commercial music application foundation, developed independently from the legacy Soda app.
 
-## Initial architecture
+## Repository layout
 
-- `ios/`: Swift package containing the local playback domain and deterministic tests.
-- `server/`: dependency-free Node.js API foundation and tests.
-- `docs/`: architecture, API contract, security, and development notes.
+- `ios/`: Swift package (PlaybackCore + SodaAppUI) and the iOS app target. Generate the Xcode project with `xcodegen` in `ios/` (see `project.yml`). App: Subsonic server settings with Keychain credentials, search, local file import, player, lock-screen Now Playing and remote controls, background audio (iOS 16+).
+- `server/`: dependency-free Node.js API foundation and endpoint tests.
+- `docs/`: architecture, API contract, privacy, deployment, and development notes.
+- `.github/workflows/ci.yml`: automated Swift and Node test jobs.
 
-## Development status
+## Current milestone
 
-Foundation scaffold in progress. No provider source is enabled by default.
+The iOS core implements playback queue invariants, explicit playback state transitions, quality-specific cache identity, cancellation-safe stream resolution, AVPlayer item-readiness gating, and audio-session interruption handling. The Subsonic adapter supports search and stream URL resolution against a user-configured server; remote servers must use HTTPS, and credentials are stored locally in Keychain.
+
+The server provides health, revisioned non-secret configuration, and allowlisted playback telemetry acknowledgement. It is stateless and does not persist telemetry, credentials, or media URLs.
+
+Cloud sync, subscriptions, account management, persistent telemetry storage, and additional provider adapters are not implemented. Future integrations must use documented and authorized interfaces.
+
+## Packaging
+
+On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build1.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 1).

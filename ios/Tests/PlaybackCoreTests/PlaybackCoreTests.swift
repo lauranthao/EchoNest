@@ -1,0 +1,228 @@
+import XCTest
+@testable import PlaybackCore
+
+final class PlaybackCoreTests: XCTestCase {
+    func testQueueAddsCurrentTrackOnce() {
+        var queue = PlaybackQueue(tracks: [
+            Track(id: "a", title: "A", artist: "X"),
+            Track(id: "b", title: "B", artist: "Y")
+        ])
+        queue.play(Track(id: "c", title: "C", artist: "Z"))
+        queue.play(Track(id: "a", title: "A2", artist: "X"))
+        XCTAssertEqual(queue.tracks.map(\.id), ["c", "a", "b"])
+        XCTAssertEqual(queue.currentTrackID, "a")
+    }
+
+    func testSubsonicDecodesArrayAndSingleSongPayload() throws {
+        let arrayJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"42","title":"Song","artist":"Artist","album":"Album","duration":187,"coverArt":"cover-1"}]}}}"#.utf8)
+        let tracks = try SubsonicMusicSource.decodeSearchResponse(arrayJSON, sourceID: "subsonic")
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(tracks[0].id, "subsonic:42")
+        XCTAssertEqual(tracks[0].durationSeconds, 187)
+        XCTAssertEqual(tracks[0].coverArtID, "cover-1")
+
+        let singleJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":{"id":"43","title":"Single"}}}}"#.utf8)
+        let single = try SubsonicMusicSource.decodeSearchResponse(singleJSON, sourceID: "subsonic")
+        XCTAssertEqual(single.map(\.sourceTrackID), ["43"])
+    }
+
+    func testSubsonicProviderErrorIsNotTreatedAsEmptyResults() {
+        let json = Data(#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#.utf8)
+        XCTAssertThrowsError(try SubsonicMusicSource.decodeSearchResponse(json, sourceID: "subsonic")) { error in
+            XCTAssertEqual(error as? MusicSourceError, .providerError(code: 40, message: "Wrong username or password"))
+        }
+    }
+
+    func testCacheIdentityIsQualitySpecific() {
+        let lossless = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "LOSSLESS", container: "FLAC")
+        let standard = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "standard", container: "flac")
+        XCTAssertNotEqual(lossless.storageKey, standard.storageKey)
+    }
+
+    func testSubsonicStreamURLUsesTrackIDAndDoesNotExposePassword() async throws {
+        let source = try SubsonicMusicSource(
+            baseURL: URL(string: "http://127.0.0.1:4040/music")!,
+            username: "demo-user",
+            password: "do-not-leak-this"
+        )
+        let track = Track(sourceID: "subsonic", sourceTrackID: "track-7", title: "Song", artist: "Artist")
+        let url = try await source.streamURL(for: track)
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let items = Dictionary(uniqueKeysWithValues: (components?.queryItems ?? []).compactMap {
+            item in item.value.map { (item.name, $0) }
+        })
+        XCTAssertEqual(url.path, "/music/rest/stream.view")
+        XCTAssertEqual(items["id"], "track-7")
+        XCTAssertEqual(items["u"], "demo-user")
+        XCTAssertNotNil(items["t"])
+        XCTAssertNotNil(items["s"])
+        XCTAssertEqual(items["t"]?.count, 32)
+        XCTAssertFalse(items["t"]?.contains(":") ?? true)
+        XCTAssertFalse(url.absoluteString.contains("do-not-leak-this"))
+    }
+
+    func testSubsonicRotatesAuthenticationSaltForEachRequest() async throws {
+        let source = try SubsonicMusicSource(
+            baseURL: URL(string: "http://127.0.0.1:4040/music")!,
+            username: "demo-user",
+            password: "password"
+        )
+        let track = Track(sourceID: "subsonic", sourceTrackID: "track-8", title: "Song", artist: "Artist")
+        let firstURL = try await source.streamURL(for: track)
+        let secondURL = try await source.streamURL(for: track)
+        let firstItems = URLComponents(url: firstURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let secondItems = URLComponents(url: secondURL, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let firstToken = firstItems.first(where: { $0.name == "t" })?.value
+        let secondToken = secondItems.first(where: { $0.name == "t" })?.value
+
+        let firstSalt = firstItems.first(where: { $0.name == "s" })?.value
+        let secondSalt = secondItems.first(where: { $0.name == "s" })?.value
+        XCTAssertNotNil(firstToken)
+        XCTAssertNotNil(secondToken)
+        XCTAssertNotNil(firstSalt)
+        XCTAssertNotNil(secondSalt)
+        XCTAssertNotEqual(firstToken, secondToken)
+        XCTAssertNotEqual(firstSalt, secondSalt)
+        XCTAssertFalse(firstURL.absoluteString.contains("password"))
+        XCTAssertFalse(secondURL.absoluteString.contains("password"))
+    }
+
+    func testSubsonicRejectsNonTLSRemoteServer() {
+        XCTAssertThrowsError(try SubsonicMusicSource(
+            baseURL: URL(string: "http://music.example.com")!,
+            username: "user",
+            password: "password"
+        )) { error in
+            XCTAssertEqual(error as? MusicSourceError, .invalidServerURL)
+        }
+    }
+
+    @MainActor
+    func testInterruptionOnlyResumesPlaybackThatWasPlaying() async throws {
+        let source = TestMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "test", sourceTrackID: "1", title: "Track", artist: "Artist")
+
+        try await player.play(track)
+        await player.handleInterruptionBegan()
+        let pausedState = await player.stateMachine.state
+        XCTAssertEqual(pausedState, .paused(trackID: track.id))
+
+        await player.handleInterruptionEnded(shouldResume: true)
+        let resumedState = await player.stateMachine.state
+        XCTAssertEqual(resumedState, .playing(trackID: track.id))
+        XCTAssertEqual(engine.pauseCount, 1)
+        XCTAssertEqual(engine.resumeCount, 1)
+    }
+
+    @MainActor
+    func testManualPauseIsNotAutomaticallyResumedAfterInterruption() async throws {
+        let source = TestMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "test", sourceTrackID: "2", title: "Track", artist: "Artist")
+
+        try await player.play(track)
+        await player.pause()
+        await player.handleInterruptionBegan()
+        await player.handleInterruptionEnded(shouldResume: true)
+
+        let finalState = await player.stateMachine.state
+        XCTAssertEqual(finalState, .paused(trackID: track.id))
+        XCTAssertEqual(engine.resumeCount, 0)
+    }
+
+    @MainActor
+    func testAudioStartupFailureIsNotReportedAsPlaying() async throws {
+        let player = PlaybackCoordinator(sources: [TestMusicSource()], engine: FailingAudioEngine())
+        let track = Track(sourceID: "test", sourceTrackID: "failed", title: "Broken", artist: "Artist")
+        do {
+            try await player.play(track)
+            XCTFail("A failed audio item must not enter the playing state.")
+        } catch {
+            XCTAssertTrue(error is AudioPlaybackEngineError)
+        }
+        let state = await player.stateMachine.state
+        XCTAssertEqual(state, .failed(trackID: track.id, reason: .invalidAudioResponse))
+    }
+
+    @MainActor
+    func testInterruptionDuringResolutionPreventsLatePlayback() async throws {
+        let source = SuspendedMusicSource()
+        let engine = TestAudioEngine()
+        let player = PlaybackCoordinator(sources: [source], engine: engine)
+        let track = Track(sourceID: "slow", sourceTrackID: "3", title: "Slow", artist: "Artist")
+        let task = Task { try await player.play(track) }
+
+        await source.waitUntilRequested()
+        await player.handleInterruptionBegan()
+        await source.resume()
+        do {
+            try await task.value
+            XCTFail("The interrupted resolution must not start playback.")
+        } catch {
+            // Cancellation is expected after the resolver returns.
+        }
+        let finalState = await player.stateMachine.state
+        XCTAssertEqual(finalState, .failed(trackID: track.id, reason: .cancelled))
+        XCTAssertEqual(engine.playCount, 0)
+    }
+}
+
+private struct TestMusicSource: MusicSource {
+    let id = "test"
+    func search(_ query: String) async throws -> [Track] { [] }
+    func streamURL(for track: Track) async throws -> URL {
+        URL(string: "https://example.test/audio")!
+    }
+}
+
+private actor SuspendedMusicSource: MusicSource {
+    nonisolated let id = "slow"
+    private var continuation: CheckedContinuation<URL, Never>?
+    private var started = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+
+    func search(_ query: String) async throws -> [Track] { [] }
+
+    func streamURL(for track: Track) async throws -> URL {
+        return await withCheckedContinuation { pending in
+            continuation = pending
+            started = true
+            startWaiter?.resume()
+            startWaiter = nil
+        }
+    }
+
+    func waitUntilRequested() async {
+        if started { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func resume() {
+        continuation?.resume(returning: URL(string: "https://example.test/audio")!)
+        continuation = nil
+    }
+}
+
+@MainActor
+private final class TestAudioEngine: AudioPlaybackEngine {
+    private(set) var pauseCount = 0
+    private(set) var resumeCount = 0
+    private(set) var playCount = 0
+    func play(url: URL) async throws { playCount += 1 }
+    func pause() { pauseCount += 1 }
+    func resume() { resumeCount += 1 }
+    func stop() {}
+}
+
+@MainActor
+private final class FailingAudioEngine: AudioPlaybackEngine {
+    func play(url: URL) async throws {
+        throw AudioPlaybackEngineError.itemFailed("fixture failure")
+    }
+    func pause() {}
+    func resume() {}
+    func stop() {}
+}
