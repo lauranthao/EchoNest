@@ -2,11 +2,6 @@
 import Foundation
 import AVFoundation
 
-public enum AudioPlaybackEngineError: Error, Equatable {
-    case itemFailed(String)
-    case readinessTimedOut
-}
-
 @MainActor
 public final class AVPlayerEngine: AudioPlaybackEngine {
     private var player: AVPlayer?
