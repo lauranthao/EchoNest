@@ -60,6 +60,9 @@ export function createServer({ configRevision = "dev" } = {}) {
           return sendJSON(res, 415, { error: "content_type_must_be_json", requestId });
         }
         const event = await readJSON(req);
+        if (event === null || typeof event !== "object" || Array.isArray(event)) {
+          return sendJSON(res, 400, { error: "invalid_payload_shape", requestId });
+        }
         if (typeof event.type !== "string" || !ALLOWED_EVENTS.has(event.type)) {
           return sendJSON(res, 422, { error: "unsupported_event_type", requestId });
         }
