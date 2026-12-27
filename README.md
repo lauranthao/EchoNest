@@ -20,3 +20,7 @@ Cloud sync, subscriptions, account management, persistent telemetry storage, and
 ## Packaging
 
 On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build4.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 4).
+
+## Unified library milestone
+
+EchoNest core includes concurrent multi-source search, cross-source recording grouping with retained playable variants, partial-source failure diagnostics, and queue append/play-next/reorder/previous/next/repeat-all operations. See [library, search, and queue contract](docs/library-search-queue.md).
