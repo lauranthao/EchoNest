@@ -26,4 +26,18 @@ final class SubsonicCredentialStoreTests: XCTestCase {
         XCTAssertThrowsError(try SubsonicCredentials(username: "", password: "secret"))
         XCTAssertThrowsError(try SubsonicCredentials(username: "user", password: ""))
     }
+
+    func testSubsonicFactoryRejectsMissingStoredCredentials() async {
+        let store = SubsonicCredentialStore(service: "SodaCommercialMissing.\(UUID().uuidString)")
+        do {
+            _ = try await SubsonicMusicSource.usingStoredCredentials(
+                baseURL: URL(string: "https://music.example.test")!,
+                serverID: "missing-server",
+                credentialStore: store
+            )
+            XCTFail("Missing credentials must not create a source.")
+        } catch {
+            XCTAssertEqual(error as? MusicSourceError, .unauthorized)
+        }
+    }
 }
