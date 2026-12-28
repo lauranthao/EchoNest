@@ -703,7 +703,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 
     /// IP 对不上时的哨兵错误码，界面层据此原样显示人话文案。
-    static let cloud189IPMismatchCode = 189_038
+    public static let cloud189IPMismatchCode = 189_038
     static let cloud189IPMismatchMessage =
         "天翼云盘登录和当前网络对不上（换了网络）。已自动刷新登录重试还是不行，"
         + "删掉这个云盘，重新在 App 内登录一次"
