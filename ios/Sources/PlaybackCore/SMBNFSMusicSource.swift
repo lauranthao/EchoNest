@@ -2172,37 +2172,44 @@ private final class NFSClient: NetworkShareClient, @unchecked Sendable {
         handleCache = [:]
     }
 
+    /// 经 portmap 查端口：先用配置的传输（TCP/UDP），连不上或无响应
+    /// 再换另一种传输试一次（有的 rpcbind 只开一种）。两种都失败才报错，
+    /// 错误里带两次的真实原因。
     private func portmapGetPort(program: UInt32, version: UInt32,
                                 name: String) throws -> Int {
-        let portmap: RPCClient
-        do {
-            portmap = try RPCClient(host: config.host, port: config.portmapPort,
-                                    useTCP: false)
-        } catch let error as NetworkShareError {
-            throw NetworkShareError.rpcError(
-                "连不上 portmap（\(config.host):\(config.portmapPort)）："
-                + "\((error as LocalizedError).errorDescription ?? "\(error)")；"
-                + "服务器可能关了 portmap，可手填 mount/nfs 端口")
+        var failures: [String] = []
+        for useTCP in [config.useTCP, !config.useTCP] {
+            do {
+                return try portmapQuery(program: program, version: version,
+                                        name: name, useTCP: useTCP)
+            } catch let error as NetworkShareError {
+                // 程序未登记是确定性结论，换传输也不会变，直接抛。
+                if case .rpcError = error { throw error }
+                failures.append(
+                    "\(useTCP ? "TCP" : "UDP")："
+                    + "\((error as LocalizedError).errorDescription ?? "\(error)")")
+            }
         }
+        throw NetworkShareError.rpcError(
+            "portmap 无响应（\(config.host):\(config.portmapPort)）："
+            + failures.joined(separator: "；")
+            + "。服务器可能关了 portmap（NFSv4-only）或防火墙拦了该端口；"
+            + "可手填 mount/nfs 端口")
+    }
+
+    private func portmapQuery(program: UInt32, version: UInt32,
+                              name: String, useTCP: Bool) throws -> Int {
+        let portmap = try RPCClient(host: config.host, port: config.portmapPort,
+                                    useTCP: useTCP)
         defer { portmap.close() }
         var args = XDRWriter()
         args.u32(program)
         args.u32(version)
         args.u32(config.useTCP ? 6 : 17)       // IPPROTO_TCP / UDP
         args.u32(0)
-        var reader: ByteReader
-        do {
-            reader = try portmap.call(
-                program: 100000, version: 2, procedure: 3,
-                authSys: nil, args: args.data, operation: "查询 \(name) 端口")
-        } catch let error as NetworkShareError {
-            if case .timedOut = error {
-                throw NetworkShareError.rpcError(
-                    "portmap 无响应：服务器可能关了 portmap（NFSv4-only）"
-                    + "或防火墙拦了 \(config.portmapPort) 端口；可手填 mount/nfs 端口")
-            }
-            throw error
-        }
+        var reader = try portmap.call(
+            program: 100000, version: 2, procedure: 3,
+            authSys: nil, args: args.data, operation: "查询 \(name) 端口")
         let port = try reader.xdrU32()
         guard port > 0, port <= 65535 else {
             throw NetworkShareError.rpcError(
@@ -2624,7 +2631,6 @@ extension SMBMusicSource: ServerMusicSource {
         let result = await scan(roots: [""])
         return Array(result.tracks.shuffled().prefix(limit))
     }
-    public func ping() async throws { _ = try await list(path: "") }
 }
 extension NFSMusicSource: ServerMusicSource {
     public func searchCatalog(_ query: String) async throws -> SearchCatalog {
@@ -2634,5 +2640,4 @@ extension NFSMusicSource: ServerMusicSource {
         let result = await scan(roots: [""])
         return Array(result.tracks.shuffled().prefix(limit))
     }
-    public func ping() async throws { _ = try await list(path: "") }
 }
