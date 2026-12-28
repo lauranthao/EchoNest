@@ -197,11 +197,12 @@ public final class AppModel: ObservableObject {
         cloudAccounts = Self.loadCloudAccounts()
         serverAccounts = Self.loadServerAccounts()
         groupHomeByServer = defaults.bool(forKey: Self.groupHomeKey)
-        audioCacheEnabled = defaults.object(forKey: Self.audioCacheEnabledKey) as? Bool ?? true
+        let cacheEnabled = defaults.object(forKey: Self.audioCacheEnabledKey) as? Bool ?? true
         let savedMax = defaults.object(forKey: Self.audioCacheMaxKey) as? NSNumber
-        audioCacheMaxBytes = savedMax?.int64Value ?? AudioCache.defaultMaxBytes
-        audioCache = AudioCache(isEnabled: audioCacheEnabled,
-                                maxBytes: audioCacheMaxBytes)
+        let cacheMaxBytes = savedMax?.int64Value ?? AudioCache.defaultMaxBytes
+        audioCacheEnabled = cacheEnabled
+        audioCacheMaxBytes = cacheMaxBytes
+        audioCache = AudioCache(isEnabled: cacheEnabled, maxBytes: cacheMaxBytes)
         downloadMap = defaults.dictionary(forKey: Self.downloadMapKey)
             as? [String: String] ?? [:]
         offlineMode = defaults.bool(forKey: Self.offlineKey)
