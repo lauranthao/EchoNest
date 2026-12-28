@@ -2069,7 +2069,7 @@ extension AppModel {
     }
 
     public func toggleFavorite(album: Album) {
-        let now = !isFavorite(album)
+        let now = !isFavorite(album: album)
         if now { favoriteAlbumIDs.insert(album.id) } else { favoriteAlbumIDs.remove(album.id) }
         if now, !starredAlbums.contains(where: { $0.id == album.id }) {
             starredAlbums.insert(album, at: 0)
@@ -2086,7 +2086,7 @@ extension AppModel {
     }
 
     public func toggleFavorite(artist: Artist) {
-        let now = !isFavorite(artist)
+        let now = !isFavorite(artist: artist)
         if now { favoriteArtistIDs.insert(artist.id) } else { favoriteArtistIDs.remove(artist.id) }
         if now, !starredArtists.contains(where: { $0.id == artist.id }) {
             starredArtists.insert(artist, at: 0)
