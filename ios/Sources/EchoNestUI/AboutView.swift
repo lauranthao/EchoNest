@@ -5,6 +5,9 @@ import FoundationNetworking
 #if canImport(SwiftUI)
 import SwiftUI
 #endif
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// 公开更新源。仓库公开并发布 Release 后，检测更新会读到最新版；
 /// 私有仓未登录时 GitHub 返回 404，界面如实提示查不到，不假装有更新。
@@ -103,9 +106,7 @@ struct AboutView: View {
         Form {
             Section {
                 VStack(spacing: 6) {
-                    Image(systemName: "music.note")
-                        .font(.system(size: 44))
-                        .foregroundStyle(.tint)
+                    AppLogoView(size: 88)
                     Text("EchoNest").font(.title2.bold())
                     Text("版本 \(Self.currentVersion) build \(Self.currentBuild)")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -126,6 +127,44 @@ struct AboutView: View {
         }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif
+
+#if canImport(SwiftUI)
+/// App 真图标（echo ring + note 原图）：从 Bundle 的 CFBundleIcons 读
+/// actool 生成的图标文件，不用 SF Symbol 占位。关于页/引导页/空状态共用。
+struct AppLogoView: View {
+    var size: CGFloat = 88
+    var body: some View {
+        Group {
+            if let image = Self.appIconImage() {
+                image.resizable().scaledToFit()
+            } else {
+                Image(systemName: "waveform.circle.fill")
+                    .resizable().scaledToFit()
+                    .foregroundStyle(.tint)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.2237, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private static func appIconImage() -> Image? {
+        #if canImport(UIKit)
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let name = files.last,
+           let ui = UIImage(named: name) {
+            return Image(uiImage: ui)
+        }
+        if let ui = UIImage(named: "AppIcon") { return Image(uiImage: ui) }
+        return nil
+        #else
+        return nil
+        #endif
     }
 }
 #endif

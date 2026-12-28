@@ -1,5 +1,8 @@
 import Foundation
 import PlaybackCore
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 #if canImport(Combine)
 import Combine
 #endif
@@ -36,7 +39,23 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var discoverSongs: [Track] = []
     @Published public private(set) var searchAlbums: [Album] = []
     @Published public private(set) var searchArtists: [Artist] = []
+    @Published public private(set) var searchPlaylists: [Playlist] = []
     @Published public private(set) var playlists: [Playlist] = []
+    /// 主页货架（getAlbumList2 recent/frequent + getStarred2，Jellyfin 对应查询）。
+    @Published public private(set) var recentlyPlayedAlbums: [Album] = []
+    @Published public private(set) var frequentAlbums: [Album] = []
+    @Published public private(set) var starredAlbums: [Album] = []
+    @Published public private(set) var starredArtists: [Artist] = []
+    /// 曲库刷新失败提示（主页横幅+重试），成功刷新后清空。
+    @Published public private(set) var libraryError: String?
+    @Published public private(set) var isLoadingLyrics = false
+    /// 专辑/歌手星标（本地记录 + 服务器 star 同步，刷新时与服务器对齐）。
+    @Published public private(set) var favoriteAlbumIDs: Set<String> = []
+    @Published public private(set) var favoriteArtistIDs: Set<String> = []
+    /// 离线模式：只显示/播放本地与已下载内容。
+    @Published public var offlineMode: Bool {
+        didSet { UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey) }
+    }
     @Published public private(set) var isDownloading = false
     @Published public var onboardingDone: Bool {
         didSet { UserDefaults.standard.set(onboardingDone, forKey: Self.onboardingKey) }
@@ -112,6 +131,9 @@ public final class AppModel: ObservableObject {
     private static let audioCacheEnabledKey = "echonest.audioCacheEnabled"
     private static let audioCacheMaxKey = "echonest.audioCacheMaxBytes"
     private static let downloadMapKey = "echonest.downloadMap"
+    private static let offlineKey = "echonest.offlineMode"
+    private static let favoriteAlbumsKey = "echonest.favoriteAlbumIDs"
+    private static let favoriteArtistsKey = "echonest.favoriteArtistIDs"
 
     private let credentialStore = SubsonicCredentialStore()
     public let localSource = LocalMusicSource()
@@ -182,6 +204,9 @@ public final class AppModel: ObservableObject {
                                 maxBytes: audioCacheMaxBytes)
         downloadMap = defaults.dictionary(forKey: Self.downloadMapKey)
             as? [String: String] ?? [:]
+        offlineMode = defaults.bool(forKey: Self.offlineKey)
+        favoriteAlbumIDs = Set(defaults.stringArray(forKey: Self.favoriteAlbumsKey) ?? [])
+        favoriteArtistIDs = Set(defaults.stringArray(forKey: Self.favoriteArtistsKey) ?? [])
     }
 
     /// 云盘歌曲来源（WebDAV 或私有接口直连），不是服务器歌曲。
@@ -938,7 +963,13 @@ public final class AppModel: ObservableObject {
             let artists: [Artist]?
             let discover: [Track]?
             let starred: [Track]?
+            let recentPlayed: [Album]?
+            let frequent: [Album]?
+            let starredAlbums: [Album]?
+            let starredArtists: [Artist]?
+            let failure: String?
         }
+        let credentialStore = self.credentialStore
         let snapshots = await withTaskGroup(of: Snapshot.self, returning: [Snapshot].self) { group in
             for (account, source) in online {
                 group.addTask {
@@ -947,11 +978,33 @@ public final class AppModel: ObservableObject {
                     async let artistsTask = try? source.artists()
                     async let randomTask = try? source.randomSongs(limit: 30)
                     async let starredTask = try? source.starredTracks()
+                    // 货架补充接口走 AppModel 直连（不改 PlaybackCore 协议）。
+                    async let recentPlayedTask = try? Self.serverAlbumList(
+                        account: account, store: credentialStore,
+                        kind: .recentlyPlayed, limit: 30)
+                    async let frequentTask = try? Self.serverAlbumList(
+                        account: account, store: credentialStore,
+                        kind: .frequent, limit: 30)
+                    async let starredCatalogTask = try? Self.serverStarredCatalog(
+                        account: account, store: credentialStore)
+                    let albums = await albumsTask
+                    let playlists = await playlistsTask
+                    let artists = await artistsTask
+                    let discover = await randomTask
+                    let starred = await starredTask
+                    let starredCatalog = await starredCatalogTask
+                    let allFailed = albums == nil && playlists == nil
+                        && artists == nil && discover == nil && starred == nil
                     return Snapshot(
                         sourceID: account.sourceID,
-                        albums: await albumsTask, playlists: await playlistsTask,
-                        artists: await artistsTask, discover: await randomTask,
-                        starred: await starredTask)
+                        albums: albums, playlists: playlists,
+                        artists: artists, discover: discover,
+                        starred: starred,
+                        recentPlayed: await recentPlayedTask,
+                        frequent: await frequentTask,
+                        starredAlbums: starredCatalog?.albums,
+                        starredArtists: starredCatalog?.artists,
+                        failure: allFailed ? account.name : nil)
                 }
             }
             var collected: [Snapshot] = []
@@ -975,7 +1028,30 @@ public final class AppModel: ObservableObject {
             }
             return result
         }
+        let failures = snapshots.compactMap(\.failure)
+        libraryError = failures.isEmpty ? nil
+            : "\(failures.joined(separator: "、")) 刷新失败，显示的是上次内容"
         albums = merged(\.albums, old: albums) { $0.sourceID }
+        recentlyPlayedAlbums = merged(\.recentPlayed, old: recentlyPlayedAlbums) { $0.sourceID }
+        frequentAlbums = merged(\.frequent, old: frequentAlbums) { $0.sourceID }
+        starredAlbums = merged(\.starredAlbums, old: starredAlbums) { $0.sourceID }
+        starredArtists = merged(\.starredArtists, old: starredArtists) { $0.sourceID }
+        // 星标专辑/歌手与服务器对齐（拉到才对齐，失败保留本地记录）。
+        for account in serverAccounts {
+            guard let snapshot = snapshots.first(where: { $0.sourceID == account.sourceID })
+            else { continue }
+            if let serverStarred = snapshot.starredAlbums {
+                favoriteAlbumIDs = favoriteAlbumIDs.filter {
+                    !$0.hasPrefix("\(account.sourceID):album:")
+                }.union(serverStarred.map(\.id))
+            }
+            if let serverStarred = snapshot.starredArtists {
+                favoriteArtistIDs = favoriteArtistIDs.filter {
+                    !$0.hasPrefix("\(account.sourceID):artist:")
+                }.union(serverStarred.map(\.id))
+            }
+        }
+        saveFavoriteIDs()
         playlists = merged(\.playlists, old: playlists) { $0.sourceID }
         artists = merged(\.artists, old: artists) { $0.sourceID }
         discoverSongs = merged(\.discover, old: discoverSongs) { $0.sourceID }
@@ -1230,6 +1306,7 @@ public final class AppModel: ObservableObject {
         let generation = searchGeneration
         guard !q.isEmpty else {
             searchResults = []; searchAlbums = []; searchArtists = []
+            searchPlaylists = []
             isSearching = false
             return
         }
@@ -1325,7 +1402,11 @@ public final class AppModel: ObservableObject {
         searchResults = results
         searchAlbums = foundAlbums
         searchArtists = foundArtists
-        if results.isEmpty && foundAlbums.isEmpty && foundArtists.isEmpty && errorMessage == nil {
+        searchPlaylists = playlists.filter {
+            $0.name.lowercased().contains(needle)
+        }
+        if results.isEmpty && foundAlbums.isEmpty && foundArtists.isEmpty
+            && searchPlaylists.isEmpty && errorMessage == nil {
             errorMessage = hasServer ? "没搜到" : "没搜到。先在设置里配服务器，或导入本地歌曲"
         }
     }
@@ -1455,6 +1536,10 @@ public final class AppModel: ObservableObject {
     // MARK: - 播放
 
     public func play(_ track: Track, in list: [Track]) async {
+        if offlineMode, track.sourceID != localSource.id, !isDownloaded(track) {
+            errorMessage = "离线模式下只能播放本地和已下载的歌曲"
+            return
+        }
         let tracks = list.isEmpty ? [track] : list
         setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
         await playCurrent(queue[queueIndex])
@@ -1567,7 +1652,7 @@ public final class AppModel: ObservableObject {
         isPlaying = false; isPreparing = false; isBuffering = false
         currentTrack = nil; position = 0; duration = 0
         restoredPosition = nil
-        lyrics = nil; coverURL = nil; coverData = nil
+        lyrics = nil; coverURL = nil; coverData = nil; isLoadingLyrics = false
         setQueue([], currentID: nil)
         saveQueueSnapshot(force: true)
         publishNowPlaying()
@@ -1641,6 +1726,8 @@ public final class AppModel: ObservableObject {
     }
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int) async {
+        isLoadingLyrics = true
+        defer { if generation == playGeneration { isLoadingLyrics = false } }
         if track.sourceID == localSource.id {
             let data = await coverData(for: track, size: 600)
             let localLyrics = await localSource.lyrics(for: track)
@@ -1897,6 +1984,807 @@ public final class AppModel: ObservableObject {
 }
 
 /// 把一次 catalog 搜索的歌曲结果喂给 UnifiedMusicLibrary，避免服务器重复请求。
+
+// MARK: - UI 补齐接口（build15 第二批）
+// PlaybackCore 协议没有的接口（getAlbumList2 recent/frequent、getStarred2
+// 专辑/歌手、歌单增删改、专辑/歌手星标、歌手简介）在这里用已存凭证直连
+// Subsonic / Jellyfin，不改核心协议。凭证只从 Keychain 读，不落盘不打日志。
+
+enum AlbumListKind { case recentlyPlayed, frequent }
+
+extension AppModel {
+    // MARK: 派生曲库
+
+    /// 已下载到本地的歌曲（Downloads 目录 + 下载映射命中的本地文件）。
+    public var downloadedTracks: [Track] {
+        localTracks.filter { $0.sourceTrackID.hasPrefix("Downloads/") }
+    }
+
+    /// 全部歌曲（本地 + 云盘 + 随机推荐 + 收藏 + 最近，去重）。
+    /// 服务器没有全量歌曲接口，这里是已拉到内容的合并，不假装全库。
+    public var allSongs: [Track] {
+        var seen = Set<String>()
+        return (localTracks + cloudTracks + discoverSongs + favorites + recent)
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    /// 收藏专辑：服务器星标 + 本地星标记录命中的专辑。
+    public var favoriteAlbums: [Album] {
+        var seen = Set<String>()
+        return (starredAlbums + allAlbums.filter { favoriteAlbumIDs.contains($0.id) })
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    public var favoriteArtists: [Artist] {
+        var seen = Set<String>()
+        return (starredArtists + allArtists.filter { favoriteArtistIDs.contains($0.id) })
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    /// 最近播放专辑（服务器 recent 货架为空时按最近播放歌曲派生）。
+    public var recentPlayedAlbumShelf: [Album] {
+        if !recentlyPlayedAlbums.isEmpty { return recentlyPlayedAlbums }
+        var seen = Set<String>()
+        var result: [Album] = []
+        for track in recent {
+            guard let title = track.album, !title.isEmpty else { continue }
+            let key = "\(track.sourceID)|\(track.artist)|\(title)"
+            guard seen.insert(key).inserted else { continue }
+            result.append(Album(sourceID: track.sourceID,
+                                sourceAlbumID: track.albumID ?? key,
+                                title: title, artist: track.artist,
+                                year: track.year, coverArtID: track.coverArtID))
+        }
+        return result
+    }
+
+    /// 高频专辑（服务器 frequent 为空时按最近播放出现次数派生）。
+    public var frequentAlbumShelf: [Album] {
+        if !frequentAlbums.isEmpty { return frequentAlbums }
+        var counts: [String: Int] = [:]
+        var byKey: [String: Album] = [:]
+        for track in recent + favorites {
+            guard let title = track.album, !title.isEmpty else { continue }
+            let key = "\(track.sourceID)|\(track.artist)|\(title)"
+            counts[key, default: 0] += 1
+            if byKey[key] == nil {
+                byKey[key] = Album(sourceID: track.sourceID,
+                                   sourceAlbumID: track.albumID ?? key,
+                                   title: title, artist: track.artist,
+                                   year: track.year, coverArtID: track.coverArtID)
+            }
+        }
+        return byKey.values.sorted {
+            (counts["\($0.sourceID)|\($0.artist)|\($0.title)"] ?? 0)
+                > (counts["\($1.sourceID)|\($1.artist)|\($1.title)"] ?? 0)
+        }
+    }
+
+    public func isFavorite(album: Album) -> Bool { favoriteAlbumIDs.contains(album.id) }
+    public func isFavorite(artist: Artist) -> Bool { favoriteArtistIDs.contains(artist.id) }
+
+    func saveFavoriteIDs() {
+        UserDefaults.standard.set(Array(favoriteAlbumIDs), forKey: Self.favoriteAlbumsKey)
+        UserDefaults.standard.set(Array(favoriteArtistIDs), forKey: Self.favoriteArtistsKey)
+    }
+
+    public func toggleFavorite(album: Album) {
+        let now = !isFavorite(album)
+        if now { favoriteAlbumIDs.insert(album.id) } else { favoriteAlbumIDs.remove(album.id) }
+        if now, !starredAlbums.contains(where: { $0.id == album.id }) {
+            starredAlbums.insert(album, at: 0)
+        }
+        if !now { starredAlbums.removeAll { $0.id == album.id } }
+        saveFavoriteIDs()
+        syncStar(sourceID: album.sourceID, itemID: album.sourceAlbumID,
+                 kind: .album, starred: now) { [weak self] in
+            guard let self, self.isFavorite(album: album) == now else { return }
+            if now { self.favoriteAlbumIDs.remove(album.id) }
+            else { self.favoriteAlbumIDs.insert(album.id) }
+            self.saveFavoriteIDs()
+        }
+    }
+
+    public func toggleFavorite(artist: Artist) {
+        let now = !isFavorite(artist)
+        if now { favoriteArtistIDs.insert(artist.id) } else { favoriteArtistIDs.remove(artist.id) }
+        if now, !starredArtists.contains(where: { $0.id == artist.id }) {
+            starredArtists.insert(artist, at: 0)
+        }
+        if !now { starredArtists.removeAll { $0.id == artist.id } }
+        saveFavoriteIDs()
+        syncStar(sourceID: artist.sourceID, itemID: artist.sourceArtistID,
+                 kind: .artist, starred: now) { [weak self] in
+            guard let self, self.isFavorite(artist: artist) == now else { return }
+            if now { self.favoriteArtistIDs.remove(artist.id) }
+            else { self.favoriteArtistIDs.insert(artist.id) }
+            self.saveFavoriteIDs()
+        }
+    }
+
+    private enum StarKind { case album, artist }
+
+    private func syncStar(sourceID: String, itemID: String, kind: StarKind,
+                          starred: Bool, rollback: @escaping () -> Void) {
+        guard let account = serverAccounts.first(where: { $0.sourceID == sourceID }),
+              !itemID.isEmpty else { return }
+        let store = credentialStore
+        Task { [weak self] in
+            do {
+                try await Self.serverSetStarred(account: account, store: store,
+                                                itemID: itemID, isAlbum: kind == .album,
+                                                starred: starred)
+            } catch {
+                rollback()
+                self?.errorMessage = "星标同步失败：\(Self.humanError(error))"
+            }
+        }
+    }
+
+    // MARK: 歌手 / 专辑解析（播放页与歌曲菜单跳转）
+
+    /// 按来源路由解析歌手：有 artistID 直接用，没有按名在已拉歌手里找，
+    /// 再没有走服务器搜索精确匹配，最后构造同名歌手页（本地/云盘按名聚合）。
+    public func resolveArtist(for track: Track) async -> Artist {
+        if let found = allArtists.first(where: {
+            $0.sourceID == track.sourceID
+                && (track.artistID != nil && $0.sourceArtistID == track.artistID
+                    || $0.name == track.artist)
+        }) { return found }
+        if let artistID = track.artistID, !artistID.isEmpty {
+            return Artist(sourceID: track.sourceID, sourceArtistID: artistID,
+                          name: track.artist, coverArtID: track.coverArtID)
+        }
+        if let source = serverSource(forSourceID: track.sourceID),
+           let catalog = try? await source.searchCatalog(track.artist),
+           let exact = catalog.artists.first(where: { $0.name == track.artist }) {
+            return exact
+        }
+        return Artist(sourceID: track.sourceID, sourceArtistID: track.artist,
+                      name: track.artist, coverArtID: track.coverArtID)
+    }
+
+    public func resolveAlbum(for track: Track) async -> Album? {
+        guard let title = track.album, !title.isEmpty else { return nil }
+        if let found = allAlbums.first(where: {
+            $0.sourceID == track.sourceID
+                && (track.albumID != nil && $0.sourceAlbumID == track.albumID
+                    || $0.title == title && $0.artist == track.artist)
+        }) { return found }
+        if track.sourceID == localSource.id {
+            return Album(sourceID: track.sourceID,
+                         sourceAlbumID: "\(track.artist)|\(title)",
+                         title: title, artist: track.artist, year: track.year)
+        }
+        if Self.isCloudSourceID(track.sourceID) {
+            return Album(sourceID: track.sourceID,
+                         sourceAlbumID: "\(track.sourceID)|\(track.artist)|\(title)",
+                         title: title, artist: track.artist, year: track.year)
+        }
+        if let albumID = track.albumID, !albumID.isEmpty {
+            return Album(sourceID: track.sourceID, sourceAlbumID: albumID,
+                         title: title, artist: track.artist, year: track.year,
+                         coverArtID: track.coverArtID)
+        }
+        if let source = serverSource(forSourceID: track.sourceID),
+           let catalog = try? await source.searchCatalog(title),
+           let exact = catalog.albums.first(where: {
+               $0.title == title && $0.artist == track.artist
+           }) {
+            return exact
+        }
+        return Album(sourceID: track.sourceID, sourceAlbumID: title,
+                     title: title, artist: track.artist, year: track.year,
+                     coverArtID: track.coverArtID)
+    }
+
+    public func resolveArtist(for album: Album) async -> Artist {
+        if let found = allArtists.first(where: {
+            $0.sourceID == album.sourceID && $0.name == album.artist
+        }) { return found }
+        if let source = serverSource(forSourceID: album.sourceID),
+           let catalog = try? await source.searchCatalog(album.artist),
+           let exact = catalog.artists.first(where: { $0.name == album.artist }) {
+            return exact
+        }
+        return Artist(sourceID: album.sourceID, sourceArtistID: album.artist,
+                      name: album.artist, coverArtID: album.coverArtID)
+    }
+
+    /// 热门单曲：本地/云盘按歌手聚合；服务器先搜歌手名精确过滤，
+    /// 搜不到再用专辑曲目兜底。不编播放量排序，顺序即服务器返回顺序。
+    public func artistTopTracks(_ artist: Artist, albums: [Album]) async -> [Track] {
+        if artist.sourceID == localSource.id {
+            return localTracks.filter { $0.artist == artist.name }
+        }
+        if Self.isCloudSourceID(artist.sourceID) {
+            return cloudTracks.filter {
+                $0.sourceID == artist.sourceID && $0.artist == artist.name
+            }
+        }
+        if let source = serverSource(forSourceID: artist.sourceID),
+           let catalog = try? await source.searchCatalog(artist.name) {
+            let exact = catalog.tracks.filter { $0.artist == artist.name }
+            if !exact.isEmpty { return exact }
+        }
+        var seen = Set<String>()
+        var result: [Track] = []
+        for album in albums.prefix(3) {
+            for track in await albumTracks(album) where seen.insert(track.id).inserted {
+                result.append(track)
+            }
+        }
+        return result
+    }
+
+    /// 歌手封面：歌手 coverArtID 优先，没有用其专辑封面（真封面，不用灰圆）。
+    public func coverData(for artist: Artist, size: Int = 600) async -> Data? {
+        if let coverArtID = artist.coverArtID, !coverArtID.isEmpty,
+           let source = serverSource(forSourceID: artist.sourceID),
+           let url = await source.coverURL(coverArtID: coverArtID, size: size),
+           let (data, response) = try? await SecureURLSession.shared.data(from: url),
+           let http = response as? HTTPURLResponse,
+           (200..<300).contains(http.statusCode), data.count > 100 {
+            return data
+        }
+        let albums = await artistAlbums(artist)
+        if let first = albums.first {
+            return await coverData(for: first, size: size)
+        }
+        if let track = (localTracks + cloudTracks + favorites + recent)
+            .first(where: { $0.artist == artist.name }) {
+            return await coverData(for: track, size: size)
+        }
+        return nil
+    }
+
+    /// 歌手简介：Subsonic getArtistInfo2 / Jellyfin 歌手 Overview，没有就 nil。
+    public func artistBiography(_ artist: Artist) async -> String? {
+        guard let account = serverAccounts.first(where: { $0.sourceID == artist.sourceID })
+        else { return nil }
+        return try? await Self.serverArtistBiography(
+            account: account, store: credentialStore, artist: artist)
+    }
+
+    // MARK: 队列小接口（撤销移除 / 插入）
+
+    @discardableResult
+    public func removeQueueItem(at index: Int) -> Track? {
+        guard queue.indices.contains(index), index != queueIndex else { return nil }
+        let track = queue[index]
+        removeFromQueue(track)
+        return track
+    }
+
+    public func insertInQueue(_ track: Track, at index: Int) {
+        guard !queue.contains(where: { $0.id == track.id }) else { return }
+        var tracks = queue
+        tracks.insert(track, at: min(max(index, 0), tracks.count))
+        setQueue(tracks, currentID: currentTrack?.id)
+        saveQueueSnapshot(force: true)
+    }
+
+    /// 随机播放一组歌（开随机并从随机一首开始，队列保持原序）。
+    public func playShuffled(_ tracks: [Track]) async {
+        guard let first = tracks.randomElement() else { return }
+        shuffle = true
+        await play(first, in: tracks)
+    }
+
+    /// 批量下载（走现有下载队列逐首下）。
+    public func downloadAll(_ tracks: [Track]) {
+        for track in tracks where track.sourceID != localSource.id && !isDownloaded(track) {
+            Task { await download(track) }
+        }
+    }
+
+    // MARK: 歌单增删改（Subsonic / Jellyfin 直连）
+
+    public func createPlaylist(name: String, account: ServerAccount,
+                               tracks: [Track] = []) async -> Playlist? {
+        do {
+            let playlist = try await Self.serverCreatePlaylist(
+                account: account, store: credentialStore,
+                name: name, trackIDs: tracks.map(\.sourceTrackID))
+            playlists.append(playlist)
+            return playlist
+        } catch {
+            errorMessage = "新建歌单失败：\(Self.humanError(error))"
+            return nil
+        }
+    }
+
+    public func renamePlaylist(_ playlist: Playlist, name: String) async -> Bool {
+        guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
+        else { return false }
+        do {
+            try await Self.serverRenamePlaylist(
+                account: account, store: credentialStore,
+                playlist: playlist, name: name)
+            if let index = playlists.firstIndex(where: { $0.id == playlist.id }) {
+                playlists[index] = Playlist(
+                    sourceID: playlist.sourceID,
+                    sourcePlaylistID: playlist.sourcePlaylistID,
+                    name: name, songCount: playlist.songCount,
+                    coverArtID: playlist.coverArtID)
+            }
+            return true
+        } catch {
+            errorMessage = "重命名失败：\(Self.humanError(error))"
+            return false
+        }
+    }
+
+    public func deletePlaylist(_ playlist: Playlist) async -> Bool {
+        guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
+        else { return false }
+        do {
+            try await Self.serverDeletePlaylist(
+                account: account, store: credentialStore, playlist: playlist)
+            playlists.removeAll { $0.id == playlist.id }
+            return true
+        } catch {
+            errorMessage = "删除歌单失败：\(Self.humanError(error))"
+            return false
+        }
+    }
+
+    public func addToPlaylist(_ playlist: Playlist, tracks: [Track]) async -> Bool {
+        guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
+        else { return false }
+        do {
+            try await Self.serverAddToPlaylist(
+                account: account, store: credentialStore, playlist: playlist,
+                trackIDs: tracks.filter { $0.sourceID == playlist.sourceID }
+                    .map(\.sourceTrackID))
+            await refreshLibrary()
+            return true
+        } catch {
+            errorMessage = "加入歌单失败：\(Self.humanError(error))"
+            return false
+        }
+    }
+
+    public func removeFromPlaylist(_ playlist: Playlist, at index: Int) async -> Bool {
+        guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
+        else { return false }
+        do {
+            try await Self.serverRemoveFromPlaylist(
+                account: account, store: credentialStore,
+                playlist: playlist, index: index)
+            return true
+        } catch {
+            errorMessage = "移出歌单失败：\(Self.humanError(error))"
+            return false
+        }
+    }
+
+    /// 可加入的歌单（与歌曲同来源的服务器歌单）。
+    public func playlists(for track: Track) -> [Playlist] {
+        playlists.filter { $0.sourceID == track.sourceID }
+    }
+
+    public func account(forSourceID sourceID: String) -> ServerAccount? {
+        serverAccounts.first { $0.sourceID == sourceID }
+    }
+
+    // MARK: 直连传输
+
+    private nonisolated static func credentials(
+        account: ServerAccount, store: SubsonicCredentialStore
+    ) async throws -> SubsonicCredentials {
+        guard let credentials = try await store.load(for: account.credentialKey) else {
+            throw MusicSourceError.unauthorized
+        }
+        return credentials
+    }
+
+    private nonisolated static func subsonicRequest(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        path: String, parameters: [URLQueryItem]
+    ) async throws -> [String: Any] {
+        guard let base = account.baseURL else { throw MusicSourceError.invalidServerURL }
+        let credentials = try await credentials(account: account, store: store)
+        let salt = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        #if canImport(CryptoKit)
+        let digest = Insecure.MD5.hash(data: Data((credentials.password + salt).utf8))
+        let token = digest.map { String(format: "%02x", $0) }.joined()
+        #else
+        let token = ""
+        #endif
+        var components = URLComponents(
+            url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "u", value: credentials.username),
+            URLQueryItem(name: "t", value: token),
+            URLQueryItem(name: "s", value: salt),
+            URLQueryItem(name: "v", value: "1.16.1"),
+            URLQueryItem(name: "c", value: "EchoNest"),
+            URLQueryItem(name: "f", value: "json")
+        ] + parameters
+        guard let url = components?.url else { throw MusicSourceError.invalidServerURL }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await SecureURLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.malformedResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let envelope = json["subsonic-response"] as? [String: Any] else {
+            throw MusicSourceError.malformedResponse
+        }
+        if (envelope["status"] as? String) != "ok" {
+            let error = envelope["error"] as? [String: Any]
+            throw MusicSourceError.providerError(
+                code: (error?["code"] as? NSNumber)?.intValue ?? 0,
+                message: error?["message"] as? String ?? "服务器返回错误")
+        }
+        return envelope
+    }
+
+    private struct JellyfinSession: Sendable {
+        let base: URL; let token: String; let userID: String
+    }
+
+    private nonisolated static func jellyfinSession(
+        account: ServerAccount, store: SubsonicCredentialStore
+    ) async throws -> JellyfinSession {
+        guard let base = account.baseURL else { throw MusicSourceError.invalidServerURL }
+        let credentials = try await credentials(account: account, store: store)
+        var request = URLRequest(url: base.appendingPathComponent("Users/AuthenticateByName"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let header = "MediaBrowser Client=\"EchoNest\", Device=\"iPhone\", "
+            + "DeviceId=\"echonest-ui\", Version=\"0.1.0\""
+        request.setValue(header, forHTTPHeaderField: "Authorization")
+        request.setValue(header, forHTTPHeaderField: "X-Emby-Authorization")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "Username": credentials.username, "Pw": credentials.password
+        ])
+        let (data, response) = try await SecureURLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let token = json["AccessToken"] as? String,
+              let user = json["User"] as? [String: Any],
+              let userID = user["Id"] as? String else {
+            throw MusicSourceError.unauthorized
+        }
+        return JellyfinSession(base: base, token: token, userID: userID)
+    }
+
+    private nonisolated static func jellyfinRequest(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        method: String, path: String, query: [URLQueryItem] = [],
+        body: [String: Any]? = nil, session existing: JellyfinSession? = nil
+    ) async throws -> Any? {
+        let session: JellyfinSession
+        if let existing { session = existing }
+        else { session = try await jellyfinSession(account: account, store: store) }
+        var url = session.base
+        for part in path.split(separator: "/") { url.appendPathComponent(String(part)) }
+        if !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.queryItems = query
+            url = components.url ?? url
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 20
+        request.setValue(session.token, forHTTPHeaderField: "X-Emby-Token")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await SecureURLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.malformedResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
+        }
+        if data.isEmpty { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private nonisolated static func jellyfinItems(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        query: [URLQueryItem]
+    ) async throws -> [[String: Any]] {
+        let session = try await jellyfinSession(account: account, store: store)
+        let result = try await jellyfinRequest(
+            account: account, store: store, method: "GET",
+            path: "Users/\(session.userID)/Items", query: query, session: session)
+        guard let json = result as? [String: Any],
+              let items = json["Items"] as? [[String: Any]] else {
+            throw MusicSourceError.malformedResponse
+        }
+        return items
+    }
+
+    private nonisolated static func albumFromSubsonic(
+        _ value: [String: Any], sourceID: String
+    ) -> Album? {
+        guard let id = value["id"] as? String else { return nil }
+        return Album(sourceID: sourceID, sourceAlbumID: id,
+                     title: value["name"] as? String ?? value["album"] as? String ?? "未知专辑",
+                     artist: value["artist"] as? String ?? "未知艺术家",
+                     year: (value["year"] as? NSNumber)?.intValue,
+                     coverArtID: value["coverArt"] as? String,
+                     songCount: (value["songCount"] as? NSNumber)?.intValue)
+    }
+
+    private nonisolated static func albumFromJellyfin(
+        _ value: [String: Any], sourceID: String
+    ) -> Album? {
+        guard let id = value["Id"] as? String else { return nil }
+        return Album(sourceID: sourceID, sourceAlbumID: id,
+                     title: value["Name"] as? String ?? "未知专辑",
+                     artist: value["AlbumArtist"] as? String
+                         ?? (value["Artists"] as? [String])?.first ?? "未知艺术家",
+                     year: (value["ProductionYear"] as? NSNumber)?.intValue,
+                     coverArtID: id,
+                     songCount: (value["ChildCount"] as? NSNumber)?.intValue)
+    }
+
+    nonisolated static func serverAlbumList(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        kind: AlbumListKind, limit: Int
+    ) async throws -> [Album] {
+        switch account.kind {
+        case .subsonic:
+            let envelope = try await subsonicRequest(
+                account: account, store: store, path: "rest/getAlbumList2.view",
+                parameters: [
+                    URLQueryItem(name: "type",
+                                 value: kind == .recentlyPlayed ? "recent" : "frequent"),
+                    URLQueryItem(name: "size", value: String(limit))
+                ])
+            let list = (envelope["albumList2"] as? [String: Any])?["album"]
+                as? [[String: Any]] ?? []
+            return list.compactMap { albumFromSubsonic($0, sourceID: account.sourceID) }
+        case .jellyfin:
+            let items = try await jellyfinItems(
+                account: account, store: store, query: [
+                    URLQueryItem(name: "Recursive", value: "true"),
+                    URLQueryItem(name: "IncludeItemTypes", value: "MusicAlbum"),
+                    URLQueryItem(name: "SortBy",
+                                 value: kind == .recentlyPlayed ? "DatePlayed" : "PlayCount"),
+                    URLQueryItem(name: "SortOrder", value: "Descending"),
+                    URLQueryItem(name: "Limit", value: String(limit)),
+                    URLQueryItem(name: "Fields", value: "ProductionYear,ChildCount")
+                ])
+            return items.compactMap { albumFromJellyfin($0, sourceID: account.sourceID) }
+        }
+    }
+
+    nonisolated static func serverStarredCatalog(
+        account: ServerAccount, store: SubsonicCredentialStore
+    ) async throws -> (albums: [Album], artists: [Artist]) {
+        switch account.kind {
+        case .subsonic:
+            let envelope = try await subsonicRequest(
+                account: account, store: store, path: "rest/getStarred2.view",
+                parameters: [])
+            let starred = envelope["starred2"] as? [String: Any] ?? [:]
+            let albums = (starred["album"] as? [[String: Any]] ?? [])
+                .compactMap { albumFromSubsonic($0, sourceID: account.sourceID) }
+            let artists = (starred["artist"] as? [[String: Any]] ?? []).compactMap {
+                value -> Artist? in
+                guard let id = value["id"] as? String else { return nil }
+                return Artist(sourceID: account.sourceID, sourceArtistID: id,
+                              name: value["name"] as? String ?? "未知艺术家",
+                              albumCount: (value["albumCount"] as? NSNumber)?.intValue,
+                              coverArtID: value["coverArt"] as? String)
+            }
+            return (albums, artists)
+        case .jellyfin:
+            async let albumItems = jellyfinItems(
+                account: account, store: store, query: [
+                    URLQueryItem(name: "Recursive", value: "true"),
+                    URLQueryItem(name: "IncludeItemTypes", value: "MusicAlbum"),
+                    URLQueryItem(name: "Filters", value: "IsFavorite"),
+                    URLQueryItem(name: "Fields", value: "ProductionYear,ChildCount")
+                ])
+            async let artistItems = jellyfinItems(
+                account: account, store: store, query: [
+                    URLQueryItem(name: "Recursive", value: "true"),
+                    URLQueryItem(name: "IncludeItemTypes", value: "MusicArtist"),
+                    URLQueryItem(name: "Filters", value: "IsFavorite")
+                ])
+            let albums = try await albumItems
+                .compactMap { albumFromJellyfin($0, sourceID: account.sourceID) }
+            let artists = try await artistItems.compactMap { value -> Artist? in
+                guard let id = value["Id"] as? String else { return nil }
+                return Artist(sourceID: account.sourceID, sourceArtistID: id,
+                              name: value["Name"] as? String ?? "未知艺术家",
+                              coverArtID: id)
+            }
+            return (albums, artists)
+        }
+    }
+
+    private nonisolated static func serverSetStarred(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        itemID: String, isAlbum: Bool, starred: Bool
+    ) async throws {
+        switch account.kind {
+        case .subsonic:
+            _ = try await subsonicRequest(
+                account: account, store: store,
+                path: starred ? "rest/star.view" : "rest/unstar.view",
+                parameters: [URLQueryItem(name: isAlbum ? "albumId" : "artistId",
+                                          value: itemID)])
+        case .jellyfin:
+            let session = try await jellyfinSession(account: account, store: store)
+            _ = try await jellyfinRequest(
+                account: account, store: store,
+                method: starred ? "POST" : "DELETE",
+                path: "Users/\(session.userID)/FavoriteItems/\(itemID)", session: session)
+        }
+    }
+
+    private nonisolated static func serverArtistBiography(
+        account: ServerAccount, store: SubsonicCredentialStore, artist: Artist
+    ) async throws -> String? {
+        switch account.kind {
+        case .subsonic:
+            let envelope = try await subsonicRequest(
+                account: account, store: store, path: "rest/getArtistInfo2.view",
+                parameters: [URLQueryItem(name: "id", value: artist.sourceArtistID)])
+            let info = envelope["artistInfo2"] as? [String: Any]
+            let biography = (info?["biography"] as? String)?
+                .replacingOccurrences(of: "<[^>]+>", with: "",
+                                      options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return biography?.isEmpty == false ? biography : nil
+        case .jellyfin:
+            let result = try await jellyfinRequest(
+                account: account, store: store, method: "GET",
+                path: "Artists/\(artist.sourceArtistID)")
+            let overview = (result as? [String: Any])?["Overview"] as? String
+            return overview?.isEmpty == false ? overview : nil
+        }
+    }
+
+    private nonisolated static func serverCreatePlaylist(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        name: String, trackIDs: [String]
+    ) async throws -> Playlist {
+        switch account.kind {
+        case .subsonic:
+            var parameters = [URLQueryItem(name: "name", value: name)]
+            parameters += trackIDs.map { URLQueryItem(name: "songId", value: $0) }
+            let envelope = try await subsonicRequest(
+                account: account, store: store, path: "rest/createPlaylist.view",
+                parameters: parameters)
+            guard let value = envelope["playlist"] as? [String: Any],
+                  let id = value["id"] as? String else {
+                throw MusicSourceError.malformedResponse
+            }
+            return Playlist(sourceID: account.sourceID, sourcePlaylistID: id,
+                            name: value["name"] as? String ?? name,
+                            songCount: (value["songCount"] as? NSNumber)?.intValue
+                                ?? trackIDs.count,
+                            coverArtID: value["coverArt"] as? String)
+        case .jellyfin:
+            let session = try await jellyfinSession(account: account, store: store)
+            let result = try await jellyfinRequest(
+                account: account, store: store, method: "POST", path: "Playlists",
+                body: ["Name": name, "Ids": trackIDs, "UserId": session.userID,
+                       "MediaType": "Audio"], session: session)
+            guard let json = result as? [String: Any],
+                  let id = json["Id"] as? String else {
+                throw MusicSourceError.malformedResponse
+            }
+            return Playlist(sourceID: account.sourceID, sourcePlaylistID: id,
+                            name: name, songCount: trackIDs.count, coverArtID: id)
+        }
+    }
+
+    private nonisolated static func serverRenamePlaylist(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        playlist: Playlist, name: String
+    ) async throws {
+        switch account.kind {
+        case .subsonic:
+            _ = try await subsonicRequest(
+                account: account, store: store, path: "rest/updatePlaylist.view",
+                parameters: [
+                    URLQueryItem(name: "playlistId", value: playlist.sourcePlaylistID),
+                    URLQueryItem(name: "name", value: name)
+                ])
+        case .jellyfin:
+            let session = try await jellyfinSession(account: account, store: store)
+            let result = try await jellyfinRequest(
+                account: account, store: store, method: "GET",
+                path: "Users/\(session.userID)/Items/\(playlist.sourcePlaylistID)", session: session)
+            guard var item = result as? [String: Any] else {
+                throw MusicSourceError.malformedResponse
+            }
+            item["Name"] = name
+            _ = try await jellyfinRequest(
+                account: account, store: store, method: "POST",
+                path: "Items/\(playlist.sourcePlaylistID)", body: item, session: session)
+        }
+    }
+
+    private nonisolated static func serverDeletePlaylist(
+        account: ServerAccount, store: SubsonicCredentialStore, playlist: Playlist
+    ) async throws {
+        switch account.kind {
+        case .subsonic:
+            _ = try await subsonicRequest(
+                account: account, store: store, path: "rest/deletePlaylist.view",
+                parameters: [URLQueryItem(name: "id", value: playlist.sourcePlaylistID)])
+        case .jellyfin:
+            _ = try await jellyfinRequest(
+                account: account, store: store, method: "DELETE",
+                path: "Items/\(playlist.sourcePlaylistID)")
+        }
+    }
+
+    private nonisolated static func serverAddToPlaylist(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        playlist: Playlist, trackIDs: [String]
+    ) async throws {
+        guard !trackIDs.isEmpty else { throw MusicSourceError.unsupportedTrack }
+        switch account.kind {
+        case .subsonic:
+            var parameters = [URLQueryItem(name: "playlistId",
+                                           value: playlist.sourcePlaylistID)]
+            parameters += trackIDs.map { URLQueryItem(name: "songIdToAdd", value: $0) }
+            _ = try await subsonicRequest(
+                account: account, store: store, path: "rest/updatePlaylist.view",
+                parameters: parameters)
+        case .jellyfin:
+            let session = try await jellyfinSession(account: account, store: store)
+            _ = try await jellyfinRequest(
+                account: account, store: store, method: "POST",
+                path: "Playlists/\(playlist.sourcePlaylistID)/Items",
+                query: [
+                    URLQueryItem(name: "Ids", value: trackIDs.joined(separator: ",")),
+                    URLQueryItem(name: "UserId", value: session.userID)
+                ], session: session)
+        }
+    }
+
+    private nonisolated static func serverRemoveFromPlaylist(
+        account: ServerAccount, store: SubsonicCredentialStore,
+        playlist: Playlist, index: Int
+    ) async throws {
+        switch account.kind {
+        case .subsonic:
+            _ = try await subsonicRequest(
+                account: account, store: store, path: "rest/updatePlaylist.view",
+                parameters: [
+                    URLQueryItem(name: "playlistId", value: playlist.sourcePlaylistID),
+                    URLQueryItem(name: "songIndexToRemove", value: String(index))
+                ])
+        case .jellyfin:
+            let session = try await jellyfinSession(account: account, store: store)
+            let result = try await jellyfinRequest(
+                account: account, store: store, method: "GET",
+                path: "Playlists/\(playlist.sourcePlaylistID)/Items",
+                query: [URLQueryItem(name: "UserId", value: session.userID)], session: session)
+            guard let json = result as? [String: Any],
+                  let items = json["Items"] as? [[String: Any]],
+                  items.indices.contains(index),
+                  let entryID = items[index]["PlaylistItemId"] as? String else {
+                throw MusicSourceError.notFound
+            }
+            _ = try await jellyfinRequest(
+                account: account, store: store, method: "DELETE",
+                path: "Playlists/\(playlist.sourcePlaylistID)/Items",
+                query: [URLQueryItem(name: "EntryIds", value: entryID)])
+        }
+    }
+}
+
 private struct StaticMusicSource: MusicSource {
     let id: String
     let tracks: [Track]
