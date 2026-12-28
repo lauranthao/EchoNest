@@ -58,7 +58,9 @@ final class MelismaLyricsBridge: ObservableObject {
             let result = try? await LyricsPipeline(.playback).processAsync(text)
             guard let self, generation == self.lyricsGeneration,
                   !Task.isCancelled else { return }
-            guard let result, case .lyrics(let document) = result.content else {
+            guard let result,
+                  !result.cleanReport.isInstrumentalPlaceholder,
+                  !result.document.isEmpty else {
                 self.controller.clear(
                     time: max(0, self.lastPosition + self.lastOffset),
                     playing: self.lastPlaying)
@@ -67,7 +69,7 @@ final class MelismaLyricsBridge: ObservableObject {
             }
             let time = max(0, self.lastPosition + self.lastOffset)
             self.controller.install(
-                document: document,
+                document: result.document,
                 mediaDuration: duration > 0 ? duration : nil,
                 time: time, playing: self.lastPlaying)
             self.controller.synchronize(
