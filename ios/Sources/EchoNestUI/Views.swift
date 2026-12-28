@@ -53,11 +53,11 @@ public struct RootView: View {
         }
     }
 
-    /// 迷你条：iOS 26 用系统 tab accessory（Minidisc 同款，系统负责
+    /// 迷你条：iOS 26.1 用系统 tab accessory（Minidisc 同款，系统负责
     /// 与玻璃底栏的间距，不重叠）；旧系统 safeAreaInset 并留出底栏高度。
     @ViewBuilder
     private var tabsWithMiniPlayer: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.1, *) {
             tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil) {
                 if let track = model.currentTrack {
                     MiniPlayerBar(model: model, track: track) { showPlayer = true }
