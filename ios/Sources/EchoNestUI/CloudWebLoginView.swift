@@ -38,17 +38,26 @@ struct CloudWebLoginConfig {
                 cookieDomainSuffixes: ["aliyundrive.com", "alipan.com"],
                 requiredCookieGroups: [],
                 successURLFragments: [],
-                tokenScript: "(function(){try{var t=localStorage.getItem('token');"
-                    + "if(!t)return '';var o=JSON.parse(t);"
-                    + "return o.refresh_token||'';}catch(e){return '';}})()",
+                // 移动 UA 登录后可能落在 alipan.com，token 键名/存储位置
+                // 不止一种：localStorage 与 sessionStorage 逐个键扫，
+                // 值是 JSON 就取 refresh_token，是裸串就直接用。
+                tokenScript: "(function(){try{var stores=[localStorage,sessionStorage];"
+                    + "var keys=['token','refresh_token','refreshToken'];"
+                    + "for(var s=0;s<stores.length;s++){for(var k=0;k<keys.length;k++){"
+                    + "var v=stores[s].getItem(keys[k]);if(!v)continue;"
+                    + "try{var o=JSON.parse(v);"
+                    + "var t=o.refresh_token||o.refreshToken||(o.token&&o.token.refresh_token)||'';"
+                    + "if(t)return t;}catch(e){if(v.length>20)return v;}}}"
+                    + "return '';}catch(e){return '';}})()",
                 capturesCredential: true,
                 note: "登录阿里云盘后会自动获取 refresh_token 并连接，不用手填。")
         case "baidu-direct":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://pan.baidu.com/wap/home")!,
                 cookieDomainSuffixes: ["baidu.com"],
-                requiredCookieGroups: [["BDUSS"]],
-                successURLFragments: [],
+                // wap 登录种的可能是 BDUSS_BFESS，不只 BDUSS。
+                requiredCookieGroups: [["BDUSS", "BDUSS_BFESS"]],
+                successURLFragments: ["pan.baidu.com/disk/home"],
                 tokenScript: nil,
                 capturesCredential: true,
                 note: "登录百度网盘后会自动获取 Cookie 并连接，不用手填。")
@@ -57,7 +66,8 @@ struct CloudWebLoginConfig {
                 loginURL: URL(string: "https://pan.quark.cn/")!,
                 cookieDomainSuffixes: ["quark.cn"],
                 requiredCookieGroups: [["__pus", "__puus"]],
-                successURLFragments: [],
+                successURLFragments: ["pan.quark.cn/drive",
+                                      "pan.quark.cn/list"],
                 tokenScript: nil,
                 capturesCredential: true,
                 note: "登录夸克网盘后会自动获取 Cookie 并连接，不用手填。")
@@ -66,7 +76,7 @@ struct CloudWebLoginConfig {
                 loginURL: URL(string: "https://115.com/")!,
                 cookieDomainSuffixes: ["115.com"],
                 requiredCookieGroups: [["UID"], ["CID"], ["SEID"]],
-                successURLFragments: [],
+                successURLFragments: ["115.com/?cid=", "my.115.com"],
                 tokenScript: nil,
                 capturesCredential: true,
                 desktopViewportWidth: 1280,
@@ -75,8 +85,13 @@ struct CloudWebLoginConfig {
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://cloud.189.cn/")!,
                 cookieDomainSuffixes: ["189.cn"],
-                requiredCookieGroups: [["COOKIE_LOGIN_USER", "loginUser"]],
-                successURLFragments: ["/web/main"],
+                // 移动 UA 登录后跳 H5 版（h5.cloud.189.cn/main.html），
+                // 种的是 SSON，不是桌面版的 COOKIE_LOGIN_USER；
+                // 原检测只认桌面版，所以登录好了也不自动获取。
+                requiredCookieGroups: [["COOKIE_LOGIN_USER", "loginUser", "SSON"]],
+                // H5 的 main.html 未登录也会打开，不能拿它当成功标志，
+                // 靠 SSON 等登录 Cookie 判断；桌面版 /web/main 保留。
+                successURLFragments: ["/web/main/file"],
                 tokenScript: nil,
                 capturesCredential: true,
                 desktopViewportWidth: 1280,
@@ -217,7 +232,10 @@ struct CloudWebLoginView: View {
             let urlOK = config.successURLFragments.contains {
                 webView.url?.absoluteString.contains($0) == true
             }
-            if !relevant.isEmpty && (groupsOK || urlOK) {
+            // 手动点「登录好了，获取」是用户确认已登录：只要有该域名
+            // Cookie 就直接抓整段去连接验证，不再被检测条件挡住
+            // （各家 Cookie 名/跳转页会变，自动检测漏了还有这条路）。
+            if !relevant.isEmpty && (groupsOK || urlOK || manual) {
                 // 同名 Cookie 多个域名时保留值最长的一个。
                 var byName: [String: String] = [:]
                 for cookie in relevant
