@@ -773,7 +773,7 @@ public struct PlayerView: View {
                                 to: max(0, seekTime - model.lyricsTimeOffset),
                                 cascade: true)
                         }
-                        scheduleControlsHide()
+                        registerControlsActivity()
                     },
                     onUserScroll: { scheduleControlsHide() })
                     .allowsHitTesting(stageShowsLyrics(twoColumn: twoColumn))
@@ -2165,6 +2165,8 @@ struct LyricsPage: View {
                                   showsRetry: true)
                     }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { onTapBlank?() }
                 .padding(.bottom,
                          controlsVisible ? bottomOverlayHeight : 0)
                 .animation(reduceMotion ? nil
@@ -2172,22 +2174,19 @@ struct LyricsPage: View {
                            value: controlsVisible)
             }
         }
-        .contentShape(Rectangle())
-        // 舞台模式点按归舞台（点行跳转/浏览），不走容器点空白；
-        // 控制藏起时靠舞台上的唤出层。
-        .onTapGesture {
-            if !lyricsStage.hasDocument { onTapBlank?() }
-        }
+        // 不挂整面 contentShape/onTapGesture：舞台在播放页底层，
+        // 整面手势会吞掉点行跳转与滚动（build46 真机点不了）。
+        // 点空白显隐只在无舞台的静态/空态里挂，见 loaded 与空态。
     }
 
     /// 歌词占位区：舞台在播放页底层全屏渲染（背景铺满、歌词限此区），
-    /// 这里只报位置、触摸穿透；控制藏起时整面点按先唤出控制。
+    /// 这里只报位置、触摸永远穿透到舞台。
     private var stage: some View {
         GeometryReader { viewport in
+            // 占位区永远不吃触摸：点行/滚动直达底层舞台。
+            // 控制藏起时点行跳转同时唤出控制，不再整面拦截首点。
             Color.clear
-                .contentShape(Rectangle())
-                .allowsHitTesting(!controlsVisible && onTapBlank != nil)
-                .onTapGesture { onTapBlank?() }
+                .allowsHitTesting(false)
                 .onAppear { onLyricsFrame?(viewport.frame(in: .global)) }
                 .onChange(of: viewport.frame(in: .global)) { frame in
                     onLyricsFrame?(frame)

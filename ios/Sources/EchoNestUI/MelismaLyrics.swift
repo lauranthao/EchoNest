@@ -27,7 +27,7 @@ final class MelismaLyricsBridge: ObservableObject {
     let controller = LyricsController()
     @Published private(set) var artwork: CGImage?
     @Published private(set) var hasDocument = false
-    /// 当前文档是否带真实逐字时间（行级源为 false，不伪造）。
+    /// 当前文档是否逐字扫光（真实逐字或行级拆字后为 true）。
     @Published private(set) var isWordTimed = false
 
     private var lyricsGeneration = 0
@@ -72,14 +72,17 @@ final class MelismaLyricsBridge: ObservableObject {
                 return
             }
             let time = max(0, self.lastPosition + self.lastOffset)
+            // 行级源（普通 LRC / LRCLIB / Jellyfin 等）整排一起亮：
+            // 装入前按行时长拆字扫光；带真实逐字时间的行原样保留。
+            let document = Self.wordSwept(result.document)
             self.controller.install(
-                document: result.document,
+                document: document,
                 mediaDuration: duration > 0 ? duration : nil,
                 time: time, playing: self.lastPlaying)
             self.controller.synchronize(
                 time: time, playing: self.lastPlaying,
                 rate: self.lastRate > 0 ? self.lastRate : 1, seek: true)
-            self.isWordTimed = result.document.isWordTimed
+            self.isWordTimed = document.isWordTimed
             self.hasDocument = true
         }
     }
@@ -120,6 +123,97 @@ final class MelismaLyricsBridge: ObservableObject {
             guard let self, generation == self.artworkGeneration else { return }
             self.artwork = image
         }
+    }
+
+
+    /// 行级行拆字：真实逐字行不动；只有行时间的行按行时长逐字分配，
+    /// 中文逐字、英文逐词扫光，不再整排一起亮。分配是视觉扫光节奏，
+    /// 不冒充源的逐字时间（isEndEstimated 标记）。长间奏不拖慢扫光：
+    /// 扫光时长按字数估算封顶，唱完即全亮。
+    nonisolated static func wordSwept(_ document: LyricsDocument) -> LyricsDocument {
+        var document = document
+        for index in document.groups.indices {
+            document.groups[index].main = wordSwept(document.groups[index].main)
+            if var background = document.groups[index].background {
+                background = wordSwept(background)
+                document.groups[index].background = background
+            }
+        }
+        return document
+    }
+
+    nonisolated private static func wordSwept(_ line: LyricLine) -> LyricLine {
+        guard !line.hasEffectiveWordTiming else { return line }
+        let tokens = sweepTokens(line.text)
+        guard tokens.count > 1 else { return line }
+        let start = line.range.start
+        guard start.isFinite, start >= 0 else { return line }
+        let totalWeight = tokens.reduce(0) { $0 + $1.weight }
+        guard totalWeight > 0 else { return line }
+        // 估算演唱时长：每权重约 0.38 秒，封顶 10 秒。
+        let estimated = min(10, max(0.8, totalWeight * 0.38))
+        let rangeDuration = line.range.end.map { $0 - start }
+        let sweepDuration: Double
+        if let rangeDuration, rangeDuration > 0.1 {
+            // 行区间比估算长很多（间奏）时按估算扫完，不慢慢爬；
+            // 区间更短时贴合区间。
+            sweepDuration = min(rangeDuration, max(estimated, min(rangeDuration * 0.85, estimated * 1.5)))
+            // 上式在区间略长于估算时取区间 85%，避免尾字拖到下一行。
+        } else {
+            sweepDuration = estimated
+        }
+        var cursor = start
+        var words: [LyricWord] = []
+        for (offset, token) in tokens.enumerated() {
+            let duration = sweepDuration * token.weight / totalWeight
+            let end = offset == tokens.count - 1
+                ? start + sweepDuration : cursor + duration
+            words.append(LyricWord(
+                text: token.text,
+                range: LyricRange(start: cursor, end: max(end, cursor + 0.01))))
+            cursor = end
+        }
+        var line = line
+        line.words = words
+        line.isWordTimed = true
+        line.isEndEstimated = true
+        if line.range.end == nil || (line.range.end ?? 0) < start + sweepDuration {
+            line.range.end = start + sweepDuration
+        }
+        return line
+    }
+
+    /// 拆扫光单元：汉字/假名/谚文逐字，拉丁字母数字成词，
+    /// 空格与标点并入前一单元（行首空格丢弃）。
+    nonisolated private static func sweepTokens(
+        _ text: String
+    ) -> [(text: String, weight: Double)] {
+        var tokens: [(text: String, weight: Double)] = []
+        var latin = ""
+        func flushLatin() {
+            guard !latin.isEmpty else { return }
+            let letters = latin.filter { $0.isLetter || $0.isNumber }.count
+            tokens.append((latin, max(1, Double(letters) / 4)))
+            latin = ""
+        }
+        for character in text {
+            if character.isWhitespace || character.isPunctuation
+                || character.isSymbol {
+                flushLatin()
+                if !tokens.isEmpty {
+                    tokens[tokens.count - 1].text.append(character)
+                }
+            } else if character.unicodeScalars.allSatisfy({
+                $0.properties.isAlphabetic && $0.value < 0x250
+            }) || character.isNumber {
+                latin.append(character)
+            } else {
+                flushLatin()
+                tokens.append((String(character), 1))
+            }
+        }
+        flushLatin()
+        return tokens
     }
 
     private static func parseText(for lyrics: Lyrics) -> String? {
