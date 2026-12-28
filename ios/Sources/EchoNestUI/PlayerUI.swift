@@ -259,20 +259,6 @@ private struct EchoSymbolTransition: ViewModifier {
     }
 }
 
-/// 与迷你条封面的 matchedGeometry 飞行（namespace 为空时不挂）。
-private struct EchoMatchedCover: ViewModifier {
-    var namespace: Namespace.ID?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let namespace {
-            content.matchedGeometryEffect(id: "playerCover", in: namespace)
-        } else {
-            content
-        }
-    }
-}
-
 /// 控制块尺寸节奏：scale 随控制宽缩放，整块高 280*scale。
 private struct ControlMetrics {
     let scale: CGFloat
@@ -1209,7 +1195,6 @@ public struct PlayerView: View {
                            value: expanded)
                 .animation(reduceMotion ? nil : echoSmooth(duration: 0.48),
                            value: model.isPlaying)
-                .modifier(EchoMatchedCover(namespace: namespace))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -1410,11 +1395,7 @@ public struct PlayerView: View {
                         .animation(reduceMotion ? nil
                                    : .spring(response: 0.42, dampingFraction: 0.76),
                                    value: model.isPlaying)
-                    if isCurrent {
-                        base.modifier(EchoMatchedCover(namespace: namespace))
-                    } else {
-                        base
-                    }
+                    base
                 }
             } else {
                 Color.clear.frame(width: side, height: side)

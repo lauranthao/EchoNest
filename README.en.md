@@ -38,7 +38,6 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Backup and restore (library, playlists, settings), multiple themes (light / dark), offline download management (true queue cancellation, downloaded items, storage use), and batch tag editing.
 - Wi-Fi transfer on your local network: the app serves an upload page; open the address with its access code in a browser to add songs (plain HTTP — only enable it on networks you trust).
 - Online lyrics / artwork / track-info matching via the public MusicBrainz, iTunes Search, and LRCLIB APIs, strictly matched on artist + title + duration; no match means nothing is applied, and you can pick a candidate manually.
-- Cover Flow: entry on Home and in Library; swipe through album covers (3D side angle, floor reflection), tap the centered cover to open the album or play it directly.
 - Chinese / English interface switch and a full iPad sidebar layout.
 
 ## Screenshots
