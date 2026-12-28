@@ -134,6 +134,8 @@ public protocol MusicSource: Sendable {
     /// 播放请求要带的鉴权头（WebDAV Basic/Digest），默认无。
     func streamHeaders(for track: Track) async -> [String: String]
     func coverURL(coverArtID: String, size: Int) async -> URL?
+    /// 封面下载要带的鉴权头（飞牛音乐封面接口要 authorization 头），默认无。
+    func coverHeaders(coverArtID: String) async -> [String: String]
     func lyrics(for track: Track) async -> Lyrics?
     func ping() async throws
     func recentAlbums(limit: Int) async throws -> [Album]
@@ -152,7 +154,9 @@ public protocol MusicSource: Sendable {
 
 public extension MusicSource {
     func streamHeaders(for track: Track) async -> [String: String] { [:] }
-    func coverURL(coverArtID: String, size: Int) async -> URL? { nil }
+    func coverURL(coverArtID: String, size: Int) async -> URL?
+    /// 封面下载要带的鉴权头（飞牛音乐封面接口要 authorization 头），默认无。
+    func coverHeaders(coverArtID: String) async -> [String: String] { nil }
     func lyrics(for track: Track) async -> Lyrics? { nil }
     func ping() async throws {}
     func recentAlbums(limit: Int) async throws -> [Album] { [] }

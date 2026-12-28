@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 #endif
 
-/// Jellyfin 原生协议源：AuthenticateByName 登录（允许空密码，
+/// Jellyfin / Emby 原生协议源：AuthenticateByName 登录（允许空密码，
 /// demo/无密码账号），token 只在内存不落盘，401 清 token 重登重试。
 /// 与 Subsonic 一样作为 ServerMusicSource 进多服务器体系。
 public actor JellyfinMusicSource: ServerMusicSource {
@@ -17,12 +17,18 @@ public actor JellyfinMusicSource: ServerMusicSource {
     private var loginTask: Task<(token: String, userID: String), Error>?
 
     public init(id: String, baseURL: URL, username: String, password: String,
+                isEmby: Bool = false,
                 session: URLSession = SecureURLSession.shared) throws {
         guard SubsonicMusicSource.isAllowed(baseURL), !username.isEmpty else {
             throw MusicSourceError.invalidServerURL
         }
         self.id = id
-        self.baseURL = baseURL
+        // Emby 接口在 /emby 前缀下；用户填根地址自动补，填了不重复补。
+        if isEmby, baseURL.lastPathComponent.lowercased() != "emby" {
+            self.baseURL = baseURL.appendingPathComponent("emby")
+        } else {
+            self.baseURL = baseURL
+        }
         self.username = username
         self.password = password
         self.session = session

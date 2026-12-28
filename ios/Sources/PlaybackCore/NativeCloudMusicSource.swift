@@ -1,12 +1,11 @@
 import Foundation
-import Network
 
-/// 国内云盘私有接口直连：阿里云盘 / 百度网盘 / 夸克 / 115 / 天翼云盘。
-/// 用用户自己填的 refresh_token（阿里）或 Cookie（其余四家），只存
+/// 国内云盘私有接口直连：阿里云盘 / 百度网盘 / 夸克 / 115 / 光鸭 / 123。
+/// 用用户自己填的 refresh_token（阿里）或 Cookie（其余三家），只存
 /// Keychain、不进日志。接口为各家网页端私有接口，可能随时失效或触发
 /// 账号风控，界面添加时已写明。协议知识参考公开资料，代码自写。
 public enum NativeCloudProvider: String, Sendable, CaseIterable {
-    case aliyun, baidu, quark, pan115, cloud189
+    case aliyun, baidu, quark, pan115, guangya, pan123
 
     public init?(presetID: String) {
         switch presetID {
@@ -14,7 +13,8 @@ public enum NativeCloudProvider: String, Sendable, CaseIterable {
         case "baidu-direct": self = .baidu
         case "quark-direct": self = .quark
         case "pan115-direct": self = .pan115
-        case "cloud189-direct": self = .cloud189
+        case "guangya-direct": self = .guangya
+        case "pan123-direct": self = .pan123
         default: return nil
         }
     }
@@ -26,7 +26,8 @@ public enum NativeCloudProvider: String, Sendable, CaseIterable {
         case .baidu: return "/"
         case .quark: return "0"
         case .pan115: return "0"
-        case .cloud189: return "-11"
+        case .guangya: return ""
+        case .pan123: return "0"
         }
     }
 }
@@ -73,9 +74,6 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     /// 分页到上限仍有下一页的目录（截断结果不进缓存、不覆盖完整索引）。
     private var truncatedListings: Set<String> = []
     private var indexTracks: [Track] = []
-    /// 天翼会话绑登录 IP，登录走 IPv4 还是 IPv6 随网络变（5G 与
-    /// Wi-Fi 不一样），记住上次接口通的 IP 版本，下次先走它。
-    private var preferred189IsV6: Bool?
 
     private static let browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -93,9 +91,15 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             cleaned = String(cleaned.dropFirst("cookie:".count))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        self.credential = cleaned
-            .components(separatedBy: .newlines).joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // 光鸭/123 凭证用换行编码多段（access+refresh / 账号+密码），
+        // 不能拼成空格；Cookie 类才拼。
+        if provider == .guangya || provider == .pan123 {
+            self.credential = cleaned
+        } else {
+            self.credential = cleaned
+                .components(separatedBy: .newlines).joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         self.id = sourceID
         self.onCredentialRotated = onCredentialRotated
     }
@@ -287,7 +291,8 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         case .baidu: entries = try await baiduList(dir: key)
         case .quark: entries = try await quarkList(parentID: key)
         case .pan115: entries = try await pan115List(parentID: key)
-        case .cloud189: entries = try await cloud189List(folderID: key)
+        case .guangya: entries = try await guangyaList(parentID: key)
+        case .pan123: entries = try await pan123List(parentID: key)
         }
         let sorted = entries.sorted {
             ($0.isDirectory ? 0 : 1, $0.name.lowercased())
@@ -619,242 +624,306 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         return url
     }
 
-    // MARK: - 天翼云盘（Cookie）
+    // MARK: - 光鸭云盘（access_token / refresh_token）
 
-    private func cloud189List(folderID: String) async throws -> [WebDAVEntry] {
+    /// 凭证格式：access_token，或 access_token + 换行 + refresh_token。
+    private func guangyaTokens() -> (access: String, refresh: String?) {
+        let parts = credential.split(separator: "\n", maxSplits: 1)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        return (parts.first ?? credential, parts.count > 1 ? parts[1] : nil)
+    }
+
+    private func guangyaCall(_ path: String, body: [String: Any],
+                             retried: Bool = false) async throws -> [String: Any] {
+        let tokens = guangyaTokens()
+        let json = try await postJSON(
+            "https://api.guangyapan.com" + path, body: body,
+            headers: ["Authorization": "Bearer \(tokens.access)",
+                      "Referer": "https://www.guangyapan.com/",
+                      "User-Agent": Self.browserUA,
+                      "Accept": "application/json, text/plain, */*"])
+        let code = Self.int64(json["code"]) ?? 0
+        if code == 0 || code == 200 { return json }
+        if !retried, let refresh = tokens.refresh, !refresh.isEmpty {
+            // access 过期：用 refresh_token 换新并写回钥匙串重试一次。
+            if try await guangyaRefresh(refreshToken: refresh) {
+                return try await guangyaCall(path, body: body, retried: true)
+            }
+        }
+        if code == 401 || code == 403 { throw MusicSourceError.unauthorized }
+        throw MusicSourceError.providerError(
+            code: Int(code),
+            message: json["msg"] as? String ?? json["message"] as? String
+                ?? "光鸭云盘接口报错（\(code)），登录可能失效")
+    }
+
+    private func guangyaRefresh(refreshToken: String) async throws -> Bool {
+        let json = try? await postJSON(
+            "https://account.guangyapan.com/v1/auth/token",
+            body: ["grant_type": "refresh_token",
+                   "refresh_token": refreshToken,
+                   "client_id": "aMe-8VSlkrbQXpUR"],
+            headers: ["Referer": "https://www.guangyapan.com/",
+                      "User-Agent": Self.browserUA])
+        guard let json,
+              let access = json["access_token"] as? String, !access.isEmpty
+        else { return false }
+        let newRefresh = json["refresh_token"] as? String ?? refreshToken
+        credential = access + "\n" + newRefresh
+        await onCredentialRotated?(credential)
+        return true
+    }
+
+    private func guangyaList(parentID: String) async throws -> [WebDAVEntry] {
         var entries: [WebDAVEntry] = []
-        var page = 1
-        for _ in 0..<100 {
-            var components = URLComponents(
-                string: "https://cloud.189.cn/api/open/file/listFiles.action")!
-            components.queryItems = [
-                URLQueryItem(name: "folderId", value: folderID),
-                URLQueryItem(name: "pageNum", value: "\(page)"),
-                // 网页版原参数：pageSize 上限 60、orderBy 只认
-                // lastOpTime 等枚举，写 1000/filename 服务器回 HTTP 400。
-                URLQueryItem(name: "pageSize", value: "60"),
-                URLQueryItem(name: "mediaType", value: "0"),
-                URLQueryItem(name: "iconOption", value: "5"),
-                URLQueryItem(name: "orderBy", value: "lastOpTime"),
-                URLQueryItem(name: "descending", value: "true"),
-                URLQueryItem(name: "noCache",
-                             value: "\(Double.random(in: 0..<1))")
-            ]
-            let json = try await cloud189JSON(components.url!)
-            let ao = json["fileListAO"] as? [String: Any] ?? [:]
-            let folders = ao["folderList"] as? [[String: Any]] ?? []
-            let files = ao["fileList"] as? [[String: Any]] ?? []
-            for item in folders {
-                guard let name = item["name"] as? String,
-                      let fid = Self.string(item["id"]) else { continue }
+        var page = 0
+        for _ in 0..<20 {
+            let json = try await guangyaCall(
+                "/userres/v1/file/get_file_list",
+                body: ["parentId": parentID, "page": page, "pageSize": 100,
+                       "orderBy": 3, "sortType": 1])
+            let data = json["data"] as? [String: Any] ?? [:]
+            let list = data["list"] as? [[String: Any]] ?? []
+            for item in list {
+                guard let fileID = Self.string(item["fileId"])
+                        ?? Self.string(item["id"]),
+                      let name = item["fileName"] as? String
+                        ?? item["name"] as? String else { continue }
+                // 目录判定多字段兜底：resType/type/isDir 任一像目录。
+                let resType = Self.int64(item["resType"]) ?? Self.int64(item["type"])
+                let isDir = (item["isDir"] as? Bool) == true
+                    || resType == 1
+                    || (item["dirType"] != nil && Self.int64(item["fileSize"]) == nil)
                 entries.append(WebDAVEntry(
-                    path: fid, name: name, isDirectory: true, parentID: folderID))
+                    path: fileID, name: name, isDirectory: isDir,
+                    size: Self.int64(item["fileSize"]) ?? Self.int64(item["size"]),
+                    parentID: parentID))
             }
-            for item in files {
-                guard let name = item["name"] as? String,
-                      let fid = Self.string(item["id"]) else { continue }
-                entries.append(WebDAVEntry(
-                    path: fid, name: name, isDirectory: false,
-                    size: Self.int64(item["size"]), parentID: folderID))
-            }
-            if folders.count + files.count < 60 { break }
+            let total = Self.int64(data["total"]) ?? Int64(entries.count)
             page += 1
-            if page > 100 { truncatedListings.insert(folderID) }
+            if list.count < 100 || entries.count >= total { break }
+            if page >= 20 { truncatedListings.insert(parentID) }
         }
         return entries
     }
 
-    private func cloud189DownloadURL(fileID: String) async throws -> URL {
-        var components = URLComponents(
-            string: "https://cloud.189.cn/api/open/file/getFileDownloadUrl.action")!
-        components.queryItems = [
-            URLQueryItem(name: "fileId", value: fileID),
-            URLQueryItem(name: "dt", value: "1"),
-            URLQueryItem(name: "flag", value: "1"),
-            URLQueryItem(name: "noCache",
-                         value: "\(Double.random(in: 0..<1))")
-        ]
-        let json = try await cloud189JSON(components.url!)
-        guard var text = json["fileDownloadUrl"] as? String else {
-            throw MusicSourceError.serverUnavailable
-        }
-        if text.hasPrefix("http://") {
-            text = "https://" + text.dropFirst("http://".count)
-        }
-        guard let url = URL(string: text) else {
+    private func guangyaDownloadURL(fileID: String) async throws -> URL {
+        let json = try await guangyaCall(
+            "/userres/v1/get_res_download_url", body: ["fileId": fileID])
+        let data = json["data"] as? [String: Any] ?? [:]
+        guard let text = data["signedURL"] as? String
+                ?? data["downloadUrl"] as? String
+                ?? data["url"] as? String,
+              let url = URL(string: text) else {
             throw MusicSourceError.serverUnavailable
         }
         return url
     }
 
-    /// 天翼桌面接口只认 COOKIE_LOGIN_USER（公开实现同款，只带这一项
-    /// 就够）。整段 Cookie 拍平发送会带上 H5/跟踪 Cookie，接口回
-    /// HTTP 400 InvalidSessionKey（cookieUserSession is null，已实测
-    /// 无此 Cookie 时的返回）。手动粘贴整段时也只抽这一项。
-    private func cloud189CookiePair() -> String {
-        for pair in credential.split(separator: ";") {
-            let text = pair.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("COOKIE_LOGIN_USER=") { return text }
-        }
-        return credential
+    // MARK: - 123 网盘（账号密码登录 / token）
+
+    /// 凭证格式：手机号或邮箱 + 换行 + 密码；或直接一段 token。
+    private var pan123Token: String? {
+        get { accessToken }
+        set { accessToken = newValue }
     }
 
-    private func cloud189Headers() -> [String: String] {
-        ["Cookie": cloud189CookiePair(), "Referer": "https://cloud.189.cn/",
-         "User-Agent": Self.browserUA,
-         "Accept": "application/json;charset=UTF-8"]
-    }
-
-    /// IP 对不上时的哨兵错误码，界面层据此原样显示人话文案。
-    public static let cloud189IPMismatchCode = 189_038
-    static let cloud189IPMismatchMessage =
-        "天翼云盘登录和当前网络对不上。已按 IPv4、IPv6 都试过并自动"
-        + "刷新登录还是不行，换个网络（Wi-Fi/流量切换）再试，或删掉"
-        + "这个云盘重新在 App 内登录一次"
-
-    private static func is189IPMismatch(_ error: Error) -> Bool {
-        if case let MusicSourceError.providerError(code, _) = error {
-            return code == cloud189IPMismatchCode
+    private func pan123Authenticate() async throws -> String {
+        if let pan123Token, !pan123Token.isEmpty { return pan123Token }
+        let parts = credential.split(separator: "\n", maxSplits: 1)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+            // 单段凭证直接当 token 用。
+            pan123Token = credential
+            return credential
         }
-        return false
-    }
-
-    /// 天翼会话绑登录时的 IP。登录（WKWebView）走 IPv4 还是 IPv6
-    /// 随网络变：5G 上实测绑 IPv4、接口走 IPv6 被回 check ip；
-    /// Wi-Fi 上登录可能绑 IPv6，只钉 IPv4（build38）照样对不上。
-    /// 所以接口两个 IP 版本都试：先上次通的，再另一个；都对不上
-    /// 就在两个版本上各刷一次桌面门户会话（让服务器按当前出口
-    /// 重绑）再试；最后退普通请求。还不行报人话，不抛 IP 原文。
-    private func cloud189JSON(_ url: URL) async throws -> [String: Any] {
-        var versions: [Bool] = [false, true]  // false=IPv4, true=IPv6
-        if let preferred = preferred189IsV6 {
-            versions = [preferred, !preferred]
-        }
-        var lastError: Error?
-        for version in versions {
-            do {
-                let json = try await cloud189JSONOnce(url, version: version)
-                preferred189IsV6 = version
-                return json
-            } catch let error where Self.is189IPMismatch(error) {
-                lastError = error
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as MusicSourceError
-                where error != .malformedResponse {
-                // 非 IP 类接口错误换 IP 版本也没用，直接报。
-                throw error
-            } catch {
-                // 该 IP 版本路由不可用（纯 IPv6/纯 IPv4 网络），
-                // 记下继续试另一个版本。
-                lastError = error
-            }
-        }
-        // 两个版本都对不上：各刷一次门户会话再试（刷新本身也按
-        // 对应版本出口，服务器才可能把会话重绑到这个出口）。
-        for version in versions {
-            try? await refresh189Session(version: version)
-            do {
-                let json = try await cloud189JSONOnce(url, version: version)
-                preferred189IsV6 = version
-                return json
-            } catch let error where Self.is189IPMismatch(error) {
-                lastError = error
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as MusicSourceError
-                where error != .malformedResponse {
-                throw error
-            } catch {
-                lastError = error
-            }
-        }
-        // 钉版本都走不通时退普通请求（系统自己选路，可能正好与
-        // 登录同路）；它若回 check ip，sendJSON 已转人话哨兵。
-        do {
-            let json = try await getJSON(url, headers: cloud189Headers())
-            try Self.check189(json)
-            return json
-        } catch let error where Self.is189IPMismatch(error) {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if let lastError, Self.is189IPMismatch(lastError) {
-                throw lastError
-            }
-            throw error
-        }
-    }
-
-    private func cloud189JSONOnce(
-        _ url: URL, version isV6: Bool
-    ) async throws -> [String: Any] {
-        let response = try await IPv4HTTPSClient.get(
-            url: url, headers: cloud189Headers(),
-            version: isV6 ? .v6 : .v4)
-        guard let json = try? JSONSerialization.jsonObject(
-                with: response.body) as? [String: Any] else {
-            throw MusicSourceError.malformedResponse
-        }
-        try Self.check189(json)
-        return json
-    }
-
-    /// 带现有 Cookie 访问桌面门户，让服务器把会话重新绑到当前
-    /// 出口；响应若下发新 COOKIE_LOGIN_USER 就更新并持久化。
-    private func refresh189Session(version isV6: Bool) async throws {
-        var url = URL(string: "https://cloud.189.cn/main.action")!
-        for _ in 0..<3 {
-            let response = try await IPv4HTTPSClient.get(
-                url: url, headers: cloud189Headers(),
-                version: isV6 ? .v6 : .v4)
-            if let setCookies = response.headers["set-cookie"] {
-                for header in setCookies {
-                    let pair = header.split(separator: ";").first
-                        .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-                    if pair.hasPrefix("COOKIE_LOGIN_USER="),
-                       pair.count > "COOKIE_LOGIN_USER=".count,
-                       pair != cloud189CookiePair() {
-                        credential = pair
-                        await onCredentialRotated?(pair)
-                    }
-                }
-            }
-            guard (300..<400).contains(response.status),
-                  let location = response.headers["location"]?.first,
-                  let next = URL(string: location, relativeTo: url)?.absoluteURL,
-                  next.scheme == "https",
-                  next.host == "cloud.189.cn" else { return }
-            url = next
-        }
-    }
-
-    private static func check189(_ json: [String: Any]) throws {
-        // 错误有两种形状：res_code/res_message 与 errorCode/errorMsg
-        // （InvalidSessionKey 是后者，HTTP 400 带回）。
-        if let code = json["errorCode"] as? String, !code.isEmpty {
-            try throw189(code: code, message: json["errorMsg"] as? String)
-        }
-        // res_code 网页版是数字，旧代码只认字符串会把报错当成功。
-        let code = string(json["res_code"]) ?? "0"
-        if code != "0" {
-            try throw189(code: code, message: json["res_message"] as? String)
-        }
-    }
-
-    private static func throw189(code: String, message: String?) throws {
-        let text = message ?? "天翼云盘接口报错"
-        if text.lowercased().contains("check ip") {
-            // 原文带当前 IP 与 Cookie IP，不外抛、不进界面。
-            throw MusicSourceError.providerError(
-                code: cloud189IPMismatchCode,
-                message: cloud189IPMismatchMessage)
-        }
-        if code == "InvalidSessionKey" || code.contains("Session") {
+        let body: [String: Any] = parts[0].contains("@")
+            ? ["mail": parts[0], "password": parts[1], "type": 2]
+            : ["passport": parts[0], "password": parts[1], "remember": true]
+        let json = try await pan123Call(
+            "https://login.123pan.com/api/user/sign_in",
+            method: "POST", body: body, token: nil)
+        guard let data = json["data"] as? [String: Any],
+              let token = data["token"] as? String, !token.isEmpty else {
             throw MusicSourceError.unauthorized
         }
-        throw MusicSourceError.providerError(code: 0, message: text)
+        pan123Token = token
+        return token
+    }
+
+    /// 123 网页接口每个 URL 要带 crc32 签名 query（公开协议知识）。
+    private static func pan123SignedURL(_ text: String) -> URL? {
+        guard var components = URLComponents(string: text) else { return nil }
+        let table: [Character] = ["a", "d", "e", "f", "g", "h", "l", "m",
+                                  "y", "i", "j", "n", "o", "p", "k", "q",
+                                  "r", "s", "t", "u", "b", "c", "v", "w",
+                                  "s", "z"]
+        let now = Date().addingTimeInterval(8 * 3600)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let parts = calendar.dateComponents(
+            [.year, .month, .day, .hour, .minute], from: now)
+        let nowText = String(format: "%04d%02d%02d%02d%02d",
+                             parts.year ?? 0, parts.month ?? 0,
+                             parts.day ?? 0, parts.hour ?? 0,
+                             parts.minute ?? 0)
+        let mapped = String(nowText.map { ch -> Character in
+            guard let digit = ch.wholeNumberValue, digit < table.count
+            else { return ch }
+            return table[digit]
+        })
+        let timeSign = String(crc32(mapped))
+        let timestamp = String(Int(Date().timeIntervalSince1970))
+        let random = String(Int.random(in: 0...10_000_000))
+        let data = [timestamp, random, components.path, "web", "3", timeSign]
+            .joined(separator: "|")
+        let dataSign = String(crc32(data))
+        var query = components.queryItems ?? []
+        query.append(URLQueryItem(
+            name: timeSign, value: "\(timestamp)-\(random)-\(dataSign)"))
+        components.queryItems = query
+        return components.url
+    }
+
+    private static func crc32(_ text: String) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in text.utf8 {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (0 &- (crc & 1)))
+            }
+        }
+        return crc ^ 0xFFFF_FFFF
+    }
+
+    private func pan123Call(_ urlText: String, method: String,
+                            body: [String: Any]?,
+                            token: String?) async throws -> [String: Any] {
+        guard let url = Self.pan123SignedURL(urlText) else {
+            throw MusicSourceError.invalidServerURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 20
+        req.httpShouldHandleCookies = false
+        req.setValue(Self.browserUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://yun.123pan.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://yun.123pan.com/", forHTTPHeaderField: "Referer")
+        req.setValue("web", forHTTPHeaderField: "platform")
+        req.setValue("3", forHTTPHeaderField: "app-version")
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let json = try await sendJSON(req)
+        let code = Self.int64(json["code"]) ?? 0
+        if code == 0 { return json }
+        if code == 401 { throw MusicSourceError.unauthorized }
+        throw MusicSourceError.providerError(
+            code: Int(code),
+            message: json["message"] as? String
+                ?? "123 网盘接口报错（\(code)），登录可能失效")
+    }
+
+    private func pan123List(parentID: String) async throws -> [WebDAVEntry] {
+        var entries: [WebDAVEntry] = []
+        var next = "0"
+        for _ in 0..<20 {
+            let token = try await pan123Authenticate()
+            var components = URLComponents(
+                string: "https://yun.123pan.com/b/api/file/list/new")!
+            components.queryItems = [
+                URLQueryItem(name: "driveId", value: "0"),
+                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "next", value: next),
+                URLQueryItem(name: "orderBy", value: "file_id"),
+                URLQueryItem(name: "orderDirection", value: "desc"),
+                URLQueryItem(name: "parentFileId", value: parentID),
+                URLQueryItem(name: "trashed", value: "false"),
+                URLQueryItem(name: "SearchData", value: ""),
+                URLQueryItem(name: "Page", value: "1"),
+                URLQueryItem(name: "OnlyLookAbnormalFile", value: "0")
+            ]
+            let json: [String: Any]
+            do {
+                json = try await pan123Call(
+                    components.url!.absoluteString, method: "GET",
+                    body: nil, token: token)
+            } catch MusicSourceError.unauthorized {
+                pan123Token = nil
+                let fresh = try await pan123Authenticate()
+                json = try await pan123Call(
+                    components.url!.absoluteString, method: "GET",
+                    body: nil, token: fresh)
+            }
+            let data = json["data"] as? [String: Any] ?? [:]
+            let list = data["InfoList"] as? [[String: Any]] ?? []
+            for item in list {
+                guard let fileID = Self.string(item["FileId"]),
+                      let name = item["FileName"] as? String else { continue }
+                let isDir = Self.int64(item["Type"]) == 1
+                // 下载要 etag/s3keyFlag/type，编码进 extraID。
+                let extra = [item["Etag"] as? String ?? "",
+                             item["S3KeyFlag"] as? String ?? "",
+                             Self.string(item["Type"]) ?? "2"]
+                    .joined(separator: "|")
+                entries.append(WebDAVEntry(
+                    path: fileID, name: name, isDirectory: isDir,
+                    size: Self.int64(item["Size"]), parentID: parentID,
+                    extraID: extra))
+            }
+            next = Self.string(data["Next"]) ?? "-1"
+            if next == "-1" || list.isEmpty { break }
+            if entries.count >= 2000 { truncatedListings.insert(parentID); break }
+        }
+        return entries
+    }
+
+    private func pan123DownloadURL(ref: NativeCloudRef) async throws -> URL {
+        let extra = (ref.extraID ?? "").split(separator: "|",
+                                             omittingEmptySubsequences: false)
+            .map(String.init)
+        let body: [String: Any] = [
+            "driveId": 0,
+            "fileId": Int64(ref.fileID) ?? 0,
+            "etag": extra.count > 0 ? extra[0] : "",
+            "s3keyFlag": extra.count > 1 ? extra[1] : "",
+            "type": extra.count > 2 ? (Int(extra[2]) ?? 2) : 2
+        ]
+        let token = try await pan123Authenticate()
+        let json: [String: Any]
+        do {
+            json = try await pan123Call(
+                "https://yun.123pan.com/b/api/file/download_info",
+                method: "POST", body: body, token: token)
+        } catch MusicSourceError.unauthorized {
+            pan123Token = nil
+            let fresh = try await pan123Authenticate()
+            json = try await pan123Call(
+                "https://yun.123pan.com/b/api/file/download_info",
+                method: "POST", body: body, token: fresh)
+        }
+        let data = json["data"] as? [String: Any] ?? [:]
+        guard let text = data["DownloadUrl"] as? String
+                ?? data["downloadUrl"] as? String,
+              let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        // 返回的可能是带 params 的跳转地址，解出真实直链。
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let params = components.queryItems?.first(where: { $0.name == "params" })?.value,
+           let decoded = Data(base64Encoded: params),
+           let payload = try? JSONSerialization.jsonObject(with: decoded)
+               as? [String: Any],
+           let redirect = payload["redirect_url"] as? String
+               ?? payload["RedirectURL"] as? String,
+           let real = URL(string: redirect) {
+            return real
+        }
+        return url
     }
 
     // MARK: - 下载地址 / 播放头
@@ -865,7 +934,8 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         case .baidu: return try await baiduDownloadURL(fsID: ref.fileID)
         case .quark: return try await quarkDownloadURL(fid: ref.fileID)
         case .pan115: return try await pan115DownloadURL(ref: ref)
-        case .cloud189: return try await cloud189DownloadURL(fileID: ref.fileID)
+        case .guangya: return try await guangyaDownloadURL(fileID: ref.fileID)
+        case .pan123: return try await pan123DownloadURL(ref: ref)
         }
     }
 
@@ -884,8 +954,11 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         case .pan115:
             return ["Cookie": credential, "Referer": "https://115.com/",
                     "User-Agent": Self.browserUA]
-        case .cloud189:
-            return ["Referer": "https://cloud.189.cn/",
+        case .guangya:
+            return ["Referer": "https://www.guangyapan.com/",
+                    "User-Agent": Self.browserUA]
+        case .pan123:
+            return ["Referer": "https://yun.123pan.com/",
                     "User-Agent": Self.browserUA]
         }
     }
@@ -945,12 +1018,6 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 ?? (json["errorMsg"] as? String)
                 ?? (json["message"] as? String)
                 ?? (json["error"] as? String), !message.isEmpty {
-                if message.lowercased().contains("check ip") {
-                    // 天翼 IP 校验原文带 IP 地址，不外抛。
-                    throw MusicSourceError.providerError(
-                        code: Self.cloud189IPMismatchCode,
-                        message: Self.cloud189IPMismatchMessage)
-                }
                 throw MusicSourceError.providerError(
                     code: http.statusCode,
                     message: "请求失败（HTTP \(http.statusCode)）：\(message)")
@@ -977,201 +1044,3 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 }
 
-/// 钉 IP 版本的极简 HTTPS GET（只给天翼接口用，见 cloud189JSON）。
-/// NWConnection 用域名建连（TLS SNI/证书校验按域名），协议栈 IP
-/// 版本按参数钉死 IPv4 或 IPv6。只解析状态行/头/Content-Length/chunked，
-/// Accept-Encoding: identity 避免 gzip。不记录请求头与凭证。
-enum IPv4HTTPSClient {
-    struct Response {
-        var status: Int
-        var headers: [String: [String]]
-        var body: Data
-    }
-
-    enum ClientError: Error { case badURL, transport, badResponse }
-
-    static func get(url: URL, headers: [String: String],
-                    version: NWProtocolIP.Options.Version = .v4,
-                    timeout: TimeInterval = 20) async throws -> Response {
-        guard url.scheme == "https", let host = url.host else {
-            throw ClientError.badURL
-        }
-        let parameters = NWParameters(
-            tls: NWProtocolTLS.Options(), tcp: NWProtocolTCP.Options())
-        if let ip = parameters.defaultProtocolStack.internetProtocol
-            as? NWProtocolIP.Options {
-            ip.version = version
-        }
-        let connection = NWConnection(
-            host: NWEndpoint.Host(host), port: 443, using: parameters)
-        let queue = DispatchQueue(label: "echonest.ipv4https")
-        var path = url.path.isEmpty ? "/" : url.path
-        if let query = url.query, !query.isEmpty { path += "?" + query }
-        var request = "GET \(path) HTTP/1.1\r\nHost: \(host)\r\n"
-        for (key, value) in headers { request += "\(key): \(value)\r\n" }
-        request += "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
-
-        let raw: Data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let box = ResumeBox(continuation)
-                let timer = DispatchWorkItem {
-                    connection.cancel()
-                    box.resume(throwing: ClientError.transport)
-                }
-                queue.asyncAfter(deadline: .now() + timeout, execute: timer)
-                connection.stateUpdateHandler = { state in
-                    switch state {
-                    case .ready:
-                        connection.send(
-                            content: Data(request.utf8),
-                            completion: .contentProcessed { error in
-                                if error != nil {
-                                    timer.cancel()
-                                    connection.cancel()
-                                    box.resume(throwing: ClientError.transport)
-                                    return
-                                }
-                                receive(connection: connection, queue: queue,
-                                        buffer: Data()) { result in
-                                    timer.cancel()
-                                    connection.cancel()
-                                    box.resume(with: result)
-                                }
-                            })
-                    case .failed, .cancelled:
-                        timer.cancel()
-                        box.resume(throwing: ClientError.transport)
-                    default:
-                        break
-                    }
-                }
-                connection.start(queue: queue)
-            }
-        } onCancel: {
-            connection.cancel()
-        }
-        return try parse(raw)
-    }
-
-    private static func receive(connection: NWConnection,
-                                queue: DispatchQueue, buffer: Data,
-                                done: @escaping (Result<Data, Error>) -> Void) {
-        connection.receive(minimumIncompleteLength: 1,
-                           maximumLength: 64 * 1024) { data, _, isComplete, error in
-            var next = buffer
-            if let data { next.append(data) }
-            if let parsed = try? parse(next), isBodyComplete(parsed, raw: next) {
-                done(.success(next))
-                return
-            }
-            if error != nil {
-                done(next.isEmpty ? .failure(ClientError.transport)
-                                  : .success(next))
-                return
-            }
-            if isComplete {
-                done(.success(next))
-                return
-            }
-            receive(connection: connection, queue: queue, buffer: next,
-                    done: done)
-        }
-    }
-
-    private static func isBodyComplete(_ response: Response,
-                                       raw: Data) -> Bool {
-        guard let split = headerSplit(raw) else { return false }
-        let bodyBytes = raw.count - split
-        if let length = response.headers["content-length"]?.first
-            .flatMap({ Int($0) }) {
-            return bodyBytes >= length
-        }
-        if response.headers["transfer-encoding"]?.first?
-            .lowercased().contains("chunked") == true {
-            return decodeChunked(Data(raw.dropFirst(split))) != nil
-        }
-        return false
-    }
-
-    private static func headerSplit(_ raw: Data) -> Int? {
-        let marker = Data("\r\n\r\n".utf8)
-        guard let range = raw.range(of: marker) else { return nil }
-        return range.upperBound - raw.startIndex
-    }
-
-    private static func parse(_ raw: Data) throws -> Response {
-        guard let split = headerSplit(raw),
-              let head = String(data: raw.prefix(split), encoding: .utf8)
-        else { throw ClientError.badResponse }
-        let lines = head.components(separatedBy: "\r\n")
-        guard let statusLine = lines.first,
-              let status = statusLine.split(separator: " ")
-                .dropFirst().first.flatMap({ Int($0) })
-        else { throw ClientError.badResponse }
-        var headers: [String: [String]] = [:]
-        for line in lines.dropFirst() where !line.isEmpty {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].lowercased()
-                .trimmingCharacters(in: .whitespaces)
-            let value = line[line.index(after: colon)...]
-                .trimmingCharacters(in: .whitespaces)
-            headers[key, default: []].append(value)
-        }
-        var body = Data(raw.dropFirst(split))
-        if headers["transfer-encoding"]?.first?
-            .lowercased().contains("chunked") == true {
-            guard let decoded = decodeChunked(body) else {
-                throw ClientError.badResponse
-            }
-            body = decoded
-        } else if let length = headers["content-length"]?.first
-            .flatMap({ Int($0) }), body.count > length {
-            body = body.prefix(length)
-        }
-        return Response(status: status, headers: headers, body: body)
-    }
-
-    /// 分块解码；数据不完整返回 nil（接收循环据此继续等）。
-    private static func decodeChunked(_ data: Data) -> Data? {
-        var result = Data()
-        var offset = data.startIndex
-        while true {
-            guard let lineEnd = data.range(
-                    of: Data("\r\n".utf8),
-                    in: offset..<data.endIndex)?.lowerBound,
-                  let sizeText = String(
-                    data: data[offset..<lineEnd], encoding: .utf8),
-                  let size = Int(
-                    sizeText.split(separator: ";").first?
-                        .trimmingCharacters(in: .whitespaces) ?? "",
-                    radix: 16)
-            else { return nil }
-            let chunkStart = lineEnd + 2
-            if size == 0 { return result }
-            guard chunkStart + size + 2 <= data.endIndex else { return nil }
-            result.append(data[chunkStart..<(chunkStart + size)])
-            offset = chunkStart + size + 2
-        }
-    }
-
-    private final class ResumeBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var continuation: CheckedContinuation<Data, Error>?
-
-        init(_ continuation: CheckedContinuation<Data, Error>) {
-            self.continuation = continuation
-        }
-
-        func resume(with result: Result<Data, Error>) {
-            lock.lock()
-            let pending = continuation
-            continuation = nil
-            lock.unlock()
-            pending?.resume(with: result)
-        }
-
-        func resume(throwing error: Error) {
-            resume(with: .failure(error))
-        }
-    }
-}

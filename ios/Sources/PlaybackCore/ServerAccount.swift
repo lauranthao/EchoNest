@@ -4,6 +4,11 @@ import Foundation
 public enum ServerKind: String, Codable, Equatable, Sendable, CaseIterable {
     case subsonic
     case jellyfin
+    case emby
+    case feiniu
+    case songloft
+    case audiobookshelf
+    case appleMusic
     case plex
     case smb
     case nfs
@@ -12,6 +17,11 @@ public enum ServerKind: String, Codable, Equatable, Sendable, CaseIterable {
         switch self {
         case .subsonic: return "Subsonic / Navidrome"
         case .jellyfin: return "Jellyfin"
+        case .emby: return "Emby"
+        case .feiniu: return "飞牛音乐"
+        case .songloft: return "Songloft"
+        case .audiobookshelf: return "Audiobookshelf"
+        case .appleMusic: return "Apple Music"
         case .plex: return "Plex"
         case .smb: return "SMB"
         case .nfs: return "NFS"
@@ -68,7 +78,10 @@ public struct ServerAccount: Codable, Equatable, Identifiable, Sendable {
     /// 这条 sourceID 是不是某个音乐服务器的（区别于本地/云盘）。
     public static func isServerSourceID(_ sourceID: String) -> Bool {
         sourceID == "subsonic" || sourceID.hasPrefix("subsonic:")
-            || sourceID.hasPrefix("jellyfin:") || sourceID.hasPrefix("plex:")
+            || sourceID.hasPrefix("jellyfin:") || sourceID.hasPrefix("emby:")
+            || sourceID.hasPrefix("feiniu:") || sourceID.hasPrefix("songloft:")
+            || sourceID.hasPrefix("audiobookshelf:")
+            || sourceID.hasPrefix("appleMusic:") || sourceID.hasPrefix("plex:")
             || sourceID.hasPrefix("smb:") || sourceID.hasPrefix("nfs:")
     }
 }

@@ -91,9 +91,13 @@ public struct CloudDrivePreset: Identifiable, Equatable, Hashable, Sendable {
             hint: "私有接口直连。点「在 App 内登录，自动获取」登录 115 即可自动拿到 Cookie 并连接；也可手动填整段 Cookie（至少含 UID、CID、SEID）。风险：非官方接口，可能随时失效；115 对异地/多端登录敏感，可能挤掉网页登录或触发风控。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
-            id: "cloud189-direct", name: "天翼云盘（直连）", support: .native,
-            hint: "私有接口直连。点「在 App 内登录，自动获取」登录天翼云盘即可自动拿到 Cookie 并连接；也可手动填整段 Cookie。风险：非官方接口，天翼网页接口变动频繁，可能随时失效；Cookie 失效要重新复制。只存本机钥匙串。",
-            usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
+            id: "guangya-direct", name: "光鸭云盘（直连）", support: .native,
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录光鸭云盘即可自动拿到 token 并连接；也可手动填 access_token（有 refresh_token 时两段换行分隔一起填，过期自动刷新）。风险：非官方接口，可能随时失效或触发风控；光鸭官方对分享/外链滥用会封号，只听自己账号的歌。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "access_token"),
+        CloudDrivePreset(
+            id: "pan123-direct", name: "123 网盘（直连）", support: .native,
+            hint: "私有接口直连。用户名填手机号或邮箱、密码填登录密码即可连接（也可点「在 App 内登录，自动获取」抓 token，或手动填 token）。风险：非官方接口，可能随时失效或触发风控/异地登录提醒。只存本机钥匙串。",
+            usernameHint: "手机号或邮箱", passwordHint: "登录密码（或 token）"),
         CloudDrivePreset(
             id: "generic", name: "通用 WebDAV", support: .direct,
             urlPlaceholder: "https://dav.example.com/dav/",
