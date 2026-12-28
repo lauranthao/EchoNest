@@ -68,6 +68,11 @@ public final class AppModel: ObservableObject {
     @Published public var favorites: [Track] = []
     @Published public var recent: [Track] = []
     @Published public var lyrics: Lyrics?
+    /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
+    /// position + offset 找行，点行 seek 到 line.time - offset。
+    @Published public var lyricsTimeOffset: Double {
+        didSet { UserDefaults.standard.set(lyricsTimeOffset, forKey: Self.lyricsOffsetKey) }
+    }
     @Published public private(set) var coverURL: URL?
     @Published public private(set) var coverData: Data?
     @Published public private(set) var isSearching = false
@@ -157,6 +162,7 @@ public final class AppModel: ObservableObject {
     private static let offlineKey = "echonest.offlineMode"
     private static let favoriteAlbumsKey = "echonest.favoriteAlbumIDs"
     private static let favoriteArtistsKey = "echonest.favoriteArtistIDs"
+    private static let lyricsOffsetKey = "echonest.lyricsTimeOffset"
 
     private let credentialStore = SubsonicCredentialStore()
     public let localSource = LocalMusicSource()
@@ -237,6 +243,7 @@ public final class AppModel: ObservableObject {
         offlineMode = defaults.bool(forKey: Self.offlineKey)
         favoriteAlbumIDs = Set(defaults.stringArray(forKey: Self.favoriteAlbumsKey) ?? [])
         favoriteArtistIDs = Set(defaults.stringArray(forKey: Self.favoriteArtistsKey) ?? [])
+        lyricsTimeOffset = defaults.double(forKey: Self.lyricsOffsetKey)
         if let data = defaults.data(forKey: "echonest.eq"),
            let saved = try? JSONDecoder().decode(EQSettings.self, from: data) { eqSettings = saved }
         crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
@@ -1993,6 +2000,12 @@ public final class AppModel: ObservableObject {
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
+    }
+
+    /// 歌词加载失败/暂无时手动重试（播放页失败态重试钮）。
+    public func reloadLyrics() {
+        guard let track = currentTrack else { return }
+        Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
     }
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int) async {
