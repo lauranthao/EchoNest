@@ -56,6 +56,13 @@ public struct PlaybackQueue: Equatable, Sendable {
         return true
     }
 
+    /// 同 id 曲目信息更新（本地歌改名/换封面后队列同步，不动位置和当前指针）。
+    public mutating func replace(_ track: Track) {
+        if let index = tracks.firstIndex(where: { $0.id == track.id }) {
+            tracks[index] = track
+        }
+    }
+
     public mutating func remove(trackID: String) {
         tracks.removeAll { $0.id == trackID }
         if currentTrackID == trackID { currentTrackID = nil }

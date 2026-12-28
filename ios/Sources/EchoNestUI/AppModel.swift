@@ -34,6 +34,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var importNotice: String?
     @Published public private(set) var searchResults: [Track] = []
     @Published public private(set) var localTracks: [Track] = []
+    /// 本地封面变更计数：封面视图 task id 带上它，换封面后列表立刻刷新。
+    @Published public private(set) var localCoverRevision = 0
     @Published public private(set) var albums: [Album] = []
     @Published public private(set) var artists: [Artist] = []
     @Published public private(set) var discoverSongs: [Track] = []
@@ -1532,6 +1534,110 @@ public final class AppModel: ObservableObject {
         }
         favorites.removeAll { $0.id == track.id }
         Self.saveTracks(favorites, Self.favoritesKey)
+    }
+
+    // MARK: - 本地歌自定义（歌词/歌手名/封面）
+
+    /// 编辑后的本地曲目同步到收藏/最近/队列/当前曲/搜索结果，锁屏一起刷新。
+    private func syncEditedLocalTrack(_ updated: Track) {
+        func replace(in list: inout [Track]) {
+            for index in list.indices where list[index].id == updated.id {
+                list[index] = updated
+            }
+        }
+        replace(in: &favorites); Self.saveTracks(favorites, Self.favoritesKey)
+        replace(in: &recent); Self.saveTracks(recent, Self.recentKey)
+        replace(in: &searchResults)
+        playbackQueue.replace(updated); syncQueue()
+        if currentTrack?.id == updated.id {
+            currentTrack = updated
+            publishNowPlaying()
+        }
+        saveQueueSnapshot(force: true)
+    }
+
+    private func editedLocalTrack(_ track: Track) -> Track? {
+        localTracks.first { $0.id == track.id }
+    }
+
+    public func editLocalMetadata(_ track: Track, title: String,
+                                  artist: String, album: String) async {
+        do {
+            localTracks = try await localSource.updateMetadata(
+                track, title: title, artist: artist, album: album)
+            if let updated = editedLocalTrack(track) { syncEditedLocalTrack(updated) }
+            importNotice = "已保存歌曲信息"
+        } catch {
+            importNotice = "保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func setLocalCover(_ track: Track, imageData: Data) async {
+        do {
+            localTracks = try await localSource.setCustomCover(track, imageData: imageData)
+            await invalidateLocalCoverCache(track)
+            if let updated = editedLocalTrack(track) { syncEditedLocalTrack(updated) }
+            if currentTrack?.id == track.id {
+                coverData = imageData
+                publishNowPlaying()
+            }
+            importNotice = "封面已更新"
+        } catch {
+            importNotice = "封面保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func removeLocalCover(_ track: Track) async {
+        do {
+            localTracks = try await localSource.removeCustomCover(track)
+            await invalidateLocalCoverCache(track)
+            if currentTrack?.id == track.id {
+                coverData = await coverData(for: track, size: 600)
+                publishNowPlaying()
+            }
+            importNotice = "已恢复原封面"
+        } catch {
+            importNotice = "恢复封面失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func invalidateLocalCoverCache(_ track: Track) async {
+        let keys = [300, 600].map {
+            coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
+                          fallbackID: track.sourceTrackID, kind: "track", size: $0)
+        }
+        await coverCache.delete(forKeys: keys)
+        localCoverRevision += 1
+    }
+
+    public func importLocalLyrics(_ track: Track, text: String) async {
+        do {
+            let parsed = try await localSource.importLyrics(track, text: text)
+            if currentTrack?.id == track.id { lyrics = parsed }
+            importNotice = parsed.isSynced ? "歌词已导入" : "歌词已导入（无时间戳，静态显示）"
+        } catch {
+            importNotice = "歌词导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func importLocalLyricsFile(_ track: Track, fileURL: URL) async {
+        do {
+            let parsed = try await localSource.importLyricsFile(track, fileURL: fileURL)
+            if currentTrack?.id == track.id { lyrics = parsed }
+            importNotice = parsed.isSynced ? "歌词已导入" : "歌词已导入（无时间戳，静态显示）"
+        } catch {
+            importNotice = "歌词导入失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func localLyricsText(_ track: Track) async -> String {
+        await localSource.lyricsText(for: track)
+    }
+
+    public func deleteLocalLyrics(_ track: Track) async {
+        await localSource.deleteLyrics(track)
+        if currentTrack?.id == track.id { lyrics = nil }
+        importNotice = "歌词已删除"
     }
 
     // MARK: - 播放

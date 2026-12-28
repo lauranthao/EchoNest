@@ -452,7 +452,7 @@ struct CoverView: View {
             }
         }
         .echoCoverStyle(cornerRadius)
-        .task(id: "\(track?.id ?? "")|\(model.hasServer)") {
+        .task(id: "\(track?.id ?? "")|\(model.hasServer)|\(model.localCoverRevision)") {
             data = nil
             guard let track else { return }
             data = await model.coverData(for: track)
@@ -921,6 +921,7 @@ struct TrackMenuItems: View {
     }
     @State private var showAdd = false
     @State private var showInfoSheet = false
+    @State private var showEditSheet = false
 
     var body: some View {
         Group {
@@ -971,12 +972,20 @@ struct TrackMenuItems: View {
             } label: {
                 Label("歌曲信息", systemImage: "info.circle")
             }
+            if track.sourceID == model.localSource.id {
+                Button { showEditSheet = true } label: {
+                    Label("编辑歌曲（歌手/封面/歌词）", systemImage: "pencil")
+                }
+            }
         }
         .sheet(isPresented: $showAdd) {
             AddToPlaylistSheet(model: model, tracks: [track])
         }
         .sheet(isPresented: $showInfoSheet) {
             TrackInfoSheet(model: model, track: track)
+        }
+        .sheet(isPresented: $showEditSheet) {
+            LocalTrackEditView(model: model, track: track)
         }
     }
 

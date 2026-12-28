@@ -327,6 +327,7 @@ public struct PlayerView: View {
     @State private var coverFlying = false
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
+    @State private var showEdit = false
     @State private var undoToast: (track: Track, index: Int)?
     @State private var toastTask: Task<Void, Never>?
 
@@ -494,6 +495,9 @@ public struct PlayerView: View {
         .sheet(isPresented: $showInfo) {
             TrackInfoSheet(model: model, track: track)
         }
+        .sheet(isPresented: $showEdit) {
+            LocalTrackEditView(model: model, track: track)
+        }
     }
 
     private func compactContent(_ track: Track, topInset: CGFloat,
@@ -542,6 +546,9 @@ public struct PlayerView: View {
             }
             .sheet(isPresented: $showInfo) {
                 TrackInfoSheet(model: model, track: track)
+            }
+            .sheet(isPresented: $showEdit) {
+                LocalTrackEditView(model: model, track: track)
             }
     }
 
@@ -774,6 +781,11 @@ public struct PlayerView: View {
             }
             Button { showInfo = true } label: {
                 Label("歌曲信息", systemImage: "info.circle")
+            }
+            if track.sourceID == model.localSource.id {
+                Button { showEdit = true } label: {
+                    Label("编辑歌曲（歌手/封面/歌词）", systemImage: "pencil")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")

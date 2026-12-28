@@ -4,6 +4,36 @@ import PlaybackCore
 import AVFoundation
 #endif
 
+/// 本地歌自定义信息（歌名/歌手/专辑/封面），按相对路径存覆盖层，
+/// 不改音频文件本身；重启、重新扫描都保留。空字段=用文件元数据。
+public struct LocalTrackOverride: Codable, Equatable, Sendable {
+    public var title: String?
+    public var artist: String?
+    public var album: String?
+    /// 自定义封面文件名（在 .echonest-covers 目录里）。
+    public var coverFile: String?
+    public init(title: String? = nil, artist: String? = nil,
+                album: String? = nil, coverFile: String? = nil) {
+        self.title = title; self.artist = artist
+        self.album = album; self.coverFile = coverFile
+    }
+    public var isEmpty: Bool {
+        title == nil && artist == nil && album == nil && coverFile == nil
+    }
+    public func applied(to track: Track) -> Track {
+        Track(sourceID: track.sourceID, sourceTrackID: track.sourceTrackID,
+              title: title ?? track.title, artist: artist ?? track.artist,
+              album: album ?? track.album, durationSeconds: track.durationSeconds,
+              coverArtID: track.coverArtID, albumID: track.albumID,
+              artistID: track.artistID, trackNumber: track.trackNumber,
+              year: track.year, genre: track.genre)
+    }
+    static func cleaned(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty ?? true) ? nil : trimmed
+    }
+}
+
 /// 本地文件来源：导入时复制到 App 沙盒，播放直接用文件 URL。
 public actor LocalMusicSource: MusicSource {
     public nonisolated let id = "local"
@@ -35,11 +65,15 @@ public actor LocalMusicSource: MusicSource {
             }
         }
         audio.sort { $0.path < $1.path }
+        let overrides = Self.loadOverrides()
         var loaded: [Track] = []
         files = [:]
         for url in audio {
             let relative = Self.relativePath(of: url, in: dir)
-            let track = await Self.makeTrack(url: url, sourceTrackID: relative)
+            var track = await Self.makeTrack(url: url, sourceTrackID: relative)
+            if let override = overrides[relative] {
+                track = override.applied(to: track)
+            }
             files[track.sourceTrackID] = url
             loaded.append(track)
         }
@@ -234,8 +268,151 @@ public actor LocalMusicSource: MusicSource {
         return LyricsLoader.loadSidecar(forAudioURL: url)
     }
 
-    /// Embedded cover image data, read once and cached.
+    // MARK: - 自定义信息 / 封面 / 歌词
+
+    static var overridesURL: URL {
+        libraryDirectory.appendingPathComponent(".echonest-overrides.json")
+    }
+    static var customCoversDirectory: URL {
+        libraryDirectory.appendingPathComponent(".echonest-covers", isDirectory: true)
+    }
+
+    static func loadOverrides() -> [String: LocalTrackOverride] {
+        guard let data = try? Data(contentsOf: overridesURL),
+              let decoded = try? JSONDecoder().decode(
+                [String: LocalTrackOverride].self, from: data) else { return [:] }
+        return decoded
+    }
+
+    private static func saveOverrides(_ overrides: [String: LocalTrackOverride]) throws {
+        try FileManager.default.createDirectory(
+            at: libraryDirectory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(overrides)
+        try data.write(to: overridesURL, options: .atomic)
+    }
+
+    public func override(for track: Track) -> LocalTrackOverride? {
+        Self.loadOverrides()[track.sourceTrackID]
+    }
+
+    /// 编辑歌名/歌手/专辑；字段留空恢复文件元数据。返回刷新后的曲库。
+    @discardableResult
+    public func updateMetadata(_ track: Track, title: String?,
+                               artist: String?, album: String?) async throws -> [Track] {
+        var overrides = Self.loadOverrides()
+        var entry = overrides[track.sourceTrackID] ?? LocalTrackOverride()
+        entry.title = LocalTrackOverride.cleaned(title)
+        entry.artist = LocalTrackOverride.cleaned(artist)
+        entry.album = LocalTrackOverride.cleaned(album)
+        if entry.isEmpty { overrides[track.sourceTrackID] = nil }
+        else { overrides[track.sourceTrackID] = entry }
+        try Self.saveOverrides(overrides)
+        return await reload()
+    }
+
+    /// 自定义封面：图片数据存沙盒，覆盖层记文件名；旧封面文件删掉。
+    @discardableResult
+    public func setCustomCover(_ track: Track, imageData: Data) async throws -> [Track] {
+        guard !imageData.isEmpty else {
+            throw NSError(domain: "EchoNestEdit", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "选的图片读不出来，换一张试试"])
+        }
+        let dir = Self.customCoversDirectory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var overrides = Self.loadOverrides()
+        var entry = overrides[track.sourceTrackID] ?? LocalTrackOverride()
+        if let old = entry.coverFile {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(old))
+        }
+        let name = UUID().uuidString + ".img"
+        try imageData.write(to: dir.appendingPathComponent(name), options: .atomic)
+        entry.coverFile = name
+        overrides[track.sourceTrackID] = entry
+        try Self.saveOverrides(overrides)
+        artworkCache[track.sourceTrackID] = imageData
+        return await reload()
+    }
+
+    @discardableResult
+    public func removeCustomCover(_ track: Track) async throws -> [Track] {
+        var overrides = Self.loadOverrides()
+        guard var entry = overrides[track.sourceTrackID], let old = entry.coverFile else {
+            return tracks
+        }
+        try? FileManager.default.removeItem(
+            at: Self.customCoversDirectory.appendingPathComponent(old))
+        entry.coverFile = nil
+        if entry.isEmpty { overrides[track.sourceTrackID] = nil }
+        else { overrides[track.sourceTrackID] = entry }
+        try Self.saveOverrides(overrides)
+        artworkCache[track.sourceTrackID] = nil
+        return await reload()
+    }
+
+    /// 导入歌词文本（带时间戳 LRC 或纯文本都行），写同名 .lrc 侧车文件。
+    @discardableResult
+    public func importLyrics(_ track: Track, text: String) async throws -> Lyrics {
+        guard let url = files[track.sourceTrackID] else {
+            throw MusicSourceError.unsupportedTrack
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = Lyrics.parseSyncedOrPlain(trimmed) else {
+            throw NSError(domain: "EchoNestEdit", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "歌词是空的，粘贴或选一个 .lrc 文件"])
+        }
+        try trimmed.write(to: LyricsLoader.sidecarURL(forAudioURL: url),
+                          atomically: true, encoding: .utf8)
+        return parsed
+    }
+
+    /// 从选中的 .lrc/.txt 文件导入歌词（UTF-8/UTF-16/GB18030）。
+    @discardableResult
+    public func importLyricsFile(_ track: Track, fileURL: URL) async throws -> Lyrics {
+        let scoped = fileURL.startAccessingSecurityScopedResource()
+        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: fileURL), !data.isEmpty else {
+            throw NSError(domain: "EchoNestEdit", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "歌词文件读不出来，换一个试试"])
+        }
+        let encodings: [String.Encoding] = [
+            .utf8, .utf16,
+            String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))]
+        for encoding in encodings {
+            if let text = String(data: data, encoding: encoding),
+               Lyrics.parseSyncedOrPlain(text) != nil {
+                return try await importLyrics(track, text: text)
+            }
+        }
+        throw NSError(domain: "EchoNestEdit", code: 4, userInfo: [
+            NSLocalizedDescriptionKey: "这个文件里没有能识别的歌词"])
+    }
+
+    /// 现有歌词原文（编辑页预填），没有返回空串。
+    public func lyricsText(for track: Track) -> String {
+        guard let url = files[track.sourceTrackID],
+              let data = try? Data(contentsOf: LyricsLoader.sidecarURL(forAudioURL: url))
+        else { return "" }
+        for encoding in [String.Encoding.utf8, .utf16] {
+            if let text = String(data: data, encoding: encoding) { return text }
+        }
+        return ""
+    }
+
+    public func deleteLyrics(_ track: Track) {
+        guard let url = files[track.sourceTrackID] else { return }
+        try? FileManager.default.removeItem(
+            at: LyricsLoader.sidecarURL(forAudioURL: url))
+    }
+
+    /// Embedded cover image data, read once and cached. 自定义封面优先。
     public func artworkData(for track: Track) async -> Data? {
+        if let coverFile = Self.loadOverrides()[track.sourceTrackID]?.coverFile,
+           let data = try? Data(contentsOf:
+                Self.customCoversDirectory.appendingPathComponent(coverFile)),
+           !data.isEmpty {
+            return data
+        }
         if let cached = artworkCache[track.sourceTrackID] { return cached }
         guard let url = files[track.sourceTrackID] else { return nil }
         #if canImport(AVFoundation)
@@ -257,6 +434,14 @@ public actor LocalMusicSource: MusicSource {
         if let url = files[track.sourceTrackID] {
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: LyricsLoader.sidecarURL(forAudioURL: url))
+        }
+        var overrides = Self.loadOverrides()
+        if let entry = overrides.removeValue(forKey: track.sourceTrackID) {
+            if let coverFile = entry.coverFile {
+                try? FileManager.default.removeItem(
+                    at: Self.customCoversDirectory.appendingPathComponent(coverFile))
+            }
+            try? Self.saveOverrides(overrides)
         }
         artworkCache[track.sourceTrackID] = nil
         return await reload()
