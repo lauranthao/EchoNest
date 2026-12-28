@@ -18,8 +18,8 @@ public struct RootView: View {
     public init() {}
     public var body: some View {
         tabsWithMiniPlayer
-        .sheet(isPresented: $showPlayer) {
-            PlayerView(model: model).presentationDragIndicator(.visible)
+        .fullScreenCover(isPresented: $showPlayer) {
+            PlayerView(model: model)
         }
         .sheet(isPresented: $showSettings) { SettingsView(model: model) }
         .sheet(isPresented: $showOnboarding) {
@@ -661,10 +661,7 @@ struct DiscoverView: View {
                                     PlaylistDetailView(model: model, playlist: playlist)
                                 } label: {
                                     HStack(spacing: 12) {
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .fill(.quaternary)
-                                            .overlay(Image(systemName: "music.note.list")
-                                                .foregroundStyle(.secondary))
+                                        PlaylistCoverView(model: model, playlist: playlist)
                                             .frame(width: 48, height: 48)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(playlist.name).foregroundStyle(.primary).lineLimit(1)
@@ -998,11 +995,18 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $query, prompt: "歌名、歌手或专辑")
             .onSubmit(of: .search) { Task { await model.search(query) } }
+            .task(id: query) {
+                let q = query.trimmingCharacters(in: .whitespaces)
+                guard !q.isEmpty else { return }
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
+                await model.search(q)
+            }
             .overlay {
                 if model.searchResults.isEmpty && model.searchAlbums.isEmpty
                     && model.searchArtists.isEmpty && !model.isSearching {
                     EmptyState(icon: "magnifyingglass", title: "搜你的服务器和本地歌曲",
-                               message: model.errorMessage ?? "输入歌名回车搜索，本地和服务器一起搜")
+                               message: model.errorMessage ?? "输入歌名就搜，本地、服务器和云盘一起搜")
                         .allowsHitTesting(false)
                 }
             }
@@ -1028,6 +1032,16 @@ struct LibraryView: View {
                     }
                     NavigationLink { FavoritesListView(model: model) } label: {
                         browseRow("heart", "我喜欢", count: model.favorites.count)
+                    }
+                    if model.hasWebDAV {
+                        NavigationLink { WebDAVBrowserView(model: model, path: "", title: "云盘") } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "cloud").foregroundStyle(.tint).frame(width: 28)
+                                Text("云盘")
+                                Spacer()
+                                Text("WebDAV").foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 Section("本地歌曲") {
@@ -1066,6 +1080,68 @@ struct LibraryView: View {
             Text(title)
             Spacer()
             Text("\(count)").foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct WebDAVBrowserView: View {
+    @ObservedObject var model: AppModel
+    let path: String
+    let title: String
+    @State private var entries: [WebDAVEntry] = []
+    @State private var tracks: [String: Track] = [:]
+    @State private var loading = true
+    @State private var errorText: String?
+
+    private var audioTracks: [Track] {
+        entries.filter { !$0.isDirectory && WebDAVMusicSource.isAudio($0.name) }
+            .compactMap { tracks[$0.path] }
+    }
+
+    var body: some View {
+        List {
+            ForEach(entries) { entry in
+                if entry.isDirectory {
+                    NavigationLink {
+                        WebDAVBrowserView(model: model, path: entry.path, title: entry.name)
+                    } label: {
+                        Label(entry.name, systemImage: "folder")
+                    }
+                } else if WebDAVMusicSource.isAudio(entry.name),
+                          let track = tracks[entry.path] {
+                    TrackRow(model: model, track: track,
+                             isCurrent: track.id == model.currentTrack?.id) {
+                        Task { await model.play(track, in: audioTracks) }
+                    }
+                } else {
+                    Label(entry.name, systemImage: "doc")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(title)
+        .overlay {
+            if loading { ProgressView("正在打开云盘…") }
+            else if let errorText {
+                EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+            } else if entries.isEmpty {
+                EmptyState(icon: "folder", title: "空目录", message: "这里没有文件")
+            }
+        }
+        .task {
+            do {
+                entries = try await model.webdavList(path: path)
+                for entry in entries where !entry.isDirectory
+                    && WebDAVMusicSource.isAudio(entry.name) {
+                    if let track = await model.webdavTrack(for: entry) {
+                        tracks[entry.path] = track
+                    }
+                }
+            } catch {
+                errorText = AppModel.humanError(error)
+            }
+            loading = false
         }
     }
 }
@@ -1166,6 +1242,7 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    @State private var webdavPassword = ""
     var body: some View {
         NavigationStack {
             Form {
@@ -1179,6 +1256,11 @@ struct SettingsView: View {
                         Label("音乐服务器", systemImage: "server.rack")
                         Spacer()
                         Text(model.hasServer ? "已连接" : "未连接").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Label("云盘", systemImage: "cloud")
+                        Spacer()
+                        Text(model.hasWebDAV ? "已连接" : "未连接").foregroundStyle(.secondary)
                     }
                     Text("本地和服务器共用同一套界面、搜索和播放队列。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1215,6 +1297,40 @@ struct SettingsView: View {
                     }
                     Text(model.serverStatus).font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("云盘（WebDAV）") {
+                    TextField("https://dav.example.com/dav 或 http://192.168.1.10:5005",
+                              text: $model.webdavURLText)
+                        .textContentType(.URL)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    TextField("账号", text: $model.webdavUsernameText)
+                        .textContentType(.username)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField("密码 / 应用密码", text: $webdavPassword)
+                        .textContentType(.password)
+                    Button("保存并测试连接") {
+                        Task {
+                            await model.saveAndTestWebDAV(password: webdavPassword)
+                            webdavPassword = ""
+                        }
+                    }
+                    .disabled(model.webdavURLText.isEmpty
+                              || model.webdavUsernameText.isEmpty || webdavPassword.isEmpty)
+                    if model.hasWebDAV {
+                        Button("删除云盘", role: .destructive) {
+                            Task { await model.deleteWebDAV() }
+                        }
+                    }
+                    Text(model.webdavStatus).font(.footnote).foregroundStyle(.secondary)
+                    Text("支持坚果云、Nextcloud、群晖、AList 等 WebDAV。连上后在资料库「云盘」里浏览目录，搜索也会搜云盘文件名。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("播放") {
                     Toggle("随机播放", isOn: $model.shuffle)
                     Picker("循环", selection: $model.repeatMode) {
@@ -1231,7 +1347,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 7").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 8").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }

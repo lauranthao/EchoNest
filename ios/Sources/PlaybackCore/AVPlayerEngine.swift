@@ -32,12 +32,22 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         #endif
     }
 
-    public func play(url: URL) async throws {
+    public func play(url: URL) async throws { try await play(url: url, headers: [:]) }
+
+    public func play(url: URL, headers: [String: String]) async throws {
         stop()
         #if os(iOS) || os(tvOS)
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
-        let item = AVPlayerItem(url: url)
+        let asset: AVURLAsset
+        if headers.isEmpty {
+            asset = AVURLAsset(url: url)
+        } else {
+            asset = AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": headers
+            ])
+        }
+        let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 10
         let candidate = AVPlayer(playerItem: item)
         candidate.automaticallyWaitsToMinimizeStalling = false

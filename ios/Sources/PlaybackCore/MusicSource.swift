@@ -71,6 +71,8 @@ public protocol MusicSource: Sendable {
     func search(_ query: String) async throws -> [Track]
     /// May contain short-lived authorization parameters. Never log or persist.
     func streamURL(for track: Track) async throws -> URL
+    /// 播放请求要带的鉴权头（WebDAV Basic/Digest），默认无。
+    func streamHeaders(for track: Track) async -> [String: String]
     func coverURL(coverArtID: String, size: Int) async -> URL?
     func lyrics(for track: Track) async -> Lyrics?
     func ping() async throws
@@ -87,6 +89,7 @@ public protocol MusicSource: Sendable {
 }
 
 public extension MusicSource {
+    func streamHeaders(for track: Track) async -> [String: String] { [:] }
     func coverURL(coverArtID: String, size: Int) async -> URL? { nil }
     func lyrics(for track: Track) async -> Lyrics? { nil }
     func ping() async throws {}

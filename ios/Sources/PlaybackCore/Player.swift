@@ -9,6 +9,7 @@ public enum AudioPlaybackEngineError: Error, Equatable {
 public protocol AudioPlaybackEngine: AnyObject {
     /// Returns only after the underlying player item is ready to begin playback.
     func play(url: URL) async throws
+    func play(url: URL, headers: [String: String]) async throws
     func pause()
     func resume()
     func stop()
@@ -21,6 +22,7 @@ public protocol AudioPlaybackEngine: AnyObject {
 }
 
 public extension AudioPlaybackEngine {
+    func play(url: URL, headers: [String: String]) async throws { try await play(url: url) }
     func seek(to seconds: Double) async {}
     var currentTime: Double { 0 }
     var duration: Double { 0 }
@@ -75,7 +77,8 @@ public actor PlaybackCoordinator: Player {
             let url = try await source.streamURL(for: track)
             try Task.checkCancellation()
             guard activeAttempt == attempt else { throw CancellationError() }
-            try await engine.play(url: url)
+            let headers = await source.streamHeaders(for: track)
+            try await engine.play(url: url, headers: headers)
             guard activeAttempt == attempt else { throw CancellationError() }
             try stateMachine.transition(to: .playing(trackID: track.id))
         } catch {

@@ -80,14 +80,33 @@ public struct PlayerView: View {
     private enum Page { case cover, lyrics, queue }
 
     @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     @State private var page = Page.cover
+    @State private var dismissDrag: CGFloat = 0
     @State private var tint = Color(white: 0.22)
     @State private var scrubbing: Double?
     @State private var coverDrag: CGFloat = 0
 
     public var body: some View {
         VStack(spacing: 18) {
+            // 抓手：全屏页下滑关闭（Minidisc overlay 同款手势）
             Capsule().fill(.white.opacity(0.4)).frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity, minHeight: 28)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 8)
+                    .onChanged { dismissDrag = max(0, $0.translation.height) }
+                    .onEnded { value in
+                        if value.translation.height > 110
+                            || value.predictedEndTranslation.height > 320 {
+                            dismiss()
+                        }
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            dismissDrag = 0
+                        }
+                    })
+                .accessibilityLabel("关闭播放页")
+                .accessibilityAddTraits(.isButton)
+                .onTapGesture { dismiss() }
             if let track = model.currentTrack {
                 if page != .cover { header(track, compact: true) }
                 Group {
@@ -113,7 +132,10 @@ public struct PlayerView: View {
             }
         }
         .padding(.horizontal, 26)
-        .padding(.vertical, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .offset(y: dismissDrag)
         .foregroundStyle(.white)
         .tint(.white)
         .background(LinearGradient(colors: [tint, .black], startPoint: .top, endPoint: .bottom)
