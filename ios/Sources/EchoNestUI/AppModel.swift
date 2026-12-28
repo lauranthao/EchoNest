@@ -1376,8 +1376,8 @@ public final class AppModel: ObservableObject {
 
     public func search(_ query: String) async {
         searchTask?.cancel()
-        let task = Task { @MainActor [weak self] in
-            await self?.performSearch(query)
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            _ = await self?.performSearch(query)
         }
         searchTask = task
         await withTaskCancellationHandler {
@@ -1538,8 +1538,8 @@ public final class AppModel: ObservableObject {
                 let next = self.downloadQueue.removeFirst()
                 self.downloadQueueTracks = self.downloadQueue
                 self.activeDownloadTrack = next
-                let task = Task { @MainActor [weak self] in
-                    await self?.performDownload(next)
+                let task = Task<Void, Never> { @MainActor [weak self] in
+                    _ = await self?.performDownload(next)
                 }
                 self.activeDownloadTask = task
                 await task.value

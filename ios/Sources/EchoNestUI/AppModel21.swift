@@ -111,7 +111,7 @@ extension AppModel {
                let desc = try? await trackAsset.load(.formatDescriptions).first {
                 let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee
                 if let rate = asbd?.mSampleRate, rate > 0 {
-                    parts.append("\(rate / 1000, specifier: "%.1f") kHz")
+                    parts.append(String(format: "%.1f kHz", rate / 1000))
                 }
                 if let bits = asbd?.mBitsPerChannel, bits > 0 {
                     parts.append("\(bits) bit")
