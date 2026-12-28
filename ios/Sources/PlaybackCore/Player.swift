@@ -6,7 +6,9 @@ public enum AudioPlaybackEngineError: Error, Equatable {
 }
 
 @MainActor
-public protocol AudioPlaybackEngine: AnyObject {
+// 实现都是 @MainActor 类，天然 Sendable；协议带上约束，
+// PlaybackCoordinator（actor）跨隔离调用 engine 才不报 Sendable 错。
+public protocol AudioPlaybackEngine: AnyObject, Sendable {
     /// Returns only after the underlying player item is ready to begin playback.
     /// startAt > 0 时先 seek 到该位置再出声（恢复播放用）。
     /// token 是这次播放的身份，onFinish/onError/onBufferingChange/
