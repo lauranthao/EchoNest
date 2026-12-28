@@ -3,11 +3,13 @@ import Foundation
 /// 云盘直连方式：真 WebDAV 直连 / 需桥接服务转 WebDAV / 暂不支持。
 public enum CloudDriveSupport: String, Codable, Hashable, Sendable {
     case direct      // 官方或自建服务原生 WebDAV
+    case native      // 私有接口直连：用户自己的 refresh_token / Cookie 登录态
     case bridge      // 本身无 WebDAV，要经 AList 等桥接后填桥的地址
     case unsupported // 需 OAuth 且无可用桥接入口，暂不支持
 }
 
-/// 云盘服务商预设：地址模板 + 填写提示。只做 WebDAV，不假装支持 OAuth 网盘。
+/// 云盘服务商预设：地址模板 + 填写提示。WebDAV 预设填地址账号密码；
+/// native 预设是私有接口直连，用户自己填 refresh_token / Cookie。
 public struct CloudDrivePreset: Identifiable, Equatable, Hashable, Sendable {
     public let id: String
     public let name: String
@@ -71,11 +73,35 @@ public struct CloudDrivePreset: Identifiable, Equatable, Hashable, Sendable {
             urlPlaceholder: "https://alist.example.com",
             hint: "Google Drive 官方走 OAuth 登录，没有 WebDAV。用 AList 或 rclone serve webdav 桥接后，把桥接地址填这里。",
             usernameHint: "桥接服务账号", passwordHint: "桥接服务密码"),
+
+        CloudDrivePreset(
+            id: "aliyun-direct", name: "阿里云盘（直连）", support: .native,
+            hint: "私有接口直连，用你自己的 refresh_token。获取：浏览器登录 aliyundrive.com 后按 F12 打开开发者工具，在控制台执行 JSON.parse(localStorage.getItem('token')).refresh_token，复制结果填这里。风险：非官方接口，可能随时失效；token 会轮换，App 会自动保存新 token；频繁调用可能触发账号风控。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "refresh_token"),
+        CloudDrivePreset(
+            id: "baidu-direct", name: "百度网盘（直连）", support: .native,
+            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 pan.baidu.com，按 F12 → 网络，点任意请求复制请求头里整段 Cookie 填这里（至少含 BDUSS）。风险：非官方接口，可能随时失效或触发风控/限速；非超级会员下载限速，播放可能卡。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
+        CloudDrivePreset(
+            id: "quark-direct", name: "夸克网盘（直连）", support: .native,
+            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 pan.quark.cn，按 F12 → 网络，找 sort 开头的请求，复制请求头里整段 Cookie 填这里。风险：非官方接口，可能随时失效；Cookie 有效期不明，失效要重新复制；可能触发账号风控。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
+        CloudDrivePreset(
+            id: "pan115-direct", name: "115 网盘（直连）", support: .native,
+            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 115.com，按 F12 → 网络，复制请求头里整段 Cookie 填这里（至少含 UID、CID、SEID）。风险：非官方接口，可能随时失效；115 对异地/多端登录敏感，可能挤掉网页登录或触发风控。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
+        CloudDrivePreset(
+            id: "cloud189-direct", name: "天翼云盘（直连）", support: .native,
+            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 cloud.189.cn，按 F12 → 网络，复制请求头里整段 Cookie 填这里。风险：非官方接口，天翼网页接口变动频繁，可能随时失效；Cookie 失效要重新复制。只存本机钥匙串。",
+            usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
             id: "generic", name: "通用 WebDAV", support: .direct,
             urlPlaceholder: "https://dav.example.com/dav/",
             hint: "任何标准 WebDAV 服务填完整地址。公网要用 https，局域网可用 http。"),
     ]
+
+    /// 私有接口直连预设：不填服务器地址，凭证是 token / Cookie。
+    public var isNative: Bool { support == .native }
 
     public static func preset(id: String) -> CloudDrivePreset {
         all.first { $0.id == id } ?? all[all.count - 1]
@@ -135,9 +161,23 @@ public struct CloudAccount: Codable, Equatable, Identifiable, Sendable {
     public var baseURL: URL? { URL(string: baseURLString) }
     /// 播放路由用的 sourceID。旧版单云盘账号（primary）保持 "webdav"，
     /// 旧收藏/最近/队列里的云盘歌还能播。
-    public var sourceID: String { id == "primary" ? "webdav" : "webdav:\(id)" }
+    public var isNative: Bool { preset.isNative }
+    public var sourceID: String {
+        if id == "primary" { return "webdav" }
+        return isNative ? "cloud:\(id)" : "webdav:\(id)"
+    }
     /// Keychain 里的凭证键。旧版单云盘保持原键，迁移不用重填密码。
-    public var credentialKey: String { id == "primary" ? "primary-webdav" : "webdav-\(id)" }
+    public var credentialKey: String {
+        if id == "primary" { return "primary-webdav" }
+        return isNative ? "cloud-\(id)" : "webdav-\(id)"
+    }
+
+    /// 私有接口直连的目录是文件夹 id（不是路径）：只去重，选了整个云盘
+    /// （""）就不用再选子目录，id 本身不能加斜杠。
+    public static func normalizedNativeRoots(_ roots: [String]) -> [String] {
+        let cleaned = Array(Set(roots)).sorted()
+        return cleaned.contains("") ? [""] : cleaned
+    }
 
     /// 去掉被上级目录覆盖的重复选择（如选了 "" 就不用再选子目录）。
     public static func normalizedRoots(_ roots: [String]) -> [String] {

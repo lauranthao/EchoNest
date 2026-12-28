@@ -7,17 +7,23 @@ import CryptoKit
 /// PROPFIND 列目录，Basic/Digest 鉴权，播放时把 Authorization 头交给
 /// AVPlayer（streamHeaders），同目录 cover/folder 图与同名 .lrc。
 public struct WebDAVEntry: Equatable, Sendable, Identifiable {
-    public let path: String        // 相对云盘根的路径，目录以 / 结尾
+    public let path: String        // WebDAV 相对路径（目录以 / 结尾）；直连是文件夹/文件 id
     public let name: String
     public let isDirectory: Bool
     public let size: Int64?
+    /// 直连条目的父目录 id（找同目录封面/歌词用）；WebDAV 为 nil。
+    public let parentID: String?
+    /// 直连下载要的附加 id（如 115 pickcode）；WebDAV 为 nil。
+    public let extraID: String?
     public var id: String { path }
-    public init(path: String, name: String, isDirectory: Bool, size: Int64? = nil) {
-        self.path = path; self.name = name; self.isDirectory = isDirectory; self.size = size
+    public init(path: String, name: String, isDirectory: Bool, size: Int64? = nil,
+                parentID: String? = nil, extraID: String? = nil) {
+        self.path = path; self.name = name; self.isDirectory = isDirectory
+        self.size = size; self.parentID = parentID; self.extraID = extraID
     }
 }
 
-public actor WebDAVMusicSource: MusicSource {
+public actor WebDAVMusicSource: CloudMusicSource {
     public nonisolated let id: String
     private let baseURL: URL
     private let username: String

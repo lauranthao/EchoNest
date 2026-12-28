@@ -1338,7 +1338,9 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Text("\(account.preset.name) · \(account.baseURL?.host ?? "") · 目录 \(account.selectedRoots.count) 个")
+                            Text(account.isNative
+                                 ? "\(account.preset.name) · 目录 \(account.selectedRoots.count) 个"
+                                 : "\(account.preset.name) · \(account.baseURL?.host ?? "") · 目录 \(account.selectedRoots.count) 个")
                                 .font(.footnote).foregroundStyle(.secondary)
                             HStack(spacing: 16) {
                                 Button("选择目录") { pickingAccount = account }
@@ -1355,7 +1357,7 @@ struct SettingsView: View {
                     Button { addingCloud = true } label: {
                         Label("添加云盘", systemImage: "plus.circle")
                     }
-                    Text("坚果云、Nextcloud、群晖、AList 直连；阿里云盘、百度网盘、OneDrive、Google Drive 官方没有 WebDAV，经 AList 桥接后添加。连上后选目录，只扫选的目录进曲库和搜索。")
+                    Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可用自己的 refresh_token / Cookie 私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("播放") {
@@ -1374,7 +1376,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 9").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 10").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
@@ -1424,7 +1426,9 @@ struct AddCloudView: View {
                 }
                 Section("连接") {
                     TextField("名称（可空）", text: $name)
-                    if preset.fixedURL == nil {
+                    if preset.isNative {
+                        EmptyView() // 私有接口直连不用填地址，下面填 token / Cookie
+                    } else if preset.fixedURL == nil {
                         TextField(preset.urlPlaceholder ?? "https://dav.example.com/dav/",
                                   text: $serverText)
                             .textContentType(.URL)
@@ -1449,8 +1453,17 @@ struct AddCloudView: View {
                         .autocorrectionDisabled()
                     SecureField(preset.passwordHint, text: $password)
                         .textContentType(.password)
-                    Toggle("允许自签证书", isOn: $allowSelfSigned)
-                    if allowSelfSigned {
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    if preset.isNative {
+                        Text("只存在这台设备的钥匙串里，不上传、不进日志。非官方接口，可能随时失效或触发账号风控，失效后删掉重新添加。")
+                            .font(.footnote).foregroundStyle(.orange)
+                    } else {
+                        Toggle("允许自签证书", isOn: $allowSelfSigned)
+                    }
+                    if allowSelfSigned && !preset.isNative {
                         Text("只对这个云盘的主机放行自签 https 证书。确认是自己的服务器再打开；自签云盘播放时整首下载到缓存再播。")
                             .font(.footnote).foregroundStyle(.orange)
                     }
@@ -1476,8 +1489,10 @@ struct AddCloudView: View {
                             Text("连接并选择目录")
                         }
                     }
-                    .disabled(connecting || username.isEmpty || password.isEmpty
-                              || (preset.fixedURL == nil && serverText.isEmpty))
+                    .disabled(connecting || password.isEmpty
+                              || (!preset.isNative && username.isEmpty)
+                              || (!preset.isNative && preset.fixedURL == nil
+                                  && serverText.isEmpty))
                 }
             }
             .navigationTitle("添加云盘")
@@ -1497,6 +1512,7 @@ struct AddCloudView: View {
     private func supportText(_ support: CloudDriveSupport) -> String {
         switch support {
         case .direct: return "直连"
+        case .native: return "直连·私有接口"
         case .bridge: return "桥接"
         case .unsupported: return "暂不支持"
         }
@@ -1561,7 +1577,7 @@ struct CloudDirectoryListView: View {
                     HStack {
                         Image(systemName: selected.contains(path)
                               ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected.contains(path) ? .tint : .secondary)
+                            .foregroundStyle(selected.contains(path) ? Color.accentColor : Color.secondary)
                         Text(path.isEmpty ? "整个云盘" : "选此目录（\(title)）")
                     }
                 }
@@ -1577,7 +1593,7 @@ struct CloudDirectoryListView: View {
                             Image(systemName: selected.contains(entry.path)
                                   ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(selected.contains(entry.path)
-                                                 ? .tint : .secondary)
+                                                 ? Color.accentColor : Color.secondary)
                         }
                         .buttonStyle(.plain)
                         NavigationLink {

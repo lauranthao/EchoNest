@@ -1,0 +1,668 @@
+import Foundation
+
+/// 国内云盘私有接口直连：阿里云盘 / 百度网盘 / 夸克 / 115 / 天翼云盘。
+/// 用用户自己填的 refresh_token（阿里）或 Cookie（其余四家），只存
+/// Keychain、不进日志。接口为各家网页端私有接口，可能随时失效或触发
+/// 账号风控，界面添加时已写明。协议知识参考公开资料，代码自写。
+public enum NativeCloudProvider: String, Sendable, CaseIterable {
+    case aliyun, baidu, quark, pan115, cloud189
+
+    public init?(presetID: String) {
+        switch presetID {
+        case "aliyun-direct": self = .aliyun
+        case "baidu-direct": self = .baidu
+        case "quark-direct": self = .quark
+        case "pan115-direct": self = .pan115
+        case "cloud189-direct": self = .cloud189
+        default: return nil
+        }
+    }
+
+    /// 根目录 id（list(path: "") 时用）。
+    var rootID: String {
+        switch self {
+        case .aliyun: return "root"
+        case .baidu: return "/"
+        case .quark: return "0"
+        case .pan115: return "0"
+        case .cloud189: return "-11"
+        }
+    }
+}
+
+/// 直连歌曲在 Track.sourceTrackID 里的编码：文件 id + 父目录 + 文件名
+/// （+ 附加 id 如 115 pickcode），封面/歌词靠父目录找同名文件。
+public struct NativeCloudRef: Codable, Equatable, Sendable {
+    public var fileID: String
+    public var parentID: String
+    public var name: String
+    public var extraID: String?
+
+    var encoded: String {
+        let data = (try? JSONEncoder().encode(self)) ?? Data()
+        return data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    public static func decode(_ text: String) -> NativeCloudRef? {
+        var base64 = text.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        guard let data = Data(base64Encoded: base64) else { return nil }
+        return try? JSONDecoder().decode(NativeCloudRef.self, from: data)
+    }
+}
+
+public actor NativeCloudMusicSource: CloudMusicSource {
+    public nonisolated let id: String
+    private let provider: NativeCloudProvider
+    /// 阿里是 refresh_token，其余是整段 Cookie。只在内存与 Keychain。
+    private var credential: String
+    /// 阿里 token 轮换后回调 App 层写回 Keychain。
+    private let onCredentialRotated: (@Sendable (String) async -> Void)?
+    private var accessToken: String?
+    private var driveID: String?
+    private var listingCache: [String: [WebDAVEntry]] = [:]
+    private var indexTracks: [Track] = []
+
+    private static let browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+    /// 夸克下载按 UA 限大小，桌面客户端 UA 不限（公开资料）。
+    private static let quarkUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        + "AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 "
+        + "Chrome/100.0.4896.160 Electron/18.3.5.4 Safari/537.36 Channel/pckk_other_ch"
+
+    public init(provider: NativeCloudProvider, credential: String, sourceID: String,
+                onCredentialRotated: (@Sendable (String) async -> Void)? = nil) {
+        self.provider = provider
+        self.credential = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = sourceID
+        self.onCredentialRotated = onCredentialRotated
+    }
+
+    // MARK: - CloudMusicSource / MusicSource
+
+    public func ping() async throws { _ = try await list(path: "") }
+
+    public func search(_ query: String) async throws -> [Track] {
+        WebDAVMusicSource.filterIndex(indexTracks, query: query)
+    }
+
+    public func setIndex(_ tracks: [Track]) { indexTracks = tracks }
+
+    public func scan(roots: [String]) async -> [Track] {
+        let normalized = CloudAccount.normalizedNativeRoots(roots)
+        var found: [Track] = []
+        var seen = Set<String>()
+        var queue: [(path: String, depth: Int)] = normalized.map { ($0, 0) }
+        var visited = 0
+        while !queue.isEmpty && visited < 2000 && found.count < 10000 {
+            let (path, depth) = queue.removeFirst()
+            visited += 1
+            guard let entries = try? await refresh(path: path) else { continue }
+            for entry in entries {
+                if entry.isDirectory {
+                    if depth < 8 { queue.append((entry.path, depth + 1)) }
+                } else if WebDAVMusicSource.isAudio(entry.name),
+                          seen.insert(entry.path).inserted {
+                    found.append(track(for: entry))
+                }
+            }
+        }
+        found.sort {
+            ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
+                < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
+        }
+        indexTracks = found
+        return found
+    }
+
+    public func track(for entry: WebDAVEntry) -> Track {
+        let base = (entry.name as NSString).deletingPathExtension
+        let parts = base.components(separatedBy: " - ")
+        let artist = parts.count > 1 ? parts[0] : "云盘"
+        let title = parts.count > 1 ? parts.dropFirst().joined(separator: " - ") : base
+        let ref = NativeCloudRef(fileID: entry.path,
+                                 parentID: entry.parentID ?? provider.rootID,
+                                 name: entry.name, extraID: entry.extraID)
+        return Track(sourceID: id, sourceTrackID: ref.encoded,
+                     title: title, artist: artist)
+    }
+
+    public func streamURL(for track: Track) async throws -> URL {
+        guard track.sourceID == id,
+              let ref = NativeCloudRef.decode(track.sourceTrackID) else {
+            throw MusicSourceError.unsupportedTrack
+        }
+        return try await downloadURL(ref: ref)
+    }
+
+    public func streamHeaders(for track: Track) async -> [String: String] {
+        playbackHeaders()
+    }
+
+    public func downloadData(for track: Track) async throws -> Data {
+        let url = try await streamURL(for: track)
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 60
+        for (key, value) in playbackHeaders() {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return data
+    }
+
+    public func lyrics(for track: Track) async -> Lyrics? {
+        guard let ref = NativeCloudRef.decode(track.sourceTrackID),
+              let sibling = await siblingEntry(ref: ref, extensions: ["lrc"]),
+              let data = try? await fileData(entry: sibling),
+              let text = String(data: data, encoding: .utf8)
+                ?? String(data: data, encoding: .utf16) else { return nil }
+        let lyrics = LyricsParser.parse(text)
+        return lyrics.lines.isEmpty ? nil : lyrics
+    }
+
+    public func coverData(for track: Track) async -> Data? {
+        guard let ref = NativeCloudRef.decode(track.sourceTrackID) else { return nil }
+        if let sibling = await siblingEntry(
+            ref: ref, extensions: ["jpg", "jpeg", "png", "webp"]),
+           let data = try? await fileData(entry: sibling), data.count > 100 {
+            return data
+        }
+        // 同目录 cover/folder 图
+        guard let entries = try? await list(path: ref.parentID) else { return nil }
+        let names: Set<String> = ["cover.jpg", "cover.png", "folder.jpg",
+                                  "folder.png", "front.jpg"]
+        guard let entry = entries.first(where: {
+            !$0.isDirectory && names.contains($0.name.lowercased())
+        }), let data = try? await fileData(entry: entry), data.count > 100 else {
+            return nil
+        }
+        return data
+    }
+
+    private func siblingEntry(ref: NativeCloudRef,
+                              extensions: [String]) async -> WebDAVEntry? {
+        let stem = (ref.name as NSString).deletingPathExtension.lowercased()
+        guard let entries = try? await list(path: ref.parentID) else { return nil }
+        return entries.first {
+            !$0.isDirectory
+                && (($0.name as NSString).deletingPathExtension).lowercased() == stem
+                && extensions.contains(($0.name as NSString).pathExtension.lowercased())
+        }
+    }
+
+    private func fileData(entry: WebDAVEntry) async throws -> Data {
+        let ref = NativeCloudRef(fileID: entry.path,
+                                 parentID: entry.parentID ?? provider.rootID,
+                                 name: entry.name, extraID: entry.extraID)
+        let url = try await downloadURL(ref: ref)
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 30
+        for (key, value) in playbackHeaders() {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return data
+    }
+
+    // MARK: - 目录列表
+
+    public func list(path: String) async throws -> [WebDAVEntry] {
+        let key = path.isEmpty ? provider.rootID : path
+        if let cached = listingCache[key] { return cached }
+        let entries: [WebDAVEntry]
+        switch provider {
+        case .aliyun: entries = try await aliyunList(parentID: key)
+        case .baidu: entries = try await baiduList(dir: key)
+        case .quark: entries = try await quarkList(parentID: key)
+        case .pan115: entries = try await pan115List(parentID: key)
+        case .cloud189: entries = try await cloud189List(folderID: key)
+        }
+        let sorted = entries.sorted {
+            ($0.isDirectory ? 0 : 1, $0.name.lowercased())
+                < ($1.isDirectory ? 0 : 1, $1.name.lowercased())
+        }
+        listingCache[key] = sorted
+        return sorted
+    }
+
+    private func refresh(path: String) async throws -> [WebDAVEntry] {
+        listingCache[path.isEmpty ? provider.rootID : path] = nil
+        return try await list(path: path)
+    }
+
+    // MARK: - 阿里云盘（refresh_token）
+
+    private func aliyunToken() async throws -> (token: String, driveID: String) {
+        if let accessToken, let driveID { return (accessToken, driveID) }
+        let json = try await postJSON(
+            "https://auth.aliyundrive.com/v2/account/token",
+            body: ["refresh_token": credential, "grant_type": "refresh_token"],
+            headers: ["Referer": "https://www.aliyundrive.com/"])
+        guard let token = json["access_token"] as? String,
+              let drive = json["default_drive_id"] as? String else {
+            throw MusicSourceError.unauthorized
+        }
+        accessToken = token
+        driveID = drive
+        // refresh_token 每次轮换，必须把新的写回 Keychain，否则下次失效。
+        if let rotated = json["refresh_token"] as? String, rotated != credential {
+            credential = rotated
+            await onCredentialRotated?(rotated)
+        }
+        return (token, drive)
+    }
+
+    private func aliyunList(parentID: String) async throws -> [WebDAVEntry] {
+        let (token, drive) = try await aliyunToken()
+        var entries: [WebDAVEntry] = []
+        var marker = ""
+        for _ in 0..<20 {
+            var body: [String: Any] = [
+                "drive_id": drive, "parent_file_id": parentID, "limit": 100,
+                "order_by": "name", "order_direction": "ASC"
+            ]
+            if !marker.isEmpty { body["marker"] = marker }
+            let json = try await postJSON(
+                "https://api.aliyundrive.com/adrive/v3/file/list", body: body,
+                headers: ["Authorization": "Bearer \(token)",
+                          "Referer": "https://www.aliyundrive.com/"])
+            for item in json["items"] as? [[String: Any]] ?? [] {
+                guard let fileID = item["file_id"] as? String,
+                      let name = item["name"] as? String else { continue }
+                entries.append(WebDAVEntry(
+                    path: fileID, name: name,
+                    isDirectory: (item["type"] as? String) == "folder",
+                    size: Self.int64(item["size"]), parentID: parentID))
+            }
+            marker = json["next_marker"] as? String ?? ""
+            if marker.isEmpty { break }
+        }
+        return entries
+    }
+
+    private func aliyunDownloadURL(fileID: String) async throws -> URL {
+        let (token, drive) = try await aliyunToken()
+        let json = try await postJSON(
+            "https://api.aliyundrive.com/v2/file/get_download_url",
+            body: ["drive_id": drive, "file_id": fileID],
+            headers: ["Authorization": "Bearer \(token)",
+                      "Referer": "https://www.aliyundrive.com/"])
+        guard let text = json["url"] as? String, let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return url
+    }
+
+    // MARK: - 百度网盘（Cookie）
+
+    private func baiduList(dir: String) async throws -> [WebDAVEntry] {
+        var entries: [WebDAVEntry] = []
+        var start = 0
+        for _ in 0..<10 {
+            var components = URLComponents(
+                string: "https://pan.baidu.com/rest/2.0/xpan/file")!
+            components.queryItems = [
+                URLQueryItem(name: "method", value: "list"),
+                URLQueryItem(name: "dir", value: dir),
+                URLQueryItem(name: "order", value: "name"),
+                URLQueryItem(name: "desc", value: "0"),
+                URLQueryItem(name: "start", value: "\(start)"),
+                URLQueryItem(name: "limit", value: "1000"),
+                URLQueryItem(name: "web", value: "1"),
+                URLQueryItem(name: "app_id", value: "250528")
+            ]
+            let json = try await getJSON(components.url!, headers: cookieHeaders(
+                referer: "https://pan.baidu.com/disk/main"))
+            try Self.checkBaidu(json)
+            let list = json["list"] as? [[String: Any]] ?? []
+            for item in list {
+                guard let name = item["server_filename"] as? String else { continue }
+                let isDir = Self.int64(item["isdir"]) == 1
+                let path = item["path"] as? String ?? ""
+                entries.append(WebDAVEntry(
+                    path: isDir ? path : Self.string(item["fs_id"]) ?? path,
+                    name: name, isDirectory: isDir,
+                    size: Self.int64(item["size"]), parentID: dir))
+            }
+            if list.count < 1000 { break }
+            start += list.count
+        }
+        return entries
+    }
+
+    private func baiduDownloadURL(fsID: String) async throws -> URL {
+        var components = URLComponents(
+            string: "https://pan.baidu.com/rest/2.0/xpan/multimedia")!
+        components.queryItems = [
+            URLQueryItem(name: "method", value: "filemetas"),
+            URLQueryItem(name: "fsids", value: "[\(fsID)]"),
+            URLQueryItem(name: "dlink", value: "1"),
+            URLQueryItem(name: "web", value: "1"),
+            URLQueryItem(name: "app_id", value: "250528")
+        ]
+        let json = try await getJSON(components.url!, headers: cookieHeaders(
+            referer: "https://pan.baidu.com/disk/main"))
+        try Self.checkBaidu(json)
+        guard let first = (json["list"] as? [[String: Any]])?.first,
+              let text = first["dlink"] as? String,
+              let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return url
+    }
+
+    private static func checkBaidu(_ json: [String: Any]) throws {
+        let errno = int64(json["errno"]) ?? 0
+        if errno == 0 { return }
+        if errno == -6 || errno == 111 { throw MusicSourceError.unauthorized }
+        throw MusicSourceError.providerError(
+            code: Int(errno), message: "百度网盘接口报错（errno \(errno)），Cookie 可能失效")
+    }
+
+    // MARK: - 夸克网盘（Cookie）
+
+    private func quarkList(parentID: String) async throws -> [WebDAVEntry] {
+        var entries: [WebDAVEntry] = []
+        var page = 1
+        for _ in 0..<20 {
+            var components = URLComponents(
+                string: "https://drive-pc.quark.cn/1/clouddrive/file/sort")!
+            components.queryItems = [
+                URLQueryItem(name: "pr", value: "ucpro"),
+                URLQueryItem(name: "fr", value: "pc"),
+                URLQueryItem(name: "pdir_fid", value: parentID),
+                URLQueryItem(name: "_page", value: "\(page)"),
+                URLQueryItem(name: "_size", value: "100"),
+                URLQueryItem(name: "_sort", value: "file_type:asc,file_name:asc")
+            ]
+            let json = try await getJSON(components.url!, headers: cookieHeaders(
+                referer: "https://pan.quark.cn/", userAgent: Self.quarkUA))
+            try Self.checkQuark(json)
+            let list = (json["data"] as? [String: Any])?["list"]
+                as? [[String: Any]] ?? []
+            for item in list {
+                guard let fid = item["fid"] as? String,
+                      let name = item["file_name"] as? String else { continue }
+                entries.append(WebDAVEntry(
+                    path: fid, name: name,
+                    isDirectory: (item["dir"] as? Bool) == true,
+                    size: Self.int64(item["size"]), parentID: parentID))
+            }
+            if list.count < 100 { break }
+            page += 1
+        }
+        return entries
+    }
+
+    private func quarkDownloadURL(fid: String) async throws -> URL {
+        var components = URLComponents(
+            string: "https://drive-pc.quark.cn/1/clouddrive/file/download")!
+        components.queryItems = [
+            URLQueryItem(name: "pr", value: "ucpro"),
+            URLQueryItem(name: "fr", value: "pc")
+        ]
+        let json = try await postJSON(
+            components.url!.absoluteString, body: ["fids": [fid]],
+            headers: cookieHeaders(referer: "https://pan.quark.cn/",
+                                   userAgent: Self.quarkUA))
+        try Self.checkQuark(json)
+        guard let first = (json["data"] as? [[String: Any]])?.first,
+              let text = first["download_url"] as? String,
+              let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return url
+    }
+
+    private static func checkQuark(_ json: [String: Any]) throws {
+        let code = int64(json["code"]) ?? 0
+        if code == 0 { return }
+        if code == 401 || code == 40001 { throw MusicSourceError.unauthorized }
+        let message = json["message"] as? String ?? "夸克接口报错"
+        throw MusicSourceError.providerError(code: Int(code), message: message)
+    }
+
+    // MARK: - 115 网盘（Cookie）
+
+    private func pan115List(parentID: String) async throws -> [WebDAVEntry] {
+        var entries: [WebDAVEntry] = []
+        var offset = 0
+        for _ in 0..<10 {
+            var components = URLComponents(string: "https://webapi.115.com/files")!
+            components.queryItems = [
+                URLQueryItem(name: "aid", value: "1"),
+                URLQueryItem(name: "cid", value: parentID),
+                URLQueryItem(name: "o", value: "user_ptime"),
+                URLQueryItem(name: "asc", value: "1"),
+                URLQueryItem(name: "offset", value: "\(offset)"),
+                URLQueryItem(name: "limit", value: "1150"),
+                URLQueryItem(name: "show_dir", value: "1"),
+                URLQueryItem(name: "snap", value: "0"),
+                URLQueryItem(name: "natsort", value: "1"),
+                URLQueryItem(name: "format", value: "json")
+            ]
+            let json = try await getJSON(components.url!, headers: cookieHeaders(
+                referer: "https://115.com/"))
+            if (json["state"] as? Bool) == false {
+                throw MusicSourceError.unauthorized
+            }
+            let list = json["data"] as? [[String: Any]] ?? []
+            for item in list {
+                guard let name = item["n"] as? String else { continue }
+                let fid = Self.string(item["fid"]) ?? ""
+                let cid = Self.string(item["cid"]) ?? ""
+                // 115 列表里文件夹没有 fid，用 cid 当目录 id；文件 fid + pc 下载。
+                if fid.isEmpty {
+                    entries.append(WebDAVEntry(
+                        path: cid, name: name, isDirectory: true,
+                        parentID: parentID))
+                } else {
+                    entries.append(WebDAVEntry(
+                        path: fid, name: name, isDirectory: false,
+                        size: Self.int64(item["s"]), parentID: parentID,
+                        extraID: item["pc"] as? String))
+                }
+            }
+            if list.count < 1150 { break }
+            offset += list.count
+        }
+        return entries
+    }
+
+    private func pan115DownloadURL(ref: NativeCloudRef) async throws -> URL {
+        guard let pickCode = ref.extraID, !pickCode.isEmpty else {
+            throw MusicSourceError.serverUnavailable
+        }
+        var components = URLComponents(
+            string: "https://webapi.115.com/files/download")!
+        components.queryItems = [URLQueryItem(name: "pickcode", value: pickCode)]
+        let json = try await getJSON(components.url!, headers: cookieHeaders(
+            referer: "https://115.com/"))
+        if (json["state"] as? Bool) == false {
+            throw MusicSourceError.unauthorized
+        }
+        let data = json["data"] as? [String: Any] ?? [:]
+        guard let text = data["url"] as? String, let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return url
+    }
+
+    // MARK: - 天翼云盘（Cookie）
+
+    private func cloud189List(folderID: String) async throws -> [WebDAVEntry] {
+        var entries: [WebDAVEntry] = []
+        var page = 1
+        for _ in 0..<20 {
+            var components = URLComponents(
+                string: "https://cloud.189.cn/api/open/file/listFiles.action")!
+            components.queryItems = [
+                URLQueryItem(name: "folderId", value: folderID),
+                URLQueryItem(name: "pageNum", value: "\(page)"),
+                URLQueryItem(name: "pageSize", value: "1000"),
+                URLQueryItem(name: "mediaType", value: "0"),
+                URLQueryItem(name: "iconOption", value: "5"),
+                URLQueryItem(name: "orderBy", value: "filename"),
+                URLQueryItem(name: "descending", value: "false")
+            ]
+            let json = try await getJSON(components.url!, headers: cookieHeaders(
+                referer: "https://cloud.189.cn/web/main/file/folder/-11"))
+            try Self.check189(json)
+            let ao = json["fileListAO"] as? [String: Any] ?? [:]
+            let folders = ao["folderList"] as? [[String: Any]] ?? []
+            let files = ao["fileList"] as? [[String: Any]] ?? []
+            for item in folders {
+                guard let name = item["name"] as? String,
+                      let fid = Self.string(item["id"]) else { continue }
+                entries.append(WebDAVEntry(
+                    path: fid, name: name, isDirectory: true, parentID: folderID))
+            }
+            for item in files {
+                guard let name = item["name"] as? String,
+                      let fid = Self.string(item["id"]) else { continue }
+                entries.append(WebDAVEntry(
+                    path: fid, name: name, isDirectory: false,
+                    size: Self.int64(item["size"]), parentID: folderID))
+            }
+            if folders.count + files.count < 1000 { break }
+            page += 1
+        }
+        return entries
+    }
+
+    private func cloud189DownloadURL(fileID: String) async throws -> URL {
+        var components = URLComponents(
+            string: "https://cloud.189.cn/api/open/file/getFileDownloadUrl.action")!
+        components.queryItems = [
+            URLQueryItem(name: "fileId", value: fileID),
+            URLQueryItem(name: "dt", value: "1"),
+            URLQueryItem(name: "flag", value: "1")
+        ]
+        let json = try await getJSON(components.url!, headers: cookieHeaders(
+            referer: "https://cloud.189.cn/web/main/file/folder/-11"))
+        try Self.check189(json)
+        guard var text = json["fileDownloadUrl"] as? String else {
+            throw MusicSourceError.serverUnavailable
+        }
+        if text.hasPrefix("http://") {
+            text = "https://" + text.dropFirst("http://".count)
+        }
+        guard let url = URL(string: text) else {
+            throw MusicSourceError.serverUnavailable
+        }
+        return url
+    }
+
+    private static func check189(_ json: [String: Any]) throws {
+        if let code = json["res_code"] as? String, code != "0" {
+            if code == "InvalidSessionKey" || code.contains("Session") {
+                throw MusicSourceError.unauthorized
+            }
+            throw MusicSourceError.providerError(
+                code: 0, message: json["res_message"] as? String ?? "天翼云盘接口报错")
+        }
+    }
+
+    // MARK: - 下载地址 / 播放头
+
+    private func downloadURL(ref: NativeCloudRef) async throws -> URL {
+        switch provider {
+        case .aliyun: return try await aliyunDownloadURL(fileID: ref.fileID)
+        case .baidu: return try await baiduDownloadURL(fsID: ref.fileID)
+        case .quark: return try await quarkDownloadURL(fid: ref.fileID)
+        case .pan115: return try await pan115DownloadURL(ref: ref)
+        case .cloud189: return try await cloud189DownloadURL(fileID: ref.fileID)
+        }
+    }
+
+    /// 直链播放要带的头。百度 dlink 认 UA，夸克 CDN 要 Cookie+客户端 UA。
+    private func playbackHeaders() -> [String: String] {
+        switch provider {
+        case .aliyun:
+            return ["Referer": "https://www.aliyundrive.com/",
+                    "User-Agent": Self.browserUA]
+        case .baidu:
+            return ["User-Agent": "pan.baidu.com",
+                    "Referer": "https://pan.baidu.com/"]
+        case .quark:
+            return ["Cookie": credential, "Referer": "https://pan.quark.cn/",
+                    "User-Agent": Self.quarkUA]
+        case .pan115:
+            return ["Cookie": credential, "Referer": "https://115.com/",
+                    "User-Agent": Self.browserUA]
+        case .cloud189:
+            return ["Referer": "https://cloud.189.cn/",
+                    "User-Agent": Self.browserUA]
+        }
+    }
+
+    private func cookieHeaders(referer: String,
+                               userAgent: String? = nil) -> [String: String] {
+        ["Cookie": credential, "Referer": referer,
+         "User-Agent": userAgent ?? Self.browserUA,
+         "Accept": "application/json, text/plain, */*"]
+    }
+
+    // MARK: - HTTP / JSON（不记录请求头与凭证）
+
+    private func getJSON(_ url: URL,
+                         headers: [String: String]) async throws -> [String: Any] {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
+        return try await sendJSON(req)
+    }
+
+    private func postJSON(_ urlText: String, body: [String: Any],
+                          headers: [String: String]) async throws -> [String: Any] {
+        guard let url = URL(string: urlText) else {
+            throw MusicSourceError.invalidServerURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await sendJSON(req)
+    }
+
+    private func sendJSON(_ req: URLRequest) async throws -> [String: Any] {
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.serverUnavailable
+        }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            throw MusicSourceError.unauthorized
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else {
+            throw MusicSourceError.malformedResponse
+        }
+        return json
+    }
+
+    static func int64(_ value: Any?) -> Int64? {
+        if let number = value as? NSNumber { return number.int64Value }
+        if let text = value as? String { return Int64(text) }
+        return nil
+    }
+
+    static func string(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
+}

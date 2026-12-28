@@ -104,3 +104,15 @@ public extension MusicSource {
     func setStarred(_ track: Track, starred: Bool) async throws {}
     func scrobble(_ track: Track, submission: Bool) async {}
 }
+
+/// 云盘音源共用面：WebDAV 与私有接口直连都走同一套目录浏览/选目录扫描/
+/// 封面/下载，App 层不用区分。条目类型复用 WebDAVEntry（path 对直连是
+/// 文件夹/文件 id，对百度是目录路径）。
+public protocol CloudMusicSource: MusicSource {
+    func list(path: String) async throws -> [WebDAVEntry]
+    func track(for entry: WebDAVEntry) async -> Track
+    func scan(roots: [String]) async -> [Track]
+    func setIndex(_ tracks: [Track]) async
+    func coverData(for track: Track) async -> Data?
+    func downloadData(for track: Track) async throws -> Data
+}

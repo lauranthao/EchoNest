@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../ios"
 command -v xcodegen >/dev/null || { echo "xcodegen not found: brew install xcodegen"; exit 1; }
 xcodegen generate
-rm -rf build Payload EchoNest-0.1.0-build9.ipa
+rm -rf build Payload EchoNest-0.1.0-build10.ipa
 xcodebuild -project EchoNest.xcodeproj -scheme EchoNest -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
@@ -22,9 +22,9 @@ PLIST="$APP/Info.plist"
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$PLIST" | grep -q AppIcon
 test -f "$APP/Assets.car"
 ls "$APP"/AppIcon*.png >/dev/null
-echo "PACKAGE_OK version=0.1.0 build=9 icon=AppIcon launch=UILaunchScreen background=audio"
+echo "PACKAGE_OK version=0.1.0 build=10 icon=AppIcon launch=UILaunchScreen background=audio"
 mkdir Payload
 cp -R "$APP" Payload/
-zip -qry EchoNest-0.1.0-build9.ipa Payload
+zip -qry EchoNest-0.1.0-build10.ipa Payload
 rm -rf Payload
-echo "IPA: ios/EchoNest-0.1.0-build9.ipa"
+echo "IPA: ios/EchoNest-0.1.0-build10.ipa"

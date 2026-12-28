@@ -91,3 +91,40 @@ final class WebDAVTests: XCTestCase {
         XCTAssertFalse(WebDAVMusicSource.isAudio("cover.jpg"))
     }
 }
+
+final class NativeCloudTests: XCTestCase {
+    func testNativePresets() {
+        for id in ["aliyun-direct", "baidu-direct", "quark-direct",
+                   "pan115-direct", "cloud189-direct"] {
+            let preset = CloudDrivePreset.preset(id: id)
+            XCTAssertEqual(preset.support, .native, id)
+            XCTAssertTrue(preset.isNative, id)
+            XCTAssertNotNil(NativeCloudProvider(presetID: id), id)
+        }
+        XCTAssertNil(NativeCloudProvider(presetID: "jianguoyun"))
+        // 旧桥接预设保留，旧账号不受影响
+        XCTAssertEqual(CloudDrivePreset.preset(id: "aliyundrive").support, .bridge)
+    }
+
+    func testNativeAccountIDs() {
+        let account = CloudAccount(id: "abc", presetID: "quark-direct",
+                                   name: "夸克", baseURLString: "",
+                                   username: "夸克网盘（直连）")
+        XCTAssertTrue(account.isNative)
+        XCTAssertEqual(account.sourceID, "cloud:abc")
+        XCTAssertEqual(account.credentialKey, "cloud-abc")
+    }
+
+    func testNativeRootsNormalization() {
+        XCTAssertEqual(CloudAccount.normalizedNativeRoots(["fid1", "fid1", "fid2"]),
+                       ["fid1", "fid2"])
+        XCTAssertEqual(CloudAccount.normalizedNativeRoots(["", "fid1"]), [""])
+    }
+
+    func testNativeRefRoundTrip() {
+        let ref = NativeCloudRef(fileID: "123", parentID: "456",
+                                 name: "周杰伦 - 晴天.flac", extraID: "pick")
+        XCTAssertEqual(NativeCloudRef.decode(ref.encoded), ref)
+        XCTAssertNil(NativeCloudRef.decode("not-base64-json"))
+    }
+}

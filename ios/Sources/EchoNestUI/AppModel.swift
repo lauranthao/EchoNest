@@ -90,7 +90,7 @@ public final class AppModel: ObservableObject {
     private var engine: AVPlayerEngine?
     private var coordinator: PlaybackCoordinator?
     private var subsonicSource: SubsonicMusicSource?
-    private var cloudSources: [String: WebDAVMusicSource] = [:]
+    private var cloudSources: [String: any CloudMusicSource] = [:]
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
     /// 队列的唯一数据源（GPT 的 PlaybackQueue）；queue/queueIndex 是它的发布镜像。
@@ -126,6 +126,11 @@ public final class AppModel: ObservableObject {
         cloudAccounts = Self.loadCloudAccounts()
     }
 
+    /// 云盘歌曲来源（WebDAV 或私有接口直连），不是服务器歌曲。
+    static func isCloudSourceID(_ sourceID: String) -> Bool {
+        sourceID.hasPrefix("webdav") || sourceID.hasPrefix("cloud:")
+    }
+
     public var hasServer: Bool { subsonicSource != nil }
     public var hasWebDAV: Bool { !cloudAccounts.isEmpty }
     public var hasNext: Bool { queue.indices.contains(queueIndex + 1) || repeatMode == .all }
@@ -139,7 +144,7 @@ public final class AppModel: ObservableObject {
         else { favorites.removeAll { $0.id == track.id } }
         Self.saveTracks(favorites, Self.favoritesKey)
         // 服务器歌曲同步星标；失败不回滚本地，联网后刷新会再对齐。
-        if track.sourceID != localSource.id, !track.sourceID.hasPrefix("webdav"),
+        if track.sourceID != localSource.id, !Self.isCloudSourceID(track.sourceID),
            let subsonicSource {
             Task { try? await subsonicSource.setStarred(track, starred: nowFavorite) }
         }
@@ -290,13 +295,25 @@ public final class AppModel: ObservableObject {
             saveCloudAccounts()
         }
         for account in cloudAccounts {
-            guard let url = account.baseURL,
-                  let cred = try? await credentialStore.load(for: account.credentialKey)
+            guard let cred = try? await credentialStore.load(for: account.credentialKey)
             else { continue }
-            let source = WebDAVMusicSource(
-                baseURL: url, username: cred.username, password: cred.password,
-                sourceID: account.sourceID, allowSelfSigned: account.allowSelfSigned)
-            cloudSources[account.id] = source
+            if account.isNative {
+                guard let provider = NativeCloudProvider(presetID: account.presetID)
+                else { continue }
+                cloudSources[account.id] = NativeCloudMusicSource(
+                    provider: provider, credential: cred.password,
+                    sourceID: account.sourceID,
+                    onCredentialRotated: Self.rotationSaver(
+                        store: credentialStore, key: account.credentialKey,
+                        username: cred.username))
+            } else {
+                guard let url = account.baseURL else { continue }
+                cloudSources[account.id] = WebDAVMusicSource(
+                    baseURL: url, username: cred.username, password: cred.password,
+                    sourceID: account.sourceID,
+                    allowSelfSigned: account.allowSelfSigned)
+            }
+            guard let source = cloudSources[account.id] else { continue }
             let indexed = Self.loadTracks(Self.cloudIndexPrefix + account.id)
             if !indexed.isEmpty {
                 await source.setIndex(indexed)
@@ -311,6 +328,18 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// 阿里 refresh_token 轮换后写回 Keychain 的回调。
+    private static func rotationSaver(
+        store: SubsonicCredentialStore, key: String, username: String
+    ) -> @Sendable (String) async -> Void {
+        { rotated in
+            if let credentials = try? SubsonicCredentials(
+                username: username, password: rotated) {
+                try? await store.save(credentials, for: key)
+            }
+        }
+    }
+
     /// 添加云盘：按预设拼地址、真连测试、密码进 Keychain。成功返回账号，
     /// 调用方接着让用户选目录。失败把人话错误放 errorMessage 并返回 nil。
     public func addCloudAccount(preset: CloudDrivePreset, name: String,
@@ -319,6 +348,10 @@ public final class AppModel: ObservableObject {
                                 allowSelfSigned: Bool) async -> CloudAccount? {
         errorMessage = nil
         let user = username.trimmingCharacters(in: .whitespaces)
+        if preset.isNative {
+            return await addNativeCloudAccount(
+                preset: preset, name: name, username: user, credential: password)
+        }
         guard let url = preset.resolvedURL(serverText: serverText, username: user),
               Self.validatedServerURL(url.absoluteString) != nil else {
             errorMessage = "云盘地址不对：公网要用 https://，局域网可用 http://192.168.x.x"
@@ -349,6 +382,44 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    /// 私有接口直连添加：token/Cookie 进 Keychain，真连列一次根目录验证。
+    private func addNativeCloudAccount(preset: CloudDrivePreset, name: String,
+                                       username: String,
+                                       credential: String) async -> CloudAccount? {
+        let secret = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let provider = NativeCloudProvider(presetID: preset.id),
+              !secret.isEmpty else {
+            errorMessage = "先填 \(preset.passwordHint)"
+            return nil
+        }
+        do {
+            let account = CloudAccount(
+                id: UUID().uuidString, presetID: preset.id,
+                name: name.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? preset.name : name.trimmingCharacters(in: .whitespaces),
+                baseURLString: "",
+                username: username.isEmpty ? preset.name : username)
+            let source = NativeCloudMusicSource(
+                provider: provider, credential: secret,
+                sourceID: account.sourceID,
+                onCredentialRotated: Self.rotationSaver(
+                    store: credentialStore, key: account.credentialKey,
+                    username: account.username))
+            try await source.ping()
+            let credentials = try SubsonicCredentials(
+                username: account.username, password: secret)
+            try await credentialStore.save(credentials, for: account.credentialKey)
+            cloudAccounts.append(account)
+            cloudSources[account.id] = source
+            saveCloudAccounts()
+            rebuildCoordinator()
+            return account
+        } catch {
+            errorMessage = Self.humanError(error)
+            return nil
+        }
+    }
+
     public func deleteCloudAccount(_ account: CloudAccount) async {
         try? await credentialStore.delete(for: account.credentialKey)
         cloudAccounts.removeAll { $0.id == account.id }
@@ -362,7 +433,9 @@ public final class AppModel: ObservableObject {
     /// 保存选定目录并扫描建索引（只扫选的目录）。
     public func setCloudRoots(_ roots: [String], for accountID: String) async {
         guard let index = cloudAccounts.firstIndex(where: { $0.id == accountID }) else { return }
-        cloudAccounts[index].selectedRoots = CloudAccount.normalizedRoots(roots)
+        cloudAccounts[index].selectedRoots = cloudAccounts[index].isNative
+            ? CloudAccount.normalizedNativeRoots(roots)
+            : CloudAccount.normalizedRoots(roots)
         saveCloudAccounts()
         await scanCloudAccount(accountID)
     }
@@ -395,7 +468,7 @@ public final class AppModel: ObservableObject {
         await cloudSources[accountID]?.track(for: entry)
     }
 
-    private func cloudSource(for track: Track) -> WebDAVMusicSource? {
+    private func cloudSource(for track: Track) -> (any CloudMusicSource)? {
         cloudSources.values.first { $0.id == track.sourceID }
     }
 
@@ -444,7 +517,7 @@ public final class AppModel: ObservableObject {
         if artist.sourceID == localSource.id {
             return localAlbums.filter { $0.artist == artist.name }
         }
-        if artist.sourceID.hasPrefix("webdav") {
+        if Self.isCloudSourceID(artist.sourceID) {
             return cloudAlbums.filter { $0.artist == artist.name }
         }
         guard let subsonicSource else { return [] }
@@ -458,7 +531,7 @@ public final class AppModel: ObservableObject {
                 $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
             }.sorted { ($0.trackNumber ?? 0) < ($1.trackNumber ?? 0) }
         }
-        if album.sourceID.hasPrefix("webdav") {
+        if Self.isCloudSourceID(album.sourceID) {
             return cloudTracks.filter {
                 $0.sourceID == album.sourceID && $0.artist == album.artist
                     && ($0.album ?? "云盘") == album.title
@@ -487,7 +560,7 @@ public final class AppModel: ObservableObject {
         if track.sourceID == localSource.id {
             return await localSource.artworkData(for: track)
         }
-        if track.sourceID.hasPrefix("webdav"), let source = cloudSource(for: track) {
+        if Self.isCloudSourceID(track.sourceID), let source = cloudSource(for: track) {
             let key = "track:\(track.id):\(size)"
             if let cached = coverCache[key] { return cached }
             let data = await source.coverData(for: track)
@@ -507,7 +580,7 @@ public final class AppModel: ObservableObject {
             }
             return nil
         }
-        if album.sourceID.hasPrefix("webdav"),
+        if Self.isCloudSourceID(album.sourceID),
            let track = cloudTracks.first(where: {
                $0.sourceID == album.sourceID && $0.artist == album.artist
                    && ($0.album ?? "云盘") == album.title
@@ -615,13 +688,16 @@ public final class AppModel: ObservableObject {
     /// 下载服务器歌曲到本地曲库，离线也能播。
     public func download(_ track: Track) async {
         guard track.sourceID != localSource.id, !isDownloading else { return }
-        if track.sourceID.hasPrefix("webdav") {
+        if Self.isCloudSourceID(track.sourceID) {
             guard let source = cloudSource(for: track) else { return }
             isDownloading = true
             defer { isDownloading = false }
             do {
                 let data = try await source.downloadData(for: track)
-                let ext = (track.sourceTrackID as NSString).pathExtension
+                var ext = (track.sourceTrackID as NSString).pathExtension
+                if ext.isEmpty, let ref = NativeCloudRef.decode(track.sourceTrackID) {
+                    ext = (ref.name as NSString).pathExtension
+                }
                 localTracks = try await localSource.saveDownloaded(
                     data, suggestedName: "\(track.artist) - \(track.title).\(ext.isEmpty ? "mp3" : ext)")
             } catch {
@@ -781,7 +857,7 @@ public final class AppModel: ObservableObject {
 
     private func handleFinished() async {
         if let track = currentTrack, track.sourceID != localSource.id,
-           !track.sourceID.hasPrefix("webdav"), let subsonicSource {
+           !Self.isCloudSourceID(track.sourceID), let subsonicSource {
             Task { await subsonicSource.scrobble(track, submission: true) }
         }
         await coordinator?.markFinished()
@@ -814,7 +890,7 @@ public final class AppModel: ObservableObject {
             recent = Array(recent.prefix(50))
             Self.saveTracks(recent, Self.recentKey)
             saveQueueSnapshot(force: true)
-            if track.sourceID != localSource.id, !track.sourceID.hasPrefix("webdav"),
+            if track.sourceID != localSource.id, !Self.isCloudSourceID(track.sourceID),
                let subsonicSource {
                 Task { await subsonicSource.scrobble(track, submission: false) }
             }
@@ -835,7 +911,7 @@ public final class AppModel: ObservableObject {
             let localLyrics = await localSource.lyrics(for: track)
             guard generation == playGeneration else { return }
             coverData = data; lyrics = localLyrics
-        } else if track.sourceID.hasPrefix("webdav"), let source = cloudSource(for: track) {
+        } else if Self.isCloudSourceID(track.sourceID), let source = cloudSource(for: track) {
             let data = await source.coverData(for: track)
             let remoteLyrics = await source.lyrics(for: track)
             guard generation == playGeneration else { return }
@@ -925,7 +1001,7 @@ public final class AppModel: ObservableObject {
 
     static func humanError(_ error: Error) -> String {
         switch error {
-        case MusicSourceError.unauthorized: return "账号或密码不对"
+        case MusicSourceError.unauthorized: return "账号或密码不对，或登录态已失效，重新填 token / Cookie"
         case MusicSourceError.invalidServerURL: return "服务器地址不对：公网 https，局域网 http"
         case MusicSourceError.serverUnavailable: return "连不上服务器，检查地址和网络"
         case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
