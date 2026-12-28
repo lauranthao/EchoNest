@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="EchoNest" width="120"></p>
+
 **简体中文** · [English](README.en.md)
 
 # EchoNest（回声巢）

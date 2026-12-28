@@ -34,6 +34,27 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     private var rate: Float = 1
     private var currentToken: String?
     private let teardownBox = EngineTeardownBox()
+    public var eqSettings: EQSettings = .off { didSet { eqTap.update(settings: eqSettings) } }
+    public var crossfadeSeconds: Double = 0
+    private let eqTap = EQTapController()
+    private var fadingPlayers: [AVPlayer] = []
+    private var preparedItem: AVPlayerItem?
+    private var preparedURL: URL?
+    public func prepare(url: URL, headers: [String: String]) {
+        guard preparedURL != url else { return }
+        let asset = headers.isEmpty || url.isFileURL ? AVURLAsset(url: url)
+            : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item: AVPlayerItem
+        if let preparedItem, preparedURL == url {
+            item = preparedItem; self.preparedItem = nil; preparedURL = nil
+        } else {
+            item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 10
+        }
+        if eqSettings.enabled { _ = eqTap.apply(to: item, settings: eqSettings) }
+        preparedItem = item; preparedURL = url
+        Task { _ = try? await asset.load(.duration) }
+    }
 
     public var onTimeUpdate: (@MainActor (String, Double, Double) -> Void)?
     public var onFinish: (@MainActor (String) -> Void)?
@@ -76,8 +97,14 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                 "AVURLAssetHTTPHeaderFieldsKey": headers
             ])
         }
-        let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 10
+        let item: AVPlayerItem
+        if let preparedItem, preparedURL == url {
+            item = preparedItem; self.preparedItem = nil; preparedURL = nil
+        } else {
+            item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 10
+        }
+        if eqSettings.enabled { _ = eqTap.apply(to: item, settings: eqSettings) }
         let candidate = AVPlayer(playerItem: item)
         candidate.automaticallyWaitsToMinimizeStalling = false
         player = candidate
@@ -102,7 +129,20 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                         toleranceBefore: .zero, toleranceAfter: .zero)
                     guard player === candidate else { throw CancellationError() }
                 }
-                candidate.playImmediately(atRate: rate)
+                if crossfadeSeconds > 0 && !fadingPlayers.isEmpty {
+                    candidate.volume = 0
+                    candidate.playImmediately(atRate: rate)
+                    let seconds = crossfadeSeconds
+                    Task { @MainActor in
+                        for i in 1...20 {
+                            candidate.volume = Float(Double(i) / 20)
+                            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / 20))
+                        }
+                        candidate.volume = 1
+                    }
+                } else {
+                    candidate.playImmediately(atRate: rate)
+                }
                 emitTime()
                 return
             case .failed:
@@ -241,7 +281,27 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     }
 
     private func stopInternal() {
-        teardownBox.cleanup()
+        if crossfadeSeconds > 0, let old = player,
+           old.timeControlStatus == .playing {
+            fadingPlayers.append(old)
+            let seconds = crossfadeSeconds
+            Task { @MainActor in
+                let steps = 20
+                for i in 1...steps {
+                    old.volume = Float(1 - Double(i) / Double(steps))
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
+                }
+                old.pause(); old.replaceCurrentItem(with: nil)
+                self.fadingPlayers.removeAll { $0 === old }
+            }
+            // 新播放器音量渐入在 play 里处理；旧观察者随 teardown 清理，
+            // 但 player 本体保留淡出（teardownBox.cleanup 会 pause 它，
+            // 所以先把 teardownBox.player 置空再清理观察者）。
+            teardownBox.player = nil
+            teardownBox.cleanup()
+        } else {
+            teardownBox.cleanup()
+        }
         player = nil
         currentToken = nil
     }

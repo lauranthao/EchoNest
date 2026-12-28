@@ -31,9 +31,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var position: Double = 0
     @Published public private(set) var duration: Double = 0
     @Published public private(set) var errorMessage: String?
-    @Published public private(set) var importNotice: String?
+    @Published public var importNotice: String?
     @Published public private(set) var searchResults: [Track] = []
-    @Published public private(set) var localTracks: [Track] = []
+    @Published public var localTracks: [Track] = []
     /// 本地封面变更计数：封面视图 task id 带上它，换封面后列表立刻刷新。
     @Published public private(set) var localCoverRevision = 0
     @Published public private(set) var albums: [Album] = []
@@ -44,7 +44,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var searchPlaylists: [Playlist] = []
     @Published public private(set) var playlists: [Playlist] = []
     /// 主页货架（getAlbumList2 recent/frequent + getStarred2，Jellyfin 对应查询）。
-    @Published public private(set) var recentlyPlayedAlbums: [Album] = []
+    @Published public var recentlyPlayedAlbums: [Album] = []
     @Published public private(set) var frequentAlbums: [Album] = []
     @Published public private(set) var starredAlbums: [Album] = []
     @Published public private(set) var starredArtists: [Artist] = []
@@ -62,9 +62,9 @@ public final class AppModel: ObservableObject {
     @Published public var onboardingDone: Bool {
         didSet { UserDefaults.standard.set(onboardingDone, forKey: Self.onboardingKey) }
     }
-    @Published public private(set) var favorites: [Track] = []
-    @Published public private(set) var recent: [Track] = []
-    @Published public private(set) var lyrics: Lyrics?
+    @Published public var favorites: [Track] = []
+    @Published public var recent: [Track] = []
+    @Published public var lyrics: Lyrics?
     @Published public private(set) var coverURL: URL?
     @Published public private(set) var coverData: Data?
     @Published public private(set) var isSearching = false
@@ -80,6 +80,8 @@ public final class AppModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(playbackRate, forKey: Self.rateKey)
             engine?.setRate(Float(playbackRate))
+            engine?.eqSettings = eqSettings
+            engine?.crossfadeSeconds = crossfadeSeconds
         }
     }
     @Published public var serverURLText: String {
@@ -115,6 +117,21 @@ public final class AppModel: ObservableObject {
         }
     }
     @Published public private(set) var audioCacheBytes: Int64 = 0
+    // build21
+    @Published public var eqSettings: EQSettings = .off { didSet { saveEQ() } }
+    @Published public var sleepEndDate: Date?
+    @Published public var sleepAfterTrack = false
+    @Published public var crossfadeSeconds: Double = 0 { didSet { UserDefaults.standard.set(crossfadeSeconds, forKey: "echonest.crossfade"); engine?.crossfadeSeconds = crossfadeSeconds } }
+    @Published public var gaplessEnabled: Bool = true { didSet { UserDefaults.standard.set(gaplessEnabled, forKey: "echonest.gapless") } }
+    @Published public var themeAccent: ThemeAccent = .teal { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
+    @Published public var downloadQueueTracks: [Track] = []
+    @Published public var downloadsPaused = false
+    @Published public var statsRevision = 0
+    public let statsStore = PlayStatsStore(fileURL: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("echonest-stats.json"))
+    var sleepTask: Task<Void, Never>?
+    var crossfadeTriggeredFor: String?
+    var preloadedFor: String?
+    var lastStatsSecond: Int = -1
 
     private static let serverURLKey = "echonest.serverURL"
     private static let legacyServerURLKey = "soda.serverURL"
@@ -210,6 +227,17 @@ public final class AppModel: ObservableObject {
         offlineMode = defaults.bool(forKey: Self.offlineKey)
         favoriteAlbumIDs = Set(defaults.stringArray(forKey: Self.favoriteAlbumsKey) ?? [])
         favoriteArtistIDs = Set(defaults.stringArray(forKey: Self.favoriteArtistsKey) ?? [])
+        if let data = defaults.data(forKey: "echonest.eq"),
+           let saved = try? JSONDecoder().decode(EQSettings.self, from: data) { eqSettings = saved }
+        crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
+        gaplessEnabled = defaults.object(forKey: "echonest.gapless") as? Bool ?? true
+        themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .teal
+    }
+    func saveEQ() {
+        if let data = try? JSONEncoder().encode(eqSettings) {
+            UserDefaults.standard.set(data, forKey: "echonest.eq")
+        }
+        engine?.eqSettings = eqSettings
     }
 
     /// 云盘歌曲来源（WebDAV 或私有接口直连），不是服务器歌曲。
@@ -454,6 +482,23 @@ public final class AppModel: ObservableObject {
             return try? JellyfinMusicSource(
                 id: account.sourceID, baseURL: url,
                 username: credentials.username, password: credentials.password)
+        case .plex:
+            // Plex 用 token：密码栏填 X-Plex-Token，用户名任意填。
+            return try? PlexMusicSource(
+                id: account.sourceID, baseURL: url, token: credentials.password)
+        case .smb:
+            // 地址格式 smb://host/共享名/子目录 或 http://host/共享名
+            let share = url.pathComponents.dropFirst().first ?? ""
+            let root = url.pathComponents.dropFirst(2).joined(separator: "/")
+            return try? SMBMusicSource(
+                host: url.host ?? "", share: share,
+                username: credentials.username, password: credentials.password,
+                rootPath: root, sourceID: account.sourceID)
+        case .nfs:
+            // 地址格式 nfs://host/导出路径 或 http://host/导出路径
+            return try? NFSMusicSource(
+                host: url.host ?? "", exportPath: url.path,
+                sourceID: account.sourceID)
         }
     }
 
@@ -1426,12 +1471,13 @@ public final class AppModel: ObservableObject {
             importNotice = "《\(track.title)》已在下载队列里"
             return
         }
-        downloadQueue.append(track)
+        downloadQueue.append(track); downloadQueueTracks = downloadQueue
         guard !isDownloading else { return }
         isDownloading = true
         defer { isDownloading = false }
         while !downloadQueue.isEmpty {
-            let next = downloadQueue.removeFirst()
+            while downloadsPaused { try? await Task.sleep(nanoseconds: 500_000_000) }
+            let next = downloadQueue.removeFirst(); downloadQueueTracks = downloadQueue
             await performDownload(next)
         }
     }
@@ -1776,6 +1822,7 @@ public final class AppModel: ObservableObject {
         await coordinator?.markFinished(trackID: trackID, token: token)
         guard currentTrack?.id == trackID,
               token == String(playGeneration) else { return }
+        if sleepAfterTrack { sleepAfterTrack = false; isPlaying = false; publishNowPlaying(); return }
         if repeatMode == .one, let track = currentTrack {
             await playCurrent(track); return
         }
@@ -1813,6 +1860,7 @@ public final class AppModel: ObservableObject {
                 track, token: String(generation), startAt: startAt)
             guard generation == playGeneration else { return }
             isPlaying = true
+            statsStore.record(track: track); statsRevision += 1
             recent.removeAll { $0.id == track.id }
             recent.insert(track, at: 0)
             recent = Array(recent.prefix(50))
@@ -1920,11 +1968,14 @@ public final class AppModel: ObservableObject {
         if engine == nil {
             engine = try? AVPlayerEngine()
             engine?.setRate(Float(playbackRate))
+            engine?.eqSettings = eqSettings
+            engine?.crossfadeSeconds = crossfadeSeconds
             engine?.onTimeUpdate = { [weak self] token, time, total in
                 guard let self, token == String(self.playGeneration) else { return }
                 if !self.isPreparing { self.position = time }
                 if total > 0 { self.duration = total }
                 self.saveQueueSnapshot()
+                self.features21TimeTick(time: time, total: total)
             }
             engine?.onBufferingChange = { [weak self] token, buffering in
                 guard let self, token == String(self.playGeneration) else { return }
@@ -2006,7 +2057,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private static func loadTracks(_ key: String) -> [Track] {
+    static func loadTracks(_ key: String) -> [Track] {
         guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
         guard let tracks = try? JSONDecoder().decode([Track].self, from: data) else {
             backupCorruptData(data, forKey: key)
@@ -2015,7 +2066,7 @@ public final class AppModel: ObservableObject {
         var seenIDs = Set<String>()
         return tracks.filter { seenIDs.insert($0.id).inserted }
     }
-    private static func saveTracks(_ tracks: [Track], _ key: String) {
+    static func saveTracks(_ tracks: [Track], _ key: String) {
         // 覆盖前若现有数据解不出来，先备份原数据。
         if let existing = UserDefaults.standard.data(forKey: key),
            (try? JSONDecoder().decode([Track].self, from: existing)) == nil {
@@ -2666,6 +2717,8 @@ extension AppModel {
                     URLQueryItem(name: "Fields", value: "ProductionYear,ChildCount")
                 ])
             return items.compactMap { albumFromJellyfin($0, sourceID: account.sourceID) }
+        case .plex, .smb, .nfs:
+            return []
         }
     }
 
@@ -2712,6 +2765,8 @@ extension AppModel {
                               coverArtID: id)
             }
             return (albums, artists)
+        case .plex, .smb, .nfs:
+            return ([], [])
         }
     }
 
@@ -2732,6 +2787,8 @@ extension AppModel {
                 account: account, store: store,
                 method: starred ? "POST" : "DELETE",
                 path: "Users/\(session.userID)/FavoriteItems/\(itemID)", session: session)
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 
@@ -2755,6 +2812,8 @@ extension AppModel {
                 path: "Artists/\(artist.sourceArtistID)")
             let overview = (result as? [String: Any])?["Overview"] as? String
             return overview?.isEmpty == false ? overview : nil
+        case .plex, .smb, .nfs:
+            return nil
         }
     }
 
@@ -2790,6 +2849,8 @@ extension AppModel {
             }
             return Playlist(sourceID: account.sourceID, sourcePlaylistID: id,
                             name: name, songCount: trackIDs.count, coverArtID: id)
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 
@@ -2817,6 +2878,8 @@ extension AppModel {
             _ = try await jellyfinRequest(
                 account: account, store: store, method: "POST",
                 path: "Items/\(playlist.sourcePlaylistID)", body: item, session: session)
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 
@@ -2832,6 +2895,8 @@ extension AppModel {
             _ = try await jellyfinRequest(
                 account: account, store: store, method: "DELETE",
                 path: "Items/\(playlist.sourcePlaylistID)")
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 
@@ -2857,6 +2922,8 @@ extension AppModel {
                     URLQueryItem(name: "Ids", value: trackIDs.joined(separator: ",")),
                     URLQueryItem(name: "UserId", value: session.userID)
                 ], session: session)
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 
@@ -2888,6 +2955,8 @@ extension AppModel {
                 account: account, store: store, method: "DELETE",
                 path: "Playlists/\(playlist.sourcePlaylistID)/Items",
                 query: [URLQueryItem(name: "EntryIds", value: entryID)])
+        case .plex, .smb, .nfs:
+            throw MusicSourceError.unsupportedTrack
         }
     }
 }

@@ -4,11 +4,17 @@ import Foundation
 public enum ServerKind: String, Codable, Equatable, Sendable, CaseIterable {
     case subsonic
     case jellyfin
+    case plex
+    case smb
+    case nfs
 
     public var displayName: String {
         switch self {
         case .subsonic: return "Subsonic / Navidrome"
         case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
+        case .smb: return "SMB"
+        case .nfs: return "NFS"
         }
     }
 }
@@ -51,7 +57,7 @@ public struct ServerAccount: Codable, Equatable, Identifiable, Sendable {
     /// 新账号顶替这个身份串台。
     public var sourceID: String {
         if id == "primary" { return "subsonic" }
-        return kind == .jellyfin ? "jellyfin:\(id)" : "subsonic:\(id)"
+        return "\(kind.rawValue):\(id)"
     }
 
     /// Keychain 里的凭证键。旧版单服务器保持原键，迁移不用重填密码。
@@ -62,6 +68,7 @@ public struct ServerAccount: Codable, Equatable, Identifiable, Sendable {
     /// 这条 sourceID 是不是某个音乐服务器的（区别于本地/云盘）。
     public static func isServerSourceID(_ sourceID: String) -> Bool {
         sourceID == "subsonic" || sourceID.hasPrefix("subsonic:")
-            || sourceID.hasPrefix("jellyfin:")
+            || sourceID.hasPrefix("jellyfin:") || sourceID.hasPrefix("plex:")
+            || sourceID.hasPrefix("smb:") || sourceID.hasPrefix("nfs:")
     }
 }

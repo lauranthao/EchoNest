@@ -148,12 +148,42 @@ public struct RootView: View {
     @State private var showSettings = false
     @State private var showOnboarding = false
     @AppStorage("echonest.theme") private var theme = "system"
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Namespace private var playerNamespace
     public init() {}
 
     public var body: some View {
         ZStack {
-            tabsWithMiniPlayer
+            if horizontalSizeClass == .regular {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("EchoNest").font(.title3.bold()).padding(.bottom, 12)
+                        ForEach([(EchoTab.home, "主页", "house.fill"),
+                                 (.discover, "发现", "square.grid.2x2.fill"),
+                                 (.library, "资料库", "music.note.square.stack.fill"),
+                                 (.search, "搜索", "magnifyingglass")], id: \.0) { item in
+                            Button {
+                                selectedTab = item.0
+                            } label: {
+                                Label(item.1, systemImage: item.2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 8).padding(.horizontal, 10)
+                                    .background(selectedTab == item.0
+                                                ? Color.accentColor.opacity(0.15) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+                    .padding()
+                    .frame(width: 220)
+                    Divider()
+                    tabsWithMiniPlayer
+                }
+            } else {
+                tabsWithMiniPlayer
+            }
             if showPlayer {
                 PlayerView(model: model, namespace: playerNamespace,
                            onClose: { withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { showPlayer = false } },
@@ -166,6 +196,7 @@ public struct RootView: View {
             }
         }
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
+        .tint(Color(red: model.themeAccent.rgb.red, green: model.themeAccent.rgb.green, blue: model.themeAccent.rgb.blue))
         .sheet(isPresented: $showSettings) { SettingsView(model: model) }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
@@ -1168,6 +1199,7 @@ struct TrackInfoSheet: View {
     @ObservedObject var model: AppModel
     let track: Track
     @Environment(\.dismiss) private var dismiss
+    @State private var formatText: String?
     var body: some View {
         NavigationStack {
             Form {
@@ -1191,6 +1223,7 @@ struct TrackInfoSheet: View {
                             ? "本地文件"
                             : model.sourceName(forSourceID: track.sourceID) ?? "服务器/云盘")
                     infoRow("已下载", model.isDownloaded(track) ? "是" : "否")
+                    infoRow("格式", formatText)
                 }
             }
             .navigationTitle("歌曲信息")
@@ -1202,6 +1235,7 @@ struct TrackInfoSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task { formatText = await model.audioFormatText(for: track) }
     }
     @ViewBuilder
     private func infoRow(_ label: String, _ value: String?) -> some View {
@@ -3960,6 +3994,35 @@ struct SettingsView: View {
                                     detail: model.shuffle ? "随机开" : "随机关")
                     }
                 }
+                Section("功能") {
+                    NavigationLink { EQSettingsView(model: model) } label: {
+                        settingsRow("slider.horizontal.3", "均衡器", detail: model.eqSettings.presetName)
+                    }
+                    NavigationLink { SleepTimerView(model: model) } label: {
+                        settingsRow("moon.zzz", "睡眠定时", detail: model.sleepEndDate == nil && !model.sleepAfterTrack ? "关" : "开")
+                    }
+                    NavigationLink { StatsView(model: model) } label: {
+                        settingsRow("chart.bar", "听歌报告", detail: "\(model.statsStore.totalPlayCount) 次")
+                    }
+                    NavigationLink { FolderBrowseView(model: model) } label: {
+                        settingsRow("folder", "文件夹浏览", detail: "\(model.localTracks.count) 首")
+                    }
+                    NavigationLink { DownloadsManageView(model: model) } label: {
+                        settingsRow("arrow.down.circle", "离线下载", detail: "\(model.downloadedTracks.count) 首")
+                    }
+                    NavigationLink { BatchEditView(model: model) } label: {
+                        settingsRow("tag", "批量编辑标签", detail: "")
+                    }
+                    NavigationLink { BackupM3UView(model: model) } label: {
+                        settingsRow("square.and.arrow.up.on.square", "导入导出与备份", detail: "m3u")
+                    }
+                    NavigationLink { OnlineMetadataView(model: model) } label: {
+                        settingsRow("sparkles", "在线封面/歌词匹配", detail: "")
+                    }
+                    NavigationLink { WiFiTransferView(model: model) } label: {
+                        settingsRow("wifi", "Wi-Fi 传歌", detail: "")
+                    }
+                }
                 Section("存储") {
                     NavigationLink {
                         StorageSettingsView(model: model)
@@ -4025,6 +4088,7 @@ struct SettingsView: View {
 struct AppearanceSettingsView: View {
     @ObservedObject var model: AppModel
     @AppStorage("echonest.theme") private var theme = "system"
+    @AppStorage("echonest.language") private var language = "system"
     var body: some View {
         Form {
             Section("主题") {
@@ -4034,6 +4098,23 @@ struct AppearanceSettingsView: View {
                     Text("深色").tag("dark")
                 }
                 .pickerStyle(.inline)
+            }
+            Section("强调色") {
+                Picker("主题色", selection: $model.themeAccent) {
+                    ForEach(ThemeAccent.allCases, id: \.self) { accent in
+                        Text(accent.displayName).tag(accent)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+            Section("语言 / Language") {
+                Picker("界面语言", selection: $language) {
+                    Text("跟随系统").tag("system")
+                    Text("简体中文").tag("zh-Hans")
+                    Text("English").tag("en")
+                }
+                Text("切换后重启 App 生效。/ Restart the app to apply.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
                 Toggle(isOn: $model.offlineMode) {
@@ -4062,6 +4143,15 @@ struct PlaybackSettingsView: View {
                         Text("\(rate, specifier: "%.2g")×").tag(rate)
                     }
                 }
+            }
+            Section("过渡") {
+                Picker("交叉淡入淡出", selection: $model.crossfadeSeconds) {
+                    Text("关闭").tag(0.0)
+                    ForEach([2.0, 4.0, 6.0, 8.0, 12.0], id: \.self) { sec in
+                        Text("\(Int(sec)) 秒").tag(sec)
+                    }
+                }
+                Toggle("无缝播放（预加载下一首）", isOn: $model.gaplessEnabled)
             }
             Section("音质") {
                 HStack {
@@ -4411,7 +4501,7 @@ struct AddServerView: View {
                         }
                     }
                     .disabled(connecting || urlText.isEmpty || username.isEmpty)
-                    Text("Subsonic / Navidrome / Jellyfin 服务器，可添加多台同时在线。密码只存在这台设备的钥匙串里；Jellyfin 无密码账号密码可留空。")
+                    Text("可添加多台同时在线。Plex：地址 http://IP:32400，密码栏填 X-Plex-Token。SMB：地址 http://IP/共享名。NFS：地址 http://IP/导出路径，用户名随便填。密码只存在钥匙串。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)

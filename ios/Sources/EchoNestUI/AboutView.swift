@@ -122,6 +122,19 @@ struct AboutView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
             }
+            Section("链接") {
+                Link("官网", destination: URL(string: "https://lauranthao.github.io/EchoNest/")!)
+                Link("开源地址 GitHub", destination: URL(string: "https://github.com/lauranthao/EchoNest")!)
+                Link("反馈问题 Issue", destination: URL(string: "https://github.com/lauranthao/EchoNest/issues")!)
+                Link("更新日志 Releases", destination: URL(string: "https://github.com/lauranthao/EchoNest/releases")!)
+            }
+            Section("鸣谢") {
+                Text("感谢开源社区与公开协议：Subsonic / OpenSubsonic、WebDAV，以及 Navidrome、Jellyfin、Nextcloud 等项目提供的服务器与协议文档。EchoNest 与上述项目无隶属关系。")
+                    .font(.footnote)
+            }
+            Section {
+                Text("© 2026 HAo Studio").font(.footnote).foregroundStyle(.secondary)
+            }
             Section("隐私说明") {
                 Text("EchoNest 只播放本地文件、你自己服务器和你自己云盘里的音乐。没有账号、没有订阅、不做跟踪；服务器与云盘凭证只存在这台设备的钥匙串（Keychain）里，不上传。播放和封面、歌词请求直接在设备与你的服务器/云盘之间进行。检测更新时只向公开更新源查询最新版本号，不发送任何个人信息。")
                     .font(.footnote)
