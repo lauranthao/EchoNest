@@ -28,7 +28,10 @@ let package = Package(
         ], resources: [.process("Resources")], swiftSettings: [.swiftLanguageMode(.v5)]),
         .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"],
                     swiftSettings: [.swiftLanguageMode(.v5)]),
-        .testTarget(name: "EchoNestUITests", dependencies: ["EchoNestUI"],
+        .testTarget(name: "EchoNestUITests", dependencies: [
+            "EchoNestUI",
+            .product(name: "MelismaFormats", package: "melismakit")
+        ],
                     swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )
