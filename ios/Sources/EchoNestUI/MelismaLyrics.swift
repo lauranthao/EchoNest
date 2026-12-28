@@ -16,6 +16,7 @@ import MelismaBackground
 import MelismaControls
 import MelismaFormats
 import MelismaKit
+import MelismaModel
 import MelismaStage
 
 /// 歌词舞台桥：AppModel 的播放状态（位置/播放/倍速/偏移）同步进
@@ -130,7 +131,9 @@ final class MelismaLyricsBridge: ObservableObject {
     /// 中文逐字、英文逐词扫光，不再整排一起亮。分配是视觉扫光节奏，
     /// 不冒充源的逐字时间（isEndEstimated 标记）。长间奏不拖慢扫光：
     /// 扫光时长按字数估算封顶，唱完即全亮。
-    nonisolated static func wordSwept(_ document: LyricsDocument) -> LyricsDocument {
+    nonisolated static func wordSwept(
+        _ document: MelismaModel.LyricsDocument
+    ) -> MelismaModel.LyricsDocument {
         var document = document
         for index in document.groups.indices {
             document.groups[index].main = wordSwept(document.groups[index].main)
@@ -142,7 +145,10 @@ final class MelismaLyricsBridge: ObservableObject {
         return document
     }
 
-    nonisolated private static func wordSwept(_ line: LyricLine) -> LyricLine {
+    // PlaybackCore 也有 LyricLine，必须全限定 MelismaModel 的，否则歧义。
+    nonisolated private static func wordSwept(
+        _ line: MelismaModel.LyricLine
+    ) -> MelismaModel.LyricLine {
         guard !line.hasEffectiveWordTiming else { return line }
         let tokens = sweepTokens(line.text)
         guard tokens.count > 1 else { return line }
@@ -163,14 +169,15 @@ final class MelismaLyricsBridge: ObservableObject {
             sweepDuration = estimated
         }
         var cursor = start
-        var words: [LyricWord] = []
+        var words: [MelismaModel.LyricWord] = []
         for (offset, token) in tokens.enumerated() {
             let duration = sweepDuration * token.weight / totalWeight
             let end = offset == tokens.count - 1
                 ? start + sweepDuration : cursor + duration
-            words.append(LyricWord(
+            words.append(MelismaModel.LyricWord(
                 text: token.text,
-                range: LyricRange(start: cursor, end: max(end, cursor + 0.01))))
+                range: MelismaModel.LyricRange(
+                    start: cursor, end: max(end, cursor + 0.01))))
             cursor = end
         }
         var line = line
