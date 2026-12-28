@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../ios"
 command -v xcodegen >/dev/null || { echo "xcodegen not found: brew install xcodegen"; exit 1; }
 xcodegen generate
-rm -rf build Payload EchoNest-0.1.0-build12.ipa
+rm -rf build Payload EchoNest-0.1.0-build13.ipa
 xcodebuild -project EchoNest.xcodeproj -scheme EchoNest -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
@@ -43,7 +43,7 @@ check_exists() {
   echo "package check ok: $key present"
 }
 check_eq CFBundleShortVersionString "0.1.0"
-check_eq CFBundleVersion "12"
+check_eq CFBundleVersion "13"
 check_eq CFBundleDisplayName "EchoNest"
 check_exists UILaunchScreen
 check_contains UIBackgroundModes audio
@@ -58,9 +58,9 @@ if ! ls "$APP"/AppIcon*.png >/dev/null 2>&1; then
   exit 1
 fi
 echo "package check ok: AppIcon*.png present"
-echo "PACKAGE_OK version=0.1.0 build=12 icon=AppIcon launch=UILaunchScreen background=audio"
+echo "PACKAGE_OK version=0.1.0 build=13 icon=AppIcon launch=UILaunchScreen background=audio"
 mkdir Payload
 cp -R "$APP" Payload/
-zip -qry EchoNest-0.1.0-build12.ipa Payload
+zip -qry EchoNest-0.1.0-build13.ipa Payload
 rm -rf Payload
-echo "IPA: ios/EchoNest-0.1.0-build12.ipa"
+echo "IPA: ios/EchoNest-0.1.0-build13.ipa"

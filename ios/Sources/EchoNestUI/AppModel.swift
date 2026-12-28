@@ -65,6 +65,12 @@ public final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(serverURLText, forKey: Self.serverURLKey) }
     }
     @Published public var usernameText: String = ""
+    /// 多服务器账号（密码在 Keychain，这里只有非秘密信息），可同时在线。
+    @Published public private(set) var serverAccounts: [ServerAccount] = []
+    /// 主页货架按服务器分区（关=所有服务器合并货架）。
+    @Published public var groupHomeByServer: Bool {
+        didSet { UserDefaults.standard.set(groupHomeByServer, forKey: Self.groupHomeKey) }
+    }
     /// 多云盘账号（密码在 Keychain，这里只有非秘密信息）。
     @Published public private(set) var cloudAccounts: [CloudAccount] = []
     /// 所有云盘选定目录扫描出的歌曲索引。
@@ -80,7 +86,8 @@ public final class AppModel: ObservableObject {
     private static let onboardingKey = "echonest.onboardingDone"
     private static let queueKey = "echonest.queueSnapshot"
     private static let recentKey = "echonest.recent"
-    private static let serverID = "primary-subsonic"
+    private static let serverAccountsKey = "echonest.serverAccounts"
+    private static let groupHomeKey = "echonest.groupHomeByServer"
     private static let webdavURLKey = "echonest.webdavURL"
     private static let cloudAccountsKey = "echonest.cloudAccounts"
     private static let cloudIndexPrefix = "echonest.cloudIndex."
@@ -89,7 +96,8 @@ public final class AppModel: ObservableObject {
     public let localSource = LocalMusicSource()
     private var engine: AVPlayerEngine?
     private var coordinator: PlaybackCoordinator?
-    private var subsonicSource: SubsonicMusicSource?
+    /// 账号 id -> 服务器源，多个同时在线。
+    private var serverSources: [String: SubsonicMusicSource] = [:]
     private var cloudSources: [String: any CloudMusicSource] = [:]
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
@@ -127,6 +135,8 @@ public final class AppModel: ObservableObject {
         recent = Self.loadTracks(Self.recentKey)
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
         cloudAccounts = Self.loadCloudAccounts()
+        serverAccounts = Self.loadServerAccounts()
+        groupHomeByServer = defaults.bool(forKey: Self.groupHomeKey)
     }
 
     /// 云盘歌曲来源（WebDAV 或私有接口直连），不是服务器歌曲。
@@ -134,7 +144,44 @@ public final class AppModel: ObservableObject {
         sourceID.hasPrefix("webdav") || sourceID.hasPrefix("cloud:")
     }
 
-    public var hasServer: Bool { subsonicSource != nil }
+    public var hasServer: Bool { !serverSources.isEmpty }
+
+    /// 按 sourceID 找对应服务器源（收藏/最近/队列里的歌带服务器身份）。
+    private func serverSource(forSourceID sourceID: String) -> SubsonicMusicSource? {
+        guard let account = serverAccounts.first(where: { $0.sourceID == sourceID })
+        else { return nil }
+        return serverSources[account.id]
+    }
+
+    /// 来源显示名：多服务器/多云盘时行里标记是哪台的。
+    public func sourceName(forSourceID sourceID: String) -> String? {
+        if let account = serverAccounts.first(where: { $0.sourceID == sourceID }) {
+            return account.name
+        }
+        if let account = cloudAccounts.first(where: { $0.sourceID == sourceID }) {
+            return account.name
+        }
+        return nil
+    }
+
+    /// 是否需要显示来源标记（多于一个远程来源时才标，免得单服务器也吵）。
+    public var showsSourceNames: Bool {
+        serverAccounts.count + cloudAccounts.count > 1
+    }
+
+    // 单台服务器分区内容（主页分区货架 / 资料库每台入口）。
+    public func serverAlbums(_ account: ServerAccount) -> [Album] {
+        albums.filter { $0.sourceID == account.sourceID }
+    }
+    public func serverPlaylists(_ account: ServerAccount) -> [Playlist] {
+        playlists.filter { $0.sourceID == account.sourceID }
+    }
+    public func serverArtists(_ account: ServerAccount) -> [Artist] {
+        artists.filter { $0.sourceID == account.sourceID }
+    }
+    public func serverSongs(_ account: ServerAccount) -> [Track] {
+        discoverSongs.filter { $0.sourceID == account.sourceID }
+    }
     public var hasWebDAV: Bool { !cloudAccounts.isEmpty }
     public var hasNext: Bool { queue.indices.contains(queueIndex + 1) || repeatMode == .all }
     public var hasPrevious: Bool { queue.indices.contains(queueIndex - 1) || position > 3 }
@@ -147,9 +194,8 @@ public final class AppModel: ObservableObject {
         else { favorites.removeAll { $0.id == track.id } }
         Self.saveTracks(favorites, Self.favoritesKey)
         // 服务器歌曲同步星标；失败不回滚本地，联网后刷新会再对齐。
-        if track.sourceID != localSource.id, !Self.isCloudSourceID(track.sourceID),
-           let subsonicSource {
-            Task { try? await subsonicSource.setStarred(track, starred: nowFavorite) }
+        if let source = serverSource(forSourceID: track.sourceID) {
+            Task { try? await source.setStarred(track, starred: nowFavorite) }
         }
     }
 
@@ -209,14 +255,19 @@ public final class AppModel: ObservableObject {
         for artist in localArtists where !merged.contains(where: { $0.name == artist.name }) {
             merged.append(artist)
         }
+        // 多云盘歌手带各自 sourceID，不再写死 webdav 串账号。
         var cloudArtistAlbums: [String: Set<String>] = [:]
         for track in cloudTracks {
-            cloudArtistAlbums[track.artist, default: []].insert(track.album ?? "云盘")
+            cloudArtistAlbums["\(track.sourceID)|\(track.artist)", default: []]
+                .insert(track.album ?? "云盘")
         }
-        for (name, albumSet) in cloudArtistAlbums
-        where !merged.contains(where: { $0.name == name }) {
-            merged.append(Artist(sourceID: "webdav", sourceArtistID: name,
-                                 name: name, albumCount: albumSet.count))
+        for (key, albumSet) in cloudArtistAlbums {
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2,
+                  !merged.contains(where: { $0.sourceID == parts[0] && $0.name == parts[1] })
+            else { continue }
+            merged.append(Artist(sourceID: parts[0], sourceArtistID: parts[1],
+                                 name: parts[1], albumCount: albumSet.count))
         }
         return merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -234,14 +285,36 @@ public final class AppModel: ObservableObject {
         rebuildCoordinator()
         restoreQueueSnapshot()
         await restoreCloudAccounts()
-        guard let url = Self.validatedServerURL(serverURLText),
-              let credentials = try? await credentialStore.load(for: Self.serverID) else { return }
-        usernameText = credentials.username
-        if let source = try? SubsonicMusicSource(
-            baseURL: url, username: credentials.username, password: credentials.password) {
-            subsonicSource = source
-            serverStatus = "已保存服务器：\(url.host ?? "")"
-            rebuildCoordinator()
+        await restoreServers()
+    }
+
+    /// 恢复所有服务器账号并同时在线；旧版单服务器自动迁移成 primary
+    /// （sourceID/凭证键不变，旧收藏/最近/队列不断，不用重填密码）。
+    private func restoreServers() async {
+        if serverAccounts.isEmpty,
+           let url = Self.validatedServerURL(serverURLText),
+           let credentials = try? await credentialStore.load(for: "primary-subsonic") {
+            serverAccounts = [ServerAccount(
+                id: "primary", name: url.host ?? "音乐服务器",
+                baseURLString: url.absoluteString, username: credentials.username)]
+            saveServerAccounts()
+        }
+        for account in serverAccounts {
+            guard let url = account.baseURL,
+                  let credentials = try? await credentialStore.load(for: account.credentialKey),
+                  let source = try? SubsonicMusicSource(
+                    id: account.sourceID, baseURL: url,
+                    username: credentials.username, password: credentials.password)
+            else { continue }
+            serverSources[account.id] = source
+            if account.id == "primary" {
+                usernameText = credentials.username
+                serverURLText = account.baseURLString
+            }
+        }
+        updateServerStatus()
+        rebuildCoordinator()
+        if hasServer {
             await refreshLibrary()
             if let currentTrack, coverData == nil {
                 Task { await loadArtworkAndLyrics(currentTrack, generation: playGeneration) }
@@ -249,37 +322,108 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    public func saveAndTestServer(password: String) async {
-        errorMessage = nil
-        guard let url = Self.validatedServerURL(serverURLText) else {
-            errorMessage = "服务器地址不对：公网要用 https://，局域网可用 http://192.168.x.x"
-            return
-        }
-        do {
-            let credentials = try SubsonicCredentials(
-                username: usernameText.trimmingCharacters(in: .whitespaces), password: password)
-            let source = try SubsonicMusicSource(
-                baseURL: url, username: credentials.username, password: credentials.password)
-            serverStatus = "正在测试连接…"
-            try await source.ping()
-            try await credentialStore.save(credentials, for: Self.serverID)
-            subsonicSource = source
-            rebuildCoordinator()
-            serverStatus = "连接正常：\(url.host ?? "")"
-            await refreshLibrary()
-        } catch {
-            serverStatus = "连接失败"
-            errorMessage = Self.humanError(error)
+    private func updateServerStatus() {
+        if serverAccounts.isEmpty {
+            serverStatus = "未配置服务器"
+        } else if serverSources.count == serverAccounts.count {
+            serverStatus = serverAccounts.count == 1
+                ? "已保存服务器：\(serverAccounts[0].host)"
+                : "\(serverAccounts.count) 台服务器同时在线"
+        } else {
+            serverStatus = "\(serverSources.count)/\(serverAccounts.count) 台服务器在线，其余凭证读不到"
         }
     }
 
-    public func deleteServer() async {
-        try? await credentialStore.delete(for: Self.serverID)
-        subsonicSource = nil
-        usernameText = ""
-        albums = []; playlists = []; artists = []; discoverSongs = []
-        serverStatus = "未配置服务器"
+    /// 添加一台服务器：真 ping 测试、密码进 Keychain、立即上线并刷新曲库。
+    /// 同地址同账号已存在时更新那台（改密码/改名），不重复添加。
+    @discardableResult
+    public func addServer(name: String, urlText: String, username: String,
+                          password: String) async -> Bool {
+        errorMessage = nil
+        guard let url = Self.validatedServerURL(urlText) else {
+            errorMessage = "服务器地址不对：公网要用 https://，局域网可用 http://192.168.x.x"
+            return false
+        }
+        let user = username.trimmingCharacters(in: .whitespaces)
+        do {
+            let credentials = try SubsonicCredentials(username: user, password: password)
+            let existing = serverAccounts.first {
+                $0.baseURLString == url.absoluteString && $0.username == user
+            }
+            let account = ServerAccount(
+                id: existing?.id ?? (serverAccounts.isEmpty ? "primary" : UUID().uuidString),
+                name: name.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? (url.host ?? "音乐服务器")
+                    : name.trimmingCharacters(in: .whitespaces),
+                baseURLString: url.absoluteString, username: user)
+            let source = try SubsonicMusicSource(
+                id: account.sourceID, baseURL: url,
+                username: user, password: password)
+            serverStatus = "正在测试连接…"
+            try await source.ping()
+            try await credentialStore.save(credentials, for: account.credentialKey)
+            if let index = serverAccounts.firstIndex(where: { $0.id == account.id }) {
+                serverAccounts[index] = account
+            } else {
+                serverAccounts.append(account)
+            }
+            serverSources[account.id] = source
+            if account.id == "primary" {
+                serverURLText = account.baseURLString
+                usernameText = user
+            }
+            saveServerAccounts()
+            updateServerStatus()
+            rebuildCoordinator()
+            await refreshLibrary()
+            return true
+        } catch {
+            updateServerStatus()
+            errorMessage = Self.humanError(error)
+            return false
+        }
+    }
+
+    /// 兼容旧入口：保存并测试第一台服务器。
+    public func saveAndTestServer(password: String) async {
+        await addServer(name: "", urlText: serverURLText,
+                        username: usernameText, password: password)
+    }
+
+    public func deleteServer(_ account: ServerAccount) async {
+        try? await credentialStore.delete(for: account.credentialKey)
+        serverAccounts.removeAll { $0.id == account.id }
+        serverSources[account.id] = nil
+        // 曲库里这台的内容去掉；收藏/最近保留并带服务器身份，
+        // 重新加回同一台（primary）还能播。
+        albums.removeAll { $0.sourceID == account.sourceID }
+        playlists.removeAll { $0.sourceID == account.sourceID }
+        artists.removeAll { $0.sourceID == account.sourceID }
+        discoverSongs.removeAll { $0.sourceID == account.sourceID }
+        searchResults.removeAll { $0.sourceID == account.sourceID }
+        searchAlbums.removeAll { $0.sourceID == account.sourceID }
+        searchArtists.removeAll { $0.sourceID == account.sourceID }
+        saveServerAccounts()
+        updateServerStatus()
         rebuildCoordinator()
+    }
+
+    /// 兼容旧入口：删除第一台服务器。
+    public func deleteServer() async {
+        if let first = serverAccounts.first { await deleteServer(first) }
+    }
+
+    private func saveServerAccounts() {
+        if let data = try? JSONEncoder().encode(serverAccounts) {
+            UserDefaults.standard.set(data, forKey: Self.serverAccountsKey)
+        }
+    }
+
+    private static func loadServerAccounts() -> [ServerAccount] {
+        guard let data = UserDefaults.standard.data(forKey: serverAccountsKey),
+              let accounts = try? JSONDecoder().decode([ServerAccount].self, from: data)
+        else { return [] }
+        return accounts
     }
 
     // MARK: - 云盘（多云盘账号）
@@ -488,30 +632,77 @@ public final class AppModel: ObservableObject {
         return accounts
     }
 
+    /// 所有服务器并发刷新，曲库合并；某台某类拉失败保留它旧的那份，
+    /// 不被其他服务器冲掉。星标逐台并入我喜欢（带服务器身份）。
     public func refreshLibrary() async {
-        guard let subsonicSource else { return }
+        let online = serverAccounts.compactMap { account in
+            serverSources[account.id].map { (account, $0) }
+        }
+        guard !online.isEmpty else { return }
         isLoadingLibrary = true
         defer { isLoadingLibrary = false }
-        async let albumsTask = try? subsonicSource.recentAlbums(limit: 30)
-        async let playlistsTask = try? subsonicSource.playlists()
-        async let artistsTask = try? subsonicSource.artists()
-        async let randomTask = try? subsonicSource.randomSongs(limit: 30)
-        async let starredTask = try? subsonicSource.starredTracks()
-        albums = await albumsTask ?? albums
-        playlists = await playlistsTask ?? playlists
-        artists = await artistsTask ?? artists
-        discoverSongs = await randomTask ?? discoverSongs
-        if let starred = await starredTask {
-            // 服务器星标并入我喜欢，本地喜欢保留。
-            var merged = favorites
-            for track in starred {
-                if let index = merged.firstIndex(where: { $0.id == track.id }) {
-                    merged[index] = track
-                } else {
-                    merged.append(track)
+        struct Snapshot: Sendable {
+            let sourceID: String
+            let albums: [Album]?
+            let playlists: [Playlist]?
+            let artists: [Artist]?
+            let discover: [Track]?
+            let starred: [Track]?
+        }
+        let snapshots = await withTaskGroup(of: Snapshot.self, returning: [Snapshot].self) { group in
+            for (account, source) in online {
+                group.addTask {
+                    async let albumsTask = try? source.recentAlbums(limit: 30)
+                    async let playlistsTask = try? source.playlists()
+                    async let artistsTask = try? source.artists()
+                    async let randomTask = try? source.randomSongs(limit: 30)
+                    async let starredTask = try? source.starredTracks()
+                    return Snapshot(
+                        sourceID: account.sourceID,
+                        albums: await albumsTask, playlists: await playlistsTask,
+                        artists: await artistsTask, discover: await randomTask,
+                        starred: await starredTask)
                 }
             }
-            favorites = merged
+            var collected: [Snapshot] = []
+            for await snapshot in group { collected.append(snapshot) }
+            return collected
+        }
+        // 按账号顺序合并，货架顺序稳定。
+        func merged<T>(_ keyPath: KeyPath<Snapshot, [T]?>,
+                       old: [T], sourceID: (T) -> String) -> [T] {
+            var result: [T] = []
+            for account in serverAccounts {
+                guard let snapshot = snapshots.first(where: { $0.sourceID == account.sourceID })
+                else {
+                    result += old.filter { sourceID($0) == account.sourceID }
+                    continue
+                }
+                result += snapshot[keyPath: keyPath]
+                    ?? old.filter { sourceID($0) == account.sourceID }
+            }
+            return result
+        }
+        albums = merged(\.albums, old: albums) { $0.sourceID }
+        playlists = merged(\.playlists, old: playlists) { $0.sourceID }
+        artists = merged(\.artists, old: artists) { $0.sourceID }
+        discoverSongs = merged(\.discover, old: discoverSongs) { $0.sourceID }
+        var mergedFavorites = favorites
+        var favoritesChanged = false
+        for account in serverAccounts {
+            guard let starred = snapshots.first(where: { $0.sourceID == account.sourceID })?.starred
+            else { continue }
+            for track in starred {
+                if let index = mergedFavorites.firstIndex(where: { $0.id == track.id }) {
+                    mergedFavorites[index] = track
+                } else {
+                    mergedFavorites.append(track)
+                }
+                favoritesChanged = true
+            }
+        }
+        if favoritesChanged {
+            favorites = mergedFavorites
             Self.saveTracks(favorites, Self.favoritesKey)
         }
     }
@@ -523,8 +714,8 @@ public final class AppModel: ObservableObject {
         if Self.isCloudSourceID(artist.sourceID) {
             return cloudAlbums.filter { $0.artist == artist.name }
         }
-        guard let subsonicSource else { return [] }
-        do { return try await subsonicSource.artistAlbums(artist) }
+        guard let source = serverSource(forSourceID: artist.sourceID) else { return [] }
+        do { return try await source.artistAlbums(artist) }
         catch { errorMessage = Self.humanError(error); return [] }
     }
 
@@ -540,20 +731,22 @@ public final class AppModel: ObservableObject {
                     && ($0.album ?? "云盘") == album.title
             }
         }
-        guard let subsonicSource else { return [] }
-        do { return try await subsonicSource.albumTracks(album) }
+        guard let source = serverSource(forSourceID: album.sourceID) else { return [] }
+        do { return try await source.albumTracks(album) }
         catch { errorMessage = Self.humanError(error); return [] }
     }
 
     public func playlistTracks(_ playlist: Playlist) async -> [Track] {
-        guard let subsonicSource else { return [] }
-        do { return try await subsonicSource.playlistTracks(playlist) }
+        guard let source = serverSource(forSourceID: playlist.sourceID) else { return [] }
+        do { return try await source.playlistTracks(playlist) }
         catch { errorMessage = Self.humanError(error); return [] }
     }
 
-    public func coverURL(for coverArtID: String?, size: Int = 300) async -> URL? {
-        guard let coverArtID, !coverArtID.isEmpty, let subsonicSource else { return nil }
-        return await subsonicSource.coverURL(coverArtID: coverArtID, size: size)
+    public func coverURL(for track: Track, size: Int = 300) async -> URL? {
+        guard let source = serverSource(forSourceID: track.sourceID) else { return nil }
+        let artID = track.coverArtID ?? track.sourceTrackID
+        guard !artID.isEmpty else { return nil }
+        return await source.coverURL(coverArtID: artID, size: size)
     }
 
     // MARK: - 封面缓存
@@ -564,9 +757,14 @@ public final class AppModel: ObservableObject {
     private func coverCacheKey(sourceID: String, artID: String?, fallbackID: String,
                                kind: String, size: Int) -> String {
         var source = sourceID
-        if sourceID != localSource.id, !Self.isCloudSourceID(sourceID),
-           let host = Self.validatedServerURL(serverURLText)?.host {
-            source = "\(sourceID)@\(host)"
+        if ServerAccount.isServerSourceID(sourceID) {
+            // 每台服务器带自己的主机名，封面不串；primary 主机名与旧版
+            // serverURLText 相同，旧缓存 key 不变、照样命中。账号还没恢复
+            // 时 primary 回退读 serverURLText，启动列表先命中磁盘。
+            let host = serverAccounts.first(where: { $0.sourceID == sourceID })?.host
+                ?? (sourceID == "subsonic"
+                    ? Self.validatedServerURL(serverURLText)?.host : nil)
+            if let host { source = "\(sourceID)@\(host)" }
         }
         let art = (artID?.isEmpty == false) ? artID! : fallbackID
         return "v1|\(kind)|\(source)|\(art)|\(size)"
@@ -603,7 +801,8 @@ public final class AppModel: ObservableObject {
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
-        return await coverData(candidates: [track.coverArtID, track.sourceTrackID, track.albumID],
+        return await coverData(sourceID: track.sourceID,
+                               candidates: [track.coverArtID, track.sourceTrackID, track.albumID],
                                cacheKey: key, size: size)
     }
 
@@ -625,28 +824,31 @@ public final class AppModel: ObservableObject {
         }
         let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
                                 fallbackID: album.sourceAlbumID, kind: "album", size: size)
-        return await coverData(candidates: [album.coverArtID, album.sourceAlbumID],
+        return await coverData(sourceID: album.sourceID,
+                               candidates: [album.coverArtID, album.sourceAlbumID],
                                cacheKey: key, size: size)
     }
 
     public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {
         let key = coverCacheKey(sourceID: playlist.sourceID, artID: playlist.coverArtID,
                                 fallbackID: playlist.sourcePlaylistID, kind: "playlist", size: size)
-        return await coverData(candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
+        return await coverData(sourceID: playlist.sourceID,
+                               candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
                                cacheKey: key, size: size)
     }
 
     /// 服务器封面下载：coverArtID 为空/失效时依次用歌曲 id、专辑 id 兜底
     /// （Subsonic getCoverArt 的 id 可为歌曲/专辑 id），失败重试一次，
     /// 校验是真图片才返回，不把错误页当封面。成功写盘、失败负缓存。
-    private func coverData(candidates: [String?], cacheKey: String, size: Int) async -> Data? {
+    private func coverData(sourceID: String, candidates: [String?],
+                           cacheKey: String, size: Int) async -> Data? {
         if let cached = await coverCache.data(forKey: cacheKey) { return cached }
-        guard let subsonicSource else { return nil }
+        guard let source = serverSource(forSourceID: sourceID) else { return nil }
         if coverCache.isNegativeCached(forKey: cacheKey) { return nil }
         var seen = Set<String>()
         for candidate in candidates {
             guard let candidate, !candidate.isEmpty, seen.insert(candidate).inserted,
-                  let url = await subsonicSource.coverURL(coverArtID: candidate, size: size)
+                  let url = await source.coverURL(coverArtID: candidate, size: size)
             else { continue }
             for attempt in 0..<2 {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
@@ -683,23 +885,62 @@ public final class AppModel: ObservableObject {
         isSearching = true
         errorMessage = nil
         defer { isSearching = false }
-        // 服务器只发一次 search3：专辑/艺人走 catalog，歌曲交给统一曲库
-        // 与本地合并去重（同歌多来源只显示一行，播放用 preferredTrack）。
+        // 每台服务器各发一次 search3 并发搜：一台挂了不影响其他台和
+        // 本地/云盘。专辑/艺人走 catalog 合并，歌曲交给统一曲库与
+        // 本地/多云盘合并去重（同歌多来源只显示一行，带来源标记）。
         var serverTracks: [Track] = []
         var foundAlbums: [Album] = []
         var foundArtists: [Artist] = []
-        if let subsonicSource {
-            do {
-                let catalog = try await subsonicSource.searchCatalog(q)
-                serverTracks = catalog.tracks
-                foundAlbums += catalog.albums
-                foundArtists += catalog.artists
-            } catch { errorMessage = Self.humanError(error) }
+        let online = serverAccounts.compactMap { account in
+            serverSources[account.id].map { (account, $0) }
         }
-        var searchSources: [any MusicSource] = [
-            localSource,
-            StaticMusicSource(id: "search-server", tracks: serverTracks)
-        ]
+        if !online.isEmpty {
+            struct CatalogResult: Sendable {
+                let index: Int
+                let catalog: SearchCatalog?
+                let errorText: String?
+            }
+            let catalogResults = await withTaskGroup(
+                of: CatalogResult.self, returning: [CatalogResult].self
+            ) { group in
+                for (index, pair) in online.enumerated() {
+                    group.addTask {
+                        do {
+                            return CatalogResult(
+                                index: index,
+                                catalog: try await pair.1.searchCatalog(q),
+                                errorText: nil)
+                        } catch {
+                            return CatalogResult(
+                                index: index, catalog: nil,
+                                errorText: AppModel.humanError(error))
+                        }
+                    }
+                }
+                var collected: [CatalogResult] = []
+                for await result in group { collected.append(result) }
+                return collected.sorted { $0.index < $1.index }
+            }
+            for result in catalogResults {
+                if let catalog = result.catalog {
+                    serverTracks += catalog.tracks
+                    foundAlbums += catalog.albums
+                    foundArtists += catalog.artists
+                }
+            }
+            // 全部服务器都失败才报错；部分失败不挡其他来源结果。
+            if catalogResults.allSatisfy({ $0.catalog == nil }),
+               let firstError = catalogResults.first?.errorText {
+                errorMessage = firstError
+            }
+        }
+        var searchSources: [any MusicSource] = [localSource]
+        // 每台服务器一个静态源，id 用各自 sourceID，去重不串台。
+        for account in serverAccounts {
+            searchSources.append(StaticMusicSource(
+                id: account.sourceID,
+                tracks: serverTracks.filter { $0.sourceID == account.sourceID }))
+        }
         searchSources += cloudSources.values.map { $0 as any MusicSource }
         let library = UnifiedMusicLibrary(sources: searchSources)
         var results: [Track] = []
@@ -716,10 +957,14 @@ public final class AppModel: ObservableObject {
             $0.title.lowercased().contains(needle) || $0.artist.lowercased().contains(needle)
         }
         foundArtists += localArtists.filter { $0.name.lowercased().contains(needle) }
-        var seenArtistNames = Set(foundArtists.map(\.name))
+        var seenCloudArtists = Set<String>()
         for track in cloudTracks where track.artist.lowercased().contains(needle)
-            && seenArtistNames.insert(track.artist).inserted {
-            foundArtists.append(Artist(sourceID: "webdav", sourceArtistID: track.artist,
+            && seenCloudArtists.insert("\(track.sourceID)|\(track.artist)").inserted
+            && !foundArtists.contains(where: {
+                $0.sourceID == track.sourceID && $0.name == track.artist
+            }) {
+            foundArtists.append(Artist(sourceID: track.sourceID,
+                                       sourceArtistID: track.artist,
                                        name: track.artist))
         }
         searchResults = results
@@ -750,11 +995,11 @@ public final class AppModel: ObservableObject {
             }
             return
         }
-        guard let subsonicSource else { return }
+        guard let source = serverSource(forSourceID: track.sourceID) else { return }
         isDownloading = true
         defer { isDownloading = false }
         do {
-            let url = try await subsonicSource.streamURL(for: track)
+            let url = try await source.streamURL(for: track)
             let (data, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode), !data.isEmpty else {
@@ -901,9 +1146,9 @@ public final class AppModel: ObservableObject {
     }
 
     private func handleFinished() async {
-        if let track = currentTrack, track.sourceID != localSource.id,
-           !Self.isCloudSourceID(track.sourceID), let subsonicSource {
-            Task { await subsonicSource.scrobble(track, submission: true) }
+        if let track = currentTrack,
+           let source = serverSource(forSourceID: track.sourceID) {
+            Task { await source.scrobble(track, submission: true) }
         }
         await coordinator?.markFinished()
         if repeatMode == .one, let track = currentTrack {
@@ -935,9 +1180,8 @@ public final class AppModel: ObservableObject {
             recent = Array(recent.prefix(50))
             Self.saveTracks(recent, Self.recentKey)
             saveQueueSnapshot(force: true)
-            if track.sourceID != localSource.id, !Self.isCloudSourceID(track.sourceID),
-               let subsonicSource {
-                Task { await subsonicSource.scrobble(track, submission: false) }
+            if let source = serverSource(forSourceID: track.sourceID) {
+                Task { await source.scrobble(track, submission: false) }
             }
         } catch is CancellationError {
             // 切歌取消旧请求，不报错。
@@ -961,9 +1205,9 @@ public final class AppModel: ObservableObject {
             let remoteLyrics = await source.lyrics(for: track)
             guard generation == playGeneration else { return }
             coverData = data; lyrics = remoteLyrics
-        } else if let subsonicSource {
-            let url = await coverURL(for: track.coverArtID ?? track.sourceTrackID, size: 600)
-            let remoteLyrics = await subsonicSource.lyrics(for: track)
+        } else if let source = serverSource(forSourceID: track.sourceID) {
+            let url = await coverURL(for: track, size: 600)
+            let remoteLyrics = await source.lyrics(for: track)
             let downloaded = await coverData(for: track, size: 600)
             guard generation == playGeneration else { return }
             coverURL = url; coverData = downloaded; lyrics = remoteLyrics
@@ -1025,7 +1269,9 @@ public final class AppModel: ObservableObject {
         }
         guard let engine else { return }
         var sources: [any MusicSource] = [localSource]
-        if let subsonicSource { sources.append(subsonicSource) }
+        // 所有服务器 + 所有云盘同时在线，播放按 track.sourceID 路由。
+        sources += serverAccounts.compactMap { serverSources[$0.id] }
+            .map { $0 as any MusicSource }
         sources += cloudSources.values.map { $0 as any MusicSource }
         let coordinator = PlaybackCoordinator(sources: sources, engine: engine)
         self.coordinator = coordinator
@@ -1044,7 +1290,7 @@ public final class AppModel: ObservableObject {
         return url
     }
 
-    static func humanError(_ error: Error) -> String {
+    nonisolated static func humanError(_ error: Error) -> String {
         switch error {
         case MusicSourceError.unauthorized: return "账号或密码不对，或登录态已失效，重新填 token / Cookie"
         case MusicSourceError.invalidServerURL: return "服务器地址不对：公网 https，局域网 http"

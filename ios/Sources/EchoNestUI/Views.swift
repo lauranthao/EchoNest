@@ -326,9 +326,30 @@ struct HomeView: View {
                         skeletonShelf("最近播放")
                         skeletonShelf("最近专辑")
                     }
-                    if !model.playlists.isEmpty {
+                    if model.groupHomeByServer && model.serverAccounts.count > 1 {
+                        ForEach(model.serverAccounts) { account in
+                            if !model.serverPlaylists(account).isEmpty {
+                                shelfHeader("歌单 · \(account.name)") {
+                                    PlaylistsListView(model: model)
+                                }
+                                playlistShelf(model.serverPlaylists(account))
+                            }
+                            if !model.serverAlbums(account).isEmpty {
+                                shelfHeader("最近专辑 · \(account.name)") {
+                                    AlbumsListView(model: model)
+                                }
+                                albumShelf(model.serverAlbums(account))
+                            }
+                            if !model.serverSongs(account).isEmpty {
+                                shelfHeader("随便听听 · \(account.name)") {
+                                    DiscoverSongsListView(model: model)
+                                }
+                                trackShelf(model.serverSongs(account))
+                            }
+                        }
+                    } else if !model.playlists.isEmpty {
                         shelfHeader("歌单") { PlaylistsListView(model: model) }
-                        playlistShelf
+                        playlistShelf(model.playlists)
                     }
                     if !model.favorites.isEmpty {
                         shelfHeader("收藏歌曲") { FavoritesListView(model: model) }
@@ -342,13 +363,15 @@ struct HomeView: View {
                         shelfHeader("最近添加") { LocalTracksListView(model: model) }
                         trackShelf(Array(model.localTracks.prefix(20)))
                     }
-                    if !model.albums.isEmpty {
-                        shelfHeader("最近专辑") { AlbumsListView(model: model) }
-                        albumShelf(model.albums)
-                    }
-                    if !model.discoverSongs.isEmpty {
-                        shelfHeader("随便听听") { DiscoverSongsListView(model: model) }
-                        trackShelf(model.discoverSongs)
+                    if !(model.groupHomeByServer && model.serverAccounts.count > 1) {
+                        if !model.albums.isEmpty {
+                            shelfHeader("最近专辑") { AlbumsListView(model: model) }
+                            albumShelf(model.albums)
+                        }
+                        if !model.discoverSongs.isEmpty {
+                            shelfHeader("随便听听") { DiscoverSongsListView(model: model) }
+                            trackShelf(model.discoverSongs)
+                        }
                     }
                     if !hasContent && !model.isLoadingLibrary {
                         emptyState
@@ -414,10 +437,10 @@ struct HomeView: View {
         .accessibilityHidden(true)
     }
 
-    private var playlistShelf: some View {
+    private func playlistShelf(_ playlists: [Playlist]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 14) {
-                ForEach(model.playlists) { playlist in
+                ForEach(playlists) { playlist in
                     NavigationLink {
                         PlaylistDetailView(model: model, playlist: playlist)
                     } label: {
@@ -1033,6 +1056,20 @@ struct LibraryView: View {
                     NavigationLink { FavoritesListView(model: model) } label: {
                         browseRow("heart", "我喜欢", count: model.favorites.count)
                     }
+                    ForEach(model.serverAccounts) { account in
+                        NavigationLink {
+                            ServerLibraryView(model: model, account: account)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "server.rack")
+                                    .foregroundStyle(.tint).frame(width: 28)
+                                Text(account.name)
+                                Spacer()
+                                Text(account.host).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                     ForEach(model.cloudAccounts) { account in
                         NavigationLink {
                             WebDAVBrowserView(model: model, accountID: account.id,
@@ -1171,6 +1208,89 @@ struct WebDAVBrowserView: View {
     }
 }
 
+/// 单台服务器的分区曲库（多服务器时资料库里每台一个入口）。
+struct ServerLibraryView: View {
+    @ObservedObject var model: AppModel
+    let account: ServerAccount
+    private var albums: [Album] { model.serverAlbums(account) }
+    private var playlists: [Playlist] { model.serverPlaylists(account) }
+    private var artists: [Artist] { model.serverArtists(account) }
+    private var songs: [Track] { model.serverSongs(account) }
+    var body: some View {
+        List {
+            if !playlists.isEmpty {
+                Section("歌单") {
+                    ForEach(playlists) { playlist in
+                        NavigationLink {
+                            PlaylistDetailView(model: model, playlist: playlist)
+                        } label: {
+                            HStack(spacing: 12) {
+                                PlaylistCoverView(model: model, playlist: playlist)
+                                    .frame(width: 52, height: 52)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.name).lineLimit(1)
+                                    if let count = playlist.songCount {
+                                        Text("\(count) 首").font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !albums.isEmpty {
+                Section("最近专辑") {
+                    ForEach(albums) { album in
+                        NavigationLink {
+                            AlbumDetailView(model: model, album: album)
+                        } label: {
+                            HStack(spacing: 12) {
+                                AlbumCoverView(model: model, album: album)
+                                    .frame(width: 52, height: 52)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(album.title).lineLimit(1)
+                                    Text(album.artist).font(.caption)
+                                        .foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !artists.isEmpty {
+                Section("歌手") {
+                    ForEach(artists) { artist in
+                        NavigationLink {
+                            ArtistDetailView(model: model, artist: artist)
+                        } label: {
+                            Text(artist.name).lineLimit(1)
+                        }
+                    }
+                }
+            }
+            if !songs.isEmpty {
+                Section("随便听听") {
+                    ForEach(songs) { track in
+                        TrackRow(model: model, track: track,
+                                 isCurrent: track.id == model.currentTrack?.id) {
+                            Task { await model.play(track, in: songs) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(account.name)
+        .overlay {
+            if albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty {
+                EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
+                           message: "下拉主页刷新，或检查这台服务器连通性")
+            }
+        }
+        .refreshable { await model.refreshLibrary() }
+    }
+}
+
 struct FavoritesListView: View {
     @ObservedObject var model: AppModel
     var body: some View {
@@ -1211,7 +1331,11 @@ struct TrackRow: View {
                     Text(track.title).lineLimit(1)
                         .fontWeight(isCurrent ? .bold : .regular)
                         .foregroundStyle(.primary)
-                    Text(track.artist).lineLimit(1)
+                    Text(model.showsSourceNames
+                         ? (model.sourceName(forSourceID: track.sourceID)
+                            .map { "\(track.artist) · \($0)" } ?? track.artist)
+                         : track.artist)
+                        .lineLimit(1)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1266,7 +1390,7 @@ struct TrackRow: View {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @State private var password = ""
+    @State private var addingServer = false
     @State private var addingCloud = false
     @State private var pickingAccount: CloudAccount?
     var body: some View {
@@ -1281,7 +1405,9 @@ struct SettingsView: View {
                     HStack {
                         Label("音乐服务器", systemImage: "server.rack")
                         Spacer()
-                        Text(model.hasServer ? "已连接" : "未连接").foregroundStyle(.secondary)
+                        Text(model.serverAccounts.isEmpty ? "未连接"
+                             : "\(model.serverAccounts.count) 台")
+                            .foregroundStyle(.secondary)
                     }
                     HStack {
                         Label("云盘", systemImage: "cloud")
@@ -1294,36 +1420,37 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("音乐服务器（Subsonic / Navidrome）") {
-                    TextField("https://music.example.com 或 http://192.168.1.10:4533",
-                              text: $model.serverURLText)
-                        .textContentType(.URL)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    TextField("用户名", text: $model.usernameText)
-                        .textContentType(.username)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: $password)
-                        .textContentType(.password)
-                    Button("保存并测试连接") {
-                        Task {
-                            await model.saveAndTestServer(password: password)
-                            password = ""
+                    ForEach(model.serverAccounts) { account in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label(account.name, systemImage: "server.rack")
+                                Spacer()
+                                Text(account.host).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Text("\(account.username) · \(account.baseURLString)")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            HStack(spacing: 16) {
+                                Button("刷新曲库") {
+                                    Task { await model.refreshLibrary() }
+                                }
+                                Button("删除", role: .destructive) {
+                                    Task { await model.deleteServer(account) }
+                                }
+                            }
+                            .font(.footnote)
                         }
                     }
-                    .disabled(model.serverURLText.isEmpty || model.usernameText.isEmpty || password.isEmpty)
-                    if model.hasServer {
-                        Button("刷新专辑和歌单") { Task { await model.refreshLibrary() } }
-                        Button("删除服务器", role: .destructive) {
-                            Task { await model.deleteServer() }
-                        }
+                    Button { addingServer = true } label: {
+                        Label("添加服务器", systemImage: "plus.circle")
+                    }
+                    if model.serverAccounts.count > 1 {
+                        Toggle("主页按服务器分区", isOn: $model.groupHomeByServer)
                     }
                     Text(model.serverStatus).font(.footnote).foregroundStyle(.secondary)
+                    Text("可添加多台服务器同时在线，曲库和搜索合并，歌曲会标记来自哪台；资料库里每台也有单独入口。Jellyfin 原生协议暂未支持，不能填 Jellyfin 地址冒充 Subsonic；Jellyfin 需先在服务端开启 Subsonic 兼容插件才可按上面方式连。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("云盘") {
                     ForEach(model.cloudAccounts) { account in
@@ -1391,7 +1518,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 12").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 13").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
@@ -1404,6 +1531,9 @@ struct SettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .sheet(isPresented: $addingServer) {
+                AddServerView(model: model)
+            }
             .sheet(isPresented: $addingCloud) {
                 AddCloudView(model: model)
             }
@@ -1414,6 +1544,74 @@ struct SettingsView: View {
     }
 }
 
+
+// MARK: - 添加服务器
+
+struct AddServerView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var urlText = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var connecting = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("服务器") {
+                    TextField("名称（可空，如 家里 / 公司）", text: $name)
+                    TextField("https://music.example.com 或 http://192.168.1.10:4533",
+                              text: $urlText)
+                        .textContentType(.URL)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    TextField("用户名", text: $username)
+                        .textContentType(.username)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField("密码", text: $password)
+                        .textContentType(.password)
+                }
+                Section {
+                    Button {
+                        connecting = true
+                        Task {
+                            let ok = await model.addServer(
+                                name: name, urlText: urlText,
+                                username: username, password: password)
+                            connecting = false
+                            if ok { dismiss() }
+                        }
+                    } label: {
+                        if connecting {
+                            HStack { ProgressView(); Text("正在测试连接…") }
+                        } else {
+                            Text("保存并测试连接")
+                        }
+                    }
+                    .disabled(connecting || urlText.isEmpty
+                              || username.isEmpty || password.isEmpty)
+                    Text("Navidrome / Subsonic 服务器，可添加多台同时在线。密码只存在这台设备的钥匙串里。Jellyfin 原生协议暂未支持。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let error = model.errorMessage {
+                        Text(error).foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("添加服务器")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+}
 
 // MARK: - 添加云盘 / 选目录
 

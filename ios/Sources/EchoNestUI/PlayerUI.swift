@@ -218,7 +218,7 @@ public struct PlayerView: View {
                         Button("\(rate.formatted())×") { model.setRate(rate) }
                     }
                 }
-                Text([track.album, track.sourceID == model.localSource.id ? "本地" : "服务器"].compactMap { $0 }.joined(separator: " · "))
+                Text([track.album, track.sourceID == model.localSource.id ? "本地" : (model.sourceName(forSourceID: track.sourceID) ?? "服务器")].compactMap { $0 }.joined(separator: " · "))
             } label: {
                 Image(systemName: "ellipsis.circle.fill").font(.title2).frame(width: 44, height: 44)
             }
