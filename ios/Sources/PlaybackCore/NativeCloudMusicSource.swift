@@ -636,8 +636,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 URLQueryItem(name: "noCache",
                              value: "\(Double.random(in: 0..<1))")
             ]
-            let json = try await getJSON(components.url!, headers: cookieHeaders(
-                referer: "https://cloud.189.cn/web/main/file/folder/-11"))
+            let json = try await getJSON(components.url!, headers: cloud189Headers())
             try Self.check189(json)
             let ao = json["fileListAO"] as? [String: Any] ?? [:]
             let folders = ao["folderList"] as? [[String: Any]] ?? []
@@ -672,8 +671,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             URLQueryItem(name: "noCache",
                          value: "\(Double.random(in: 0..<1))")
         ]
-        let json = try await getJSON(components.url!, headers: cookieHeaders(
-            referer: "https://cloud.189.cn/web/main/file/folder/-11"))
+        let json = try await getJSON(components.url!, headers: cloud189Headers())
         try Self.check189(json)
         guard var text = json["fileDownloadUrl"] as? String else {
             throw MusicSourceError.serverUnavailable
@@ -687,7 +685,34 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         return url
     }
 
+    /// 天翼桌面接口只认 COOKIE_LOGIN_USER（公开实现同款，只带这一项
+    /// 就够）。整段 Cookie 拍平发送会带上 H5/跟踪 Cookie，接口回
+    /// HTTP 400 InvalidSessionKey（cookieUserSession is null，已实测
+    /// 无此 Cookie 时的返回）。手动粘贴整段时也只抽这一项。
+    private func cloud189Headers() -> [String: String] {
+        var cookie = credential
+        for pair in credential.split(separator: ";") {
+            let text = pair.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("COOKIE_LOGIN_USER=") {
+                cookie = text
+                break
+            }
+        }
+        return ["Cookie": cookie, "Referer": "https://cloud.189.cn/",
+                "User-Agent": Self.browserUA,
+                "Accept": "application/json;charset=UTF-8"]
+    }
+
     private static func check189(_ json: [String: Any]) throws {
+        // 错误有两种形状：res_code/res_message 与 errorCode/errorMsg
+        // （InvalidSessionKey 是后者，HTTP 400 带回）。
+        if let code = json["errorCode"] as? String, !code.isEmpty {
+            if code == "InvalidSessionKey" || code.contains("Session") {
+                throw MusicSourceError.unauthorized
+            }
+            throw MusicSourceError.providerError(
+                code: 0, message: json["errorMsg"] as? String ?? "天翼云盘接口报错")
+        }
         // res_code 网页版是数字，旧代码只认字符串会把报错当成功。
         let code = string(json["res_code"]) ?? "0"
         if code != "0" {
@@ -745,6 +770,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                          headers: [String: String]) async throws -> [String: Any] {
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
+        req.httpShouldHandleCookies = false
         for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
         return try await sendJSON(req)
     }
@@ -757,6 +783,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 20
+        req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -782,6 +809,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             if let json = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any],
                let message = (json["res_message"] as? String)
+                ?? (json["errorMsg"] as? String)
                 ?? (json["message"] as? String)
                 ?? (json["error"] as? String), !message.isEmpty {
                 throw MusicSourceError.providerError(
