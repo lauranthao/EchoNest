@@ -41,10 +41,6 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 - 在线歌词 / 封面 / 歌曲信息搜索匹配：MusicBrainz、iTunes Search、LRCLIB 公开接口，严格匹配歌手 + 歌名 + 时长，匹配不上不套，可手动选候选。
 - 中文 / 英文界面切换，iPad 侧边栏完整适配。
 
-## 截图
-
-<p><img src="docs/screenshots/home.png" alt="主页" width="180"> <img src="docs/screenshots/discover.png" alt="发现" width="180"> <img src="docs/screenshots/library.png" alt="资料库" width="180"> <img src="docs/screenshots/search.png" alt="搜索" width="180"> <img src="docs/screenshots/player.png" alt="播放器" width="180"> <img src="docs/screenshots/settings.png" alt="设置" width="180"> <img src="docs/screenshots/about.png" alt="关于" width="180"> <img src="docs/screenshots/eq.png" alt="均衡器" width="180"> <img src="docs/screenshots/stats.png" alt="听歌报告" width="180"></p>
-
 ## 安装（自签）
 
 EchoNest 不上架 App Store，发布的是未签名 IPA，需要自签安装：
