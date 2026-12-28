@@ -8,7 +8,7 @@
 
 EchoNest is an iOS music player for your own library: your local songs, your own music servers, and your own cloud drives, merged into one library. No account, no subscription, no tracking, and no built-in online catalog — what you can listen to depends on what is in your files, servers, and cloud drives.
 
-- Latest release: **0.1.0 build27** ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build27))
+- Latest release: **0.1.0 build44** ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build44))
 - Requirements: iOS 16 or later (iPhone / iPad, adaptive layout for large screens and foldable form factors)
 - Bundle ID: `com.haostudio.echonest`
 - Publisher: HAo Studio
@@ -42,11 +42,17 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Online lyrics / artwork / track-info matching: imported songs, cloud-drive scans, and songs missing lyrics/artwork at playback are auto-matched in the background (public iTunes TW+US, Deezer, MusicBrainz, and LRCLIB APIs with multi-source fallback; tiered same-song checks before applying, version words must agree; songs without duration still match, artwork-only fallback, same-album artwork reuse, backfill on launch). The player menu has Match Song for manual candidate picking.
 - Chinese / English interface switch and a full iPad sidebar layout.
 
+## Supported formats
+
+- **Audio**: MP3, FLAC, WAV, AAC, M4A, ALAC, AIFF (AIF/AIFF), OGG, Opus, APE, WMA, DSF, DFF (DSD), WavPack (WV), TTA, MPC, AC3, DTS, AMR. Formats iOS can decode play natively; the rest are transcoded automatically (local files, servers, and cloud drives alike).
+- **Lyrics**: synced LRC (same-folder `.lrc` auto-linked), structured server lyrics, plain-text lyrics.
+- **Playlists**: M3U import / export.
+
 ## Install (self-signing)
 
 EchoNest is not on the App Store. Releases are unsigned IPAs that you sign yourself:
 
-1. Download `EchoNest-0.1.0-build27.ipa` from the latest Release: https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build27
+1. Download `EchoNest-0.1.0-build44.ipa` from the latest Release: https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build44
 2. Sign and install it with your own Apple ID / developer certificate using any self-signing tool (AltStore, SideStore, Feather, KSign, etc.).
 3. Free Apple ID signing expires after 7 days and limits how many apps you can install at once; a paid developer account lasts longer. Apple's and your signing tool's rules apply.
 
