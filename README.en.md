@@ -18,7 +18,7 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 ### Library sources (connect several at once)
 
 - **Local music**: import single files or whole folders (mp3 / m4a / aac / flac / wav / aiff / alac / m4b / caf and more). Same-name `.lrc` lyrics are picked up automatically; you can edit title / artist / album, import lyrics, and set a custom cover. Files named "Artist - Title" get the artist parsed automatically.
-- **Music servers (multiple online at once)**: Navidrome / Subsonic / OpenSubsonic and native Jellyfin. Each server keeps its own account; library and search merge concurrently, and playback, artwork, lyrics, and star sync route to the server a song belongs to. Deleting a server deletes its data too (index, favorites, recents, queue, caches, credentials).
+- **Music servers (multiple online at once)**: Navidrome / Subsonic / OpenSubsonic, native Jellyfin, and Plex (with your own account token). SMB / NFS shares are also supported read-only (SMB2, NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4; playback downloads the whole song to cache first). Each server keeps its own account; library and search merge concurrently, and playback, artwork, lyrics, and star sync route to the server a song belongs to. Deleting a server deletes its data too (index, favorites, recents, queue, caches, credentials).
 - **WebDAV cloud drives (multiple accounts at once)**: Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, and generic WebDAV presets. Pick which folders to scan; only those are indexed.
 - **Chinese cloud drives, direct**: Aliyun Drive, Baidu Netdisk, Quark, 115, and Tianyi Cloud, connected with your own token / cookie, with folder selection. Note: these services offer no public music API for third parties, so direct connections use unofficial interfaces that may break when they change, and may trigger account risk controls. Credentials stay in the on-device Keychain only — never uploaded, never logged. If that bothers you, use WebDAV or an AList bridge instead.
 
@@ -31,7 +31,14 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Lyrics: structured server lyrics, classic LRC, same-folder `.lrc`, synced highlighting, tap a line to seek. Plain-text lyrics without timestamps display statically — timing is never faked.
 - Favorites synced with server stars, recently played, shuffle play, download for offline listening.
 - Caches: two-level artwork cache (memory + disk) and audio cache (played songs are cached to disk and replayed without re-streaming). Size, toggle, and clear live in Settings.
-- Settings include an About page (version, publisher, privacy, open-source license) and update checking.
+- Settings include an About page (version, website, source repository, publisher, privacy, open-source license, feedback, acknowledgements, changelog) and update checking.
+- Equalizer (EQ) with sound presets (real audio processing), sleep timer with fade-out, crossfade and gapless playback (next track preloaded).
+- Home Screen and Lock Screen widgets (self-signing may strip the App Group / extension, so widget data may not update or the widget may not install; the app says so in its UI).
+- Listening statistics and reports (real on-device data), playlist import / export (.m3u), folder browsing for local files and cloud drives, and true format / sample-rate / bitrate display (never inflated).
+- Backup and restore (library, playlists, settings), multiple themes (light / dark), offline download management (true queue cancellation, downloaded items, storage use), and batch tag editing.
+- Wi-Fi transfer on your local network: the app serves an upload page; open the address with its access code in a browser to add songs (plain HTTP — only enable it on networks you trust).
+- Online lyrics / artwork / track-info matching via the public MusicBrainz, iTunes Search, and LRCLIB APIs, strictly matched on artist + title + duration; no match means nothing is applied, and you can pick a candidate manually.
+- Chinese / English interface switch and a full iPad sidebar layout.
 
 ## Install (self-signing)
 
