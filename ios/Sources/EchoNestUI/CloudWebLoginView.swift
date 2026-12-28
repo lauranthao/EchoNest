@@ -37,6 +37,11 @@ struct CloudWebLoginConfig {
     /// 手动点「登录好了，获取」也必须命中 requiredCookieGroups
     /// （天翼没拿到桌面会话时抓了也连不上，不如等跳转完成）。
     var manualRequiresGroups = false
+    /// 登录后先在登录网页内同通道调一次接口验证再抓取（天翼）：
+    /// 会话绑登录 IP，网页内 fetch 与登录同出口，通了说明 Cookie
+    /// 本身没问题；没通（还在跳转/会话没绑好）不抓、继续等，
+    /// 避免抓到半成品 Cookie 出去怎么试都对不上。
+    var webViewValidationURL: URL? = nil
 
     static func config(for preset: CloudDrivePreset,
                        serverText: String) -> CloudWebLoginConfig? {
@@ -119,7 +124,8 @@ struct CloudWebLoginConfig {
                 note: "登录天翼云盘后会自动获取 Cookie 并连接，不用手填。登录后等页面跳转完成再获取。",
                 usesDesktopUserAgent: true,
                 captureCookieNames: ["COOKIE_LOGIN_USER"],
-                manualRequiresGroups: true)
+                manualRequiresGroups: true,
+                webViewValidationURL: URL(string: "https://cloud.189.cn/api/open/file/listFiles.action?folderId=-11&pageNum=1&pageSize=1&mediaType=0&iconOption=5&orderBy=lastOpTime&descending=true")!)
         case "jianguoyun":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://www.jianguoyun.com/")!,
@@ -159,6 +165,10 @@ struct CloudWebLoginView: View {
     @StateObject private var session = CloudWebLoginSession()
     @State private var status = "在下面登录，登录成功后自动获取…"
     @State private var captured = false
+    /// 天翼 Cookie 跳转过程中会轮换，要求连续两次检测值不变才抓。
+    @State private var stableHeader = ""
+    @State private var stableCount = 0
+    @State private var validationAttempts = 0
 
     var body: some View {
         NavigationStack {
@@ -286,6 +296,14 @@ struct CloudWebLoginView: View {
                     .map { "\($0)=\(byName[$0]?.value ?? "")" }
                     .joined(separator: "; ")
                 if !header.isEmpty {
+                    if let validationURL = config.webViewValidationURL {
+                        if await validateInWebView(
+                            webView: webView, url: validationURL,
+                            header: header, manual: manual) {
+                            finish(with: header)
+                        }
+                        return
+                    }
                     finish(with: header)
                     return
                 }
@@ -294,6 +312,59 @@ struct CloudWebLoginView: View {
         if manual {
             status = "还没检测到登录成功，登录完再点获取，或等自动检测。"
         }
+    }
+
+    /// 天翼同通道验证：Cookie 值先稳定（连续两次不变、页面已跳回
+    /// cloud.189.cn），再在登录网页内 fetch 一次列表接口。网页内
+    /// 通了才抓取；回 check ip 说明会话还没绑到当前出口，继续等
+    /// 跳转/轮换，不把半成品抓出去。验证本身失败（网络等）重试
+    /// 两次后放行，出去后接口双栈还会再试。
+    private func validateInWebView(webView: WKWebView, url: URL,
+                                   header: String,
+                                   manual: Bool) async -> Bool {
+        if header == stableHeader {
+            stableCount += 1
+        } else {
+            stableHeader = header
+            stableCount = 1
+            validationAttempts = 0
+        }
+        guard webView.url?.host == url.host else {
+            status = "已登录，等页面跳转完成…"
+            return false
+        }
+        if !manual && stableCount < 2 {
+            status = "已登录，正在确认登录状态…"
+            return false
+        }
+        let script = "const r = await fetch(validationURL, "
+            + "{credentials: 'include', "
+            + "headers: {'Accept': 'application/json'}});"
+            + "return (await r.text()).slice(0, 2000);"
+        let text: String
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                script, arguments: ["validationURL": url.absoluteString],
+                in: nil, contentWorld: .page)
+            text = result as? String ?? ""
+        } catch {
+            validationAttempts += 1
+            if validationAttempts >= 2 { return true }
+            status = "已登录，正在确认登录状态…"
+            return false
+        }
+        if text.lowercased().contains("check ip")
+            || text.contains("InvalidSessionKey") {
+            validationAttempts += 1
+            if validationAttempts >= 4 {
+                // 网页内都对不上：多半会话绑的是别的出口，放行
+                // 让接口层双栈+刷新再试，不在这里死等。
+                return true
+            }
+            status = "登录状态还没稳定，等几秒自动重试…"
+            return false
+        }
+        return true
     }
 
     private func finish(with credential: String) {
