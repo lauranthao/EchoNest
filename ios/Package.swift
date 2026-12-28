@@ -16,7 +16,7 @@ let package = Package(
     targets: [
         .target(name: "PlaybackCore", dependencies: [
             .product(name: "ffmpegkit", package: "ffmpeg-kit")
-        ]),
+        ], swiftSettings: [.swiftLanguageMode(.v5)]),
         .target(name: "EchoNestUI", dependencies: [
             "PlaybackCore",
             .product(name: "MelismaKit", package: "melismakit"),
@@ -25,8 +25,10 @@ let package = Package(
             .product(name: "MelismaBackground", package: "melismakit"),
             .product(name: "MelismaControls", package: "melismakit"),
             .product(name: "MelismaStage", package: "melismakit")
-        ], resources: [.process("Resources")]),
-        .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"]),
-        .testTarget(name: "EchoNestUITests", dependencies: ["EchoNestUI"])
+        ], resources: [.process("Resources")], swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"],
+                    swiftSettings: [.swiftLanguageMode(.v5)]),
+        .testTarget(name: "EchoNestUITests", dependencies: ["EchoNestUI"],
+                    swiftSettings: [.swiftLanguageMode(.v5)])
     ]
 )
