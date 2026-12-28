@@ -28,29 +28,45 @@ struct CloudWebLoginConfig {
     /// 桌面版页面（天翼/115 无移动版）按此宽度缩放整页适配屏幕。
     var desktopViewportWidth: Int? = nil
     let note: String
+    /// 桌面 UA：天翼/阿里/115 的登录态只在桌面版成立（见各配置注释），
+    /// 移动 UA 会落 H5 版，抓到的凭证和桌面接口对不上。
+    var usesDesktopUserAgent = false
+    /// 只抓这些名字的 Cookie（天翼只认 COOKIE_LOGIN_USER，整段拍平
+    /// 发送会带上其他子域的跟踪 Cookie，接口直接回 HTTP 400）。
+    var captureCookieNames: [String]? = nil
+    /// 手动点「登录好了，获取」也必须命中 requiredCookieGroups
+    /// （天翼没拿到桌面会话时抓了也连不上，不如等跳转完成）。
+    var manualRequiresGroups = false
 
     static func config(for preset: CloudDrivePreset,
                        serverText: String) -> CloudWebLoginConfig? {
         switch preset.id {
         case "aliyun-direct":
             return CloudWebLoginConfig(
-                loginURL: URL(string: "https://www.aliyundrive.com/")!,
+                // 桌面版登录页：移动 UA 会落 H5/引导下载 App，登录态
+                // 不写进桌面版的 localStorage token，抓不到 refresh_token。
+                loginURL: URL(string: "https://www.alipan.com/sign/in")!,
                 cookieDomainSuffixes: ["aliyundrive.com", "alipan.com"],
                 requiredCookieGroups: [],
                 successURLFragments: [],
-                // 移动 UA 登录后可能落在 alipan.com，token 键名/存储位置
-                // 不止一种：localStorage 与 sessionStorage 逐个键扫，
-                // 值是 JSON 就取 refresh_token，是裸串就直接用。
-                tokenScript: "(function(){try{var stores=[localStorage,sessionStorage];"
-                    + "var keys=['token','refresh_token','refreshToken'];"
-                    + "for(var s=0;s<stores.length;s++){for(var k=0;k<keys.length;k++){"
-                    + "var v=stores[s].getItem(keys[k]);if(!v)continue;"
-                    + "try{var o=JSON.parse(v);"
-                    + "var t=o.refresh_token||o.refreshToken||(o.token&&o.token.refresh_token)||'';"
-                    + "if(t)return t;}catch(e){if(v.length>20)return v;}}}"
+                // localStorage 与 sessionStorage 全部键扫 refresh_token
+                // （键名/嵌套层级不止一种），JSON 递归找，裸串直接用。
+                tokenScript: "(function(){try{function find(o,d){"
+                    + "if(!o||d>4)return '';if(typeof o==='string')return '';"
+                    + "var t=o.refresh_token||o.refreshToken;if(t)return t;"
+                    + "for(var k in o){var r=find(o[k],d+1);if(r)return r;}"
+                    + "return '';}"
+                    + "var stores=[localStorage,sessionStorage];"
+                    + "for(var s=0;s<stores.length;s++){"
+                    + "for(var i=0;i<stores[s].length;i++){"
+                    + "var v=stores[s].getItem(stores[s].key(i));if(!v)continue;"
+                    + "try{var t=find(JSON.parse(v),0);if(t)return t;}"
+                    + "catch(e){}}}"
                     + "return '';}catch(e){return '';}})()",
                 capturesCredential: true,
-                note: "登录阿里云盘后会自动获取 refresh_token 并连接，不用手填。")
+                desktopViewportWidth: 1280,
+                note: "登录阿里云盘后会自动获取 refresh_token 并连接，不用手填。可以用阿里云盘 App 扫码，或短信验证码登录。",
+                usesDesktopUserAgent: true)
         case "baidu-direct":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://pan.baidu.com/wap/home")!,
@@ -70,7 +86,11 @@ struct CloudWebLoginConfig {
                                       "pan.quark.cn/list"],
                 tokenScript: nil,
                 capturesCredential: true,
-                note: "登录夸克网盘后会自动获取 Cookie 并连接，不用手填。")
+                // 移动 UA 打开 pan.quark.cn 会被跳到推广 H5 页，
+                // 根本到不了登录页；必须桌面 UA + 整页缩放。
+                desktopViewportWidth: 1280,
+                note: "登录夸克网盘后会自动获取 Cookie 并连接，不用手填。可以用夸克 App 扫码登录。",
+                usesDesktopUserAgent: true)
         case "pan115-direct":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://115.com/")!,
@@ -80,22 +100,26 @@ struct CloudWebLoginConfig {
                 tokenScript: nil,
                 capturesCredential: true,
                 desktopViewportWidth: 1280,
-                note: "登录 115 后会自动获取 Cookie 并连接，不用手填。115 对多端登录敏感，可能挤掉其他网页登录。")
+                note: "登录 115 后会自动获取 Cookie 并连接，不用手填。115 对多端登录敏感，可能挤掉其他网页登录。",
+                usesDesktopUserAgent: true)
         case "cloud189-direct":
             return CloudWebLoginConfig(
-                loginURL: URL(string: "https://cloud.189.cn/")!,
+                // 桌面版登录入口（公开实现同款）：走统一登录后跳回
+                // cloud.189.cn 建立桌面会话 COOKIE_LOGIN_USER。
+                // 移动 UA 登录落 H5 版只种 SSON，桌面接口不认，
+                // listFiles 直接回 HTTP 400 InvalidSessionKey
+                // （cookieUserSession is null，已实测）。
+                loginURL: URL(string: "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fmain.action")!,
                 cookieDomainSuffixes: ["189.cn"],
-                // 移动 UA 登录后跳 H5 版（h5.cloud.189.cn/main.html），
-                // 种的是 SSON，不是桌面版的 COOKIE_LOGIN_USER；
-                // 原检测只认桌面版，所以登录好了也不自动获取。
-                requiredCookieGroups: [["COOKIE_LOGIN_USER", "loginUser", "SSON"]],
-                // H5 的 main.html 未登录也会打开，不能拿它当成功标志，
-                // 靠 SSON 等登录 Cookie 判断；桌面版 /web/main 保留。
-                successURLFragments: ["/web/main/file"],
+                requiredCookieGroups: [["COOKIE_LOGIN_USER"]],
+                successURLFragments: [],
                 tokenScript: nil,
                 capturesCredential: true,
                 desktopViewportWidth: 1280,
-                note: "登录天翼云盘后会自动获取 Cookie 并连接，不用手填。")
+                note: "登录天翼云盘后会自动获取 Cookie 并连接，不用手填。登录后等页面跳转完成再获取。",
+                usesDesktopUserAgent: true,
+                captureCookieNames: ["COOKIE_LOGIN_USER"],
+                manualRequiresGroups: true)
         case "jianguoyun":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://www.jianguoyun.com/")!,
@@ -146,7 +170,8 @@ struct CloudWebLoginView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                 CloudWebView(session: session, initialURL: config.loginURL,
-                             desktopViewportWidth: config.desktopViewportWidth)
+                             desktopViewportWidth: config.desktopViewportWidth,
+                             usesDesktopUserAgent: config.usesDesktopUserAgent)
                 if config.capturesCredential {
                     HStack(spacing: 12) {
                         if captured {
@@ -235,12 +260,17 @@ struct CloudWebLoginView: View {
             // 手动点「登录好了，获取」是用户确认已登录：只要有该域名
             // Cookie 就直接抓整段去连接验证，不再被检测条件挡住
             // （各家 Cookie 名/跳转页会变，自动检测漏了还有这条路）。
-            if !relevant.isEmpty && (groupsOK || urlOK || manual) {
+            // 天翼例外：没拿到 COOKIE_LOGIN_USER 抓了也连不上，
+            // 手动也要等桌面会话建立。
+            let manualOK = manual && (!config.manualRequiresGroups || groupsOK)
+            if !relevant.isEmpty && (groupsOK || urlOK || manualOK) {
                 // 同名 Cookie 多个域名时优先更具体的域名
                 // （cloud.189.cn > 189.cn），值含非法头字符的丢弃，
                 // 否则整段 Cookie 头会让服务器回 HTTP 400。
                 var byName: [String: (domain: String, value: String)] = [:]
                 for cookie in relevant {
+                    if let only = config.captureCookieNames,
+                       !only.contains(cookie.name) { continue }
                     let value = cookie.value
                     if value.isEmpty || value.contains(";")
                         || value.unicodeScalars.contains(where: {
@@ -255,8 +285,10 @@ struct CloudWebLoginView: View {
                 let header = byName.keys.sorted()
                     .map { "\($0)=\(byName[$0]?.value ?? "")" }
                     .joined(separator: "; ")
-                finish(with: header)
-                return
+                if !header.isEmpty {
+                    finish(with: header)
+                    return
+                }
             }
         }
         if manual {
@@ -283,9 +315,11 @@ struct CloudWebView: UIViewRepresentable {
     let session: CloudWebLoginSession
     let initialURL: URL
     var desktopViewportWidth: Int? = nil
+    var usesDesktopUserAgent = false
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth)
+        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth,
+                                       usesDesktopUserAgent: usesDesktopUserAgent)
         webView.load(URLRequest(url: initialURL))
         return webView
     }
@@ -297,9 +331,11 @@ struct CloudWebView: NSViewRepresentable {
     let session: CloudWebLoginSession
     let initialURL: URL
     var desktopViewportWidth: Int? = nil
+    var usesDesktopUserAgent = false
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth)
+        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth,
+                                       usesDesktopUserAgent: usesDesktopUserAgent)
         webView.load(URLRequest(url: initialURL))
         return webView
     }
@@ -309,7 +345,8 @@ struct CloudWebView: NSViewRepresentable {
 #endif
 
 private func makeCloudWebView(session: CloudWebLoginSession,
-                              desktopViewportWidth: Int?) -> WKWebView {
+                              desktopViewportWidth: Int?,
+                              usesDesktopUserAgent: Bool = false) -> WKWebView {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     if let width = desktopViewportWidth {
@@ -324,10 +361,14 @@ private func makeCloudWebView(session: CloudWebLoginSession,
         configuration.userContentController.addUserScript(script)
     }
     let webView = WKWebView(frame: .zero, configuration: configuration)
-    // 移动 UA 拿移动版登录页（阿里/百度/夸克自适应手机宽度）；
-    // 桌面版页面靠上面的 viewport 缩放适配。
-    webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
-        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+    // 百度走移动版登录页；天翼/阿里/夸克/115 必须桌面 UA：
+    // 移动 UA 分别落 H5 版、引导下载 App、推广页，登录态与
+    // 接口对不上。桌面版页面靠上面的 viewport 缩放适配。
+    webView.customUserAgent = usesDesktopUserAgent
+        ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+        : "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
+            + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
     webView.allowsBackForwardNavigationGestures = true
     #if os(iOS)
     webView.scrollView.minimumZoomScale = 0.3
