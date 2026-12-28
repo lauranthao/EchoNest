@@ -83,7 +83,15 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     public init(provider: NativeCloudProvider, credential: String, sourceID: String,
                 onCredentialRotated: (@Sendable (String) async -> Void)? = nil) {
         self.provider = provider
-        self.credential = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 手动粘贴可能带 "Cookie:" 前缀/换行，非法头字符会让服务器回 400。
+        var cleaned = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.lowercased().hasPrefix("cookie:") {
+            cleaned = String(cleaned.dropFirst("cookie:".count))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        self.credential = cleaned
+            .components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = sourceID
         self.onCredentialRotated = onCredentialRotated
     }
@@ -420,6 +428,8 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 URLQueryItem(name: "start", value: "\(start)"),
                 URLQueryItem(name: "limit", value: "1000"),
                 URLQueryItem(name: "web", value: "1"),
+                URLQueryItem(name: "channel", value: "chunlei"),
+                URLQueryItem(name: "clienttype", value: "0"),
                 URLQueryItem(name: "app_id", value: "250528")
             ]
             let json = try await getJSON(components.url!, headers: cookieHeaders(
@@ -485,7 +495,10 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 URLQueryItem(name: "pdir_fid", value: parentID),
                 URLQueryItem(name: "_page", value: "\(page)"),
                 URLQueryItem(name: "_size", value: "100"),
-                URLQueryItem(name: "_sort", value: "file_type:asc,file_name:asc")
+                URLQueryItem(name: "uc_param_str", value: ""),
+                URLQueryItem(name: "_fetch_total", value: "1"),
+                URLQueryItem(name: "_fetch_sub_dirs", value: "0"),
+                URLQueryItem(name: "_sort", value: "file_type:asc,updated_at:desc")
             ]
             let json = try await getJSON(components.url!, headers: cookieHeaders(
                 referer: "https://pan.quark.cn/", userAgent: Self.quarkUA))
@@ -607,17 +620,21 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     private func cloud189List(folderID: String) async throws -> [WebDAVEntry] {
         var entries: [WebDAVEntry] = []
         var page = 1
-        for _ in 0..<20 {
+        for _ in 0..<100 {
             var components = URLComponents(
                 string: "https://cloud.189.cn/api/open/file/listFiles.action")!
             components.queryItems = [
                 URLQueryItem(name: "folderId", value: folderID),
                 URLQueryItem(name: "pageNum", value: "\(page)"),
-                URLQueryItem(name: "pageSize", value: "1000"),
+                // 网页版原参数：pageSize 上限 60、orderBy 只认
+                // lastOpTime 等枚举，写 1000/filename 服务器回 HTTP 400。
+                URLQueryItem(name: "pageSize", value: "60"),
                 URLQueryItem(name: "mediaType", value: "0"),
                 URLQueryItem(name: "iconOption", value: "5"),
-                URLQueryItem(name: "orderBy", value: "filename"),
-                URLQueryItem(name: "descending", value: "false")
+                URLQueryItem(name: "orderBy", value: "lastOpTime"),
+                URLQueryItem(name: "descending", value: "true"),
+                URLQueryItem(name: "noCache",
+                             value: "\(Double.random(in: 0..<1))")
             ]
             let json = try await getJSON(components.url!, headers: cookieHeaders(
                 referer: "https://cloud.189.cn/web/main/file/folder/-11"))
@@ -638,9 +655,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                     path: fid, name: name, isDirectory: false,
                     size: Self.int64(item["size"]), parentID: folderID))
             }
-            if folders.count + files.count < 1000 { break }
+            if folders.count + files.count < 60 { break }
             page += 1
-            if page > 20 { truncatedListings.insert(folderID) }
+            if page > 100 { truncatedListings.insert(folderID) }
         }
         return entries
     }
@@ -651,7 +668,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         components.queryItems = [
             URLQueryItem(name: "fileId", value: fileID),
             URLQueryItem(name: "dt", value: "1"),
-            URLQueryItem(name: "flag", value: "1")
+            URLQueryItem(name: "flag", value: "1"),
+            URLQueryItem(name: "noCache",
+                         value: "\(Double.random(in: 0..<1))")
         ]
         let json = try await getJSON(components.url!, headers: cookieHeaders(
             referer: "https://cloud.189.cn/web/main/file/folder/-11"))
@@ -669,7 +688,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 
     private static func check189(_ json: [String: Any]) throws {
-        if let code = json["res_code"] as? String, code != "0" {
+        // res_code 网页版是数字，旧代码只认字符串会把报错当成功。
+        let code = string(json["res_code"]) ?? "0"
+        if code != "0" {
             if code == "InvalidSessionKey" || code.contains("Session") {
                 throw MusicSourceError.unauthorized
             }
@@ -755,8 +776,18 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         guard let http = response as? HTTPURLResponse else {
             throw MusicSourceError.malformedResponse
         }
-        // 非 2xx 先抛分类错误，不拿错误页当 JSON 解析。
         guard (200..<300).contains(http.statusCode) else {
+            // 带上服务器错误信息（res_message/message），不再只报
+            // HTTP 状态码；不含请求头与凭证。
+            if let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any],
+               let message = (json["res_message"] as? String)
+                ?? (json["message"] as? String)
+                ?? (json["error"] as? String), !message.isEmpty {
+                throw MusicSourceError.providerError(
+                    code: http.statusCode,
+                    message: "请求失败（HTTP \(http.statusCode)）：\(message)")
+            }
             throw MusicSourceError.forHTTPStatus(http.statusCode)
         }
         guard let json = try? JSONSerialization.jsonObject(with: data)
