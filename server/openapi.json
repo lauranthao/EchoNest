@@ -1,45 +1,252 @@
 {
-  "openapi": "3.1.0",
-  "info": { "title": "EchoNest API", "version": "1.0.0" },
-  "servers": [{ "url": "https://api.example.invalid" }],
-  "paths": {
-    "/healthz": {
-      "get": {
-        "summary": "Liveness check",
-        "responses": { "200": { "description": "Service is alive" } }
-      }
-    },
-    "/v1/config": {
-      "get": {
-        "summary": "Fetch non-secret app configuration",
-        "responses": { "200": { "description": "Versioned configuration; clients must retain safe local defaults" } }
-      }
-    },
-    "/v1/telemetry/playback": {
-      "post": {
-        "summary": "Validate and acknowledge a minimal playback event",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PlaybackEvent" } } } },
+    "components": {
         "responses": {
-          "202": { "description": "Accepted for validation; current server does not persist payloads" },
-          "400": { "description": "Malformed JSON or JSON payload must be an object" },
-          "413": { "description": "Payload exceeds 16 KiB" },
-          "415": { "description": "JSON content type required" },
-          "422": { "description": "Unsupported event or invalid duration" }
-        }
-      }
-    }
-  },
-  "components": {
-    "schemas": {
-      "PlaybackEvent": {
-        "type": "object",
-        "required": ["type"],
-        "properties": {
-          "type": { "type": "string", "enum": ["resolve_started", "resolve_failed", "first_audio", "playback_failed"] },
-          "durationMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
+            "NotFound": {
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "$ref": "#/components/schemas/Error"
+                        }
+                    }
+                },
+                "description": "Unknown path (any method)"
+            }
         },
-        "additionalProperties": true
-      }
-    }
-  }
+        "schemas": {
+            "Config": {
+                "additionalProperties": false,
+                "properties": {
+                    "apiVersion": {
+                        "const": "1",
+                        "type": "string"
+                    },
+                    "features": {
+                        "additionalProperties": false,
+                        "properties": {
+                            "accountManagement": {
+                                "const": false,
+                                "type": "boolean"
+                            },
+                            "cloudLibrarySync": {
+                                "const": false,
+                                "type": "boolean"
+                            },
+                            "subscriptions": {
+                                "const": false,
+                                "type": "boolean"
+                            },
+                            "telemetryPersistence": {
+                                "const": false,
+                                "type": "boolean"
+                            }
+                        },
+                        "required": [
+                            "cloudLibrarySync",
+                            "subscriptions",
+                            "accountManagement",
+                            "telemetryPersistence"
+                        ],
+                        "type": "object"
+                    },
+                    "revision": {
+                        "type": "string"
+                    },
+                    "sourceAdapters": {
+                        "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "id": {
+                                    "enum": [
+                                        "subsonic",
+                                        "jellyfin",
+                                        "webdav",
+                                        "cloud",
+                                        "local"
+                                    ],
+                                    "type": "string"
+                                },
+                                "mode": {
+                                    "enum": [
+                                        "direct-client",
+                                        "on-device"
+                                    ],
+                                    "type": "string"
+                                },
+                                "requiresUserServer": {
+                                    "type": "boolean"
+                                }
+                            },
+                            "required": [
+                                "id",
+                                "mode",
+                                "requiresUserServer"
+                            ],
+                            "type": "object"
+                        },
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "apiVersion",
+                    "revision",
+                    "sourceAdapters",
+                    "features"
+                ],
+                "type": "object"
+            },
+            "Error": {
+                "additionalProperties": true,
+                "properties": {
+                    "error": {
+                        "type": "string"
+                    },
+                    "requestId": {
+                        "format": "uuid",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "error",
+                    "requestId"
+                ],
+                "type": "object"
+            },
+            "PlaybackEvent": {
+                "additionalProperties": false,
+                "properties": {
+                    "durationMs": {
+                        "maximum": 600000,
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "type": {
+                        "enum": [
+                            "resolve_started",
+                            "resolve_failed",
+                            "first_audio",
+                            "playback_failed"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "type"
+                ],
+                "type": "object"
+            }
+        }
+    },
+    "info": {
+        "description": "Stateless companion API (apiVersion 1). It serves non-secret configuration and acknowledges allowlisted playback telemetry without persisting it. Music sources (Subsonic/Navidrome, Jellyfin, WebDAV, cloud drives, local files) are direct-client: the device talks to the user's own server, this API never proxies media or receives credentials.",
+        "title": "EchoNest API",
+        "version": "0.1.0"
+    },
+    "openapi": "3.1.0",
+    "paths": {
+        "/healthz": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "description": "Service is alive"
+                    },
+                    "405": {
+                        "description": "Method not allowed; Allow lists GET, HEAD"
+                    }
+                },
+                "summary": "Liveness check"
+            },
+            "head": {
+                "responses": {
+                    "200": {
+                        "description": "Service is alive"
+                    },
+                    "405": {
+                        "description": "Method not allowed; Allow lists GET, HEAD"
+                    }
+                },
+                "summary": "Liveness check headers only (same as GET, empty body)"
+            }
+        },
+        "/v1/config": {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Config"
+                                }
+                            }
+                        },
+                        "description": "Versioned configuration with the real source adapters (subsonic, jellyfin, webdav, cloud, local) and honest feature flags; clients must retain safe local defaults"
+                    },
+                    "405": {
+                        "description": "Method not allowed; Allow lists GET, HEAD"
+                    },
+                    "429": {
+                        "description": "Per-IP rate limit exceeded; see Retry-After"
+                    }
+                },
+                "summary": "Fetch non-secret app configuration"
+            },
+            "head": {
+                "responses": {
+                    "200": {
+                        "description": "Configuration available"
+                    },
+                    "405": {
+                        "description": "Method not allowed; Allow lists GET, HEAD"
+                    },
+                    "429": {
+                        "description": "Per-IP rate limit exceeded; see Retry-After"
+                    }
+                },
+                "summary": "Configuration headers only (same as GET, empty body)"
+            }
+        },
+        "/v1/telemetry/playback": {
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/PlaybackEvent"
+                            }
+                        }
+                    },
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "description": "Accepted for validation; current server does not persist payloads"
+                    },
+                    "400": {
+                        "description": "Malformed JSON or JSON payload must be an object"
+                    },
+                    "405": {
+                        "description": "Method not allowed; Allow lists POST"
+                    },
+                    "413": {
+                        "description": "Payload exceeds 16 KiB"
+                    },
+                    "415": {
+                        "description": "JSON content type required"
+                    },
+                    "422": {
+                        "description": "Unknown field (only type and durationMs are allowed), unsupported event type, or invalid duration"
+                    },
+                    "429": {
+                        "description": "Per-IP rate limit exceeded; see Retry-After"
+                    }
+                },
+                "summary": "Validate and acknowledge a minimal playback event"
+            }
+        }
+    },
+    "servers": [
+        {
+            "description": "Relative to wherever this self-hosted server is deployed; there is no hosted EchoNest endpoint. Put a TLS reverse proxy in front of any public deployment.",
+            "url": "/"
+        }
+    ]
 }

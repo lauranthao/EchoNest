@@ -26,5 +26,11 @@ final class UpdateCheckerTests: XCTestCase {
         } else {
             XCTFail("无版本号标签应为 unavailable")
         }
+        // 当前版本读不到（未知）时不许误报有更新。
+        if case .unavailable = UpdateChecker.evaluate(
+            tag: "v9.9.9-build999", pageURL: nil, currentVersion: "未知", currentBuild: "未知") {
+        } else {
+            XCTFail("当前版本未知应为 unavailable")
+        }
     }
 }

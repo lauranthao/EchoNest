@@ -25,7 +25,7 @@ enum UpdateCheckResult: Equatable {
 }
 
 enum UpdateChecker {
-    /// 从标签里抽版本号数字，如 "v0.1.0-build14" -> [0, 1, 0, 14]。
+    /// 从标签里抽版本号数字，如 "v0.1.0-build15" -> [0, 1, 0, 14]。
     static func versionNumbers(in text: String) -> [Int] {
         var numbers: [Int] = []
         var current = ""
@@ -56,6 +56,9 @@ enum UpdateChecker {
                          currentVersion: String, currentBuild: String) -> UpdateCheckResult {
         let latest = versionNumbers(in: tag)
         let current = versionNumbers(in: currentVersion) + versionNumbers(in: currentBuild)
+        guard !current.isEmpty else {
+            return .unavailable(reason: "当前版本未知，无法判断是否有新版本。")
+        }
         guard !latest.isEmpty else {
             return .unavailable(reason: "公开源最新标签「\(tag)」里没有可识别的版本号。")
         }
@@ -95,11 +98,14 @@ enum UpdateChecker {
 
 #if canImport(SwiftUI)
 struct AboutView: View {
+    // 读不到就如实说未知，不写死回退版本冒充当前版（会误报/漏报更新）。
     static var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "未知"
     }
     static var currentBuild: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "14"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? "未知"
     }
 
     var body: some View {

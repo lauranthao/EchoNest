@@ -4,19 +4,72 @@ on:
     branches: ["main", "foundation/**", "hao/**"]
   pull_request:
     branches: ["main"]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   server-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: server
       - run: npm test
         working-directory: server
+  server-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t echonest-api server
+      - name: Smoke test on a non-default PORT (health check must follow $PORT)
+        run: |
+          docker run -d --name echonest-api -e PORT=8899 -p 8899:8899 echonest-api
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8899/healthz; then break; fi
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:8899/healthz
+          curl -fs http://127.0.0.1:8899/v1/config
+          for i in $(seq 1 30); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' echonest-api)"
+            echo "health: $status"
+            [ "$status" = "healthy" ] && break
+            sleep 2
+          done
+          [ "$(docker inspect -f '{{.State.Health.Status}}' echonest-api)" = "healthy" ]
+      - name: Container logs
+        if: always()
+        run: docker logs echonest-api || true
   ios-core-tests:
     runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Swift package tests
         run: swift test --package-path ios
+  ios-app-build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build unsigned IPA (xcodegen + xcodebuild + package checks)
+        run: scripts/build-ipa.sh
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echonest-ipa
+          path: ios/*.ipa
+          if-no-files-found: error
+          retention-days: 7

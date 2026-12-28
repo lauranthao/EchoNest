@@ -41,6 +41,11 @@
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<!-- 用户自填的音乐服务器/云盘可能是 http（局域网 NAS、WebDAV 桥接等），
+		     地址由用户自己输入，不是写死的第三方端点，故放开任意加载；
+		     本地网络说明保留，首次连局域网仍弹系统授权。 -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
@@ -57,10 +62,6 @@
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>
-		<key>UIColorName</key>
-		<string></string>
-		<key>UIImageName</key>
-		<string></string>
 		<key>UIImageRespectsSafeAreaInsets</key>
 		<true/>
 	</dict>

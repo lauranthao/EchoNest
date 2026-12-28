@@ -3,8 +3,21 @@ set -euo pipefail
 # EchoNest unsigned IPA for self-signing. Run on macOS with Xcode + XcodeGen.
 cd "$(dirname "$0")/../ios"
 command -v xcodegen >/dev/null || { echo "xcodegen not found: brew install xcodegen"; exit 1; }
+# Version/build come from project.yml only; never hard-code them here, or a
+# version bump silently ships a mislabelled IPA.
+parse_setting() {
+  sed -n "s/^[[:space:]]*$1:[[:space:]]*\"\{0,1\}\([0-9][0-9.]*\)\"\{0,1\}.*/\1/p" project.yml | head -n 1
+}
+VERSION="$(parse_setting MARKETING_VERSION)"
+BUILD="$(parse_setting CURRENT_PROJECT_VERSION)"
+if [ -z "$VERSION" ] || [ -z "$BUILD" ]; then
+  echo "PACKAGE_CHECK_FAILED project.yml version/build parse expected=non-empty actual=version='$VERSION' build='$BUILD'"
+  exit 1
+fi
+IPA_NAME="EchoNest-$VERSION-build$BUILD.ipa"
+echo "Building EchoNest $VERSION build $BUILD"
 xcodegen generate
-rm -rf build Payload EchoNest-0.1.0-build14.ipa
+rm -rf build Payload "$IPA_NAME"
 xcodebuild -project EchoNest.xcodeproj -scheme EchoNest -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
@@ -42,12 +55,19 @@ check_exists() {
   fi
   echo "package check ok: $key present"
 }
-check_eq CFBundleShortVersionString "0.1.0"
-check_eq CFBundleVersion "14"
+check_eq CFBundleShortVersionString "$VERSION"
+check_eq CFBundleVersion "$BUILD"
 check_eq CFBundleDisplayName "EchoNest"
 check_exists UILaunchScreen
 check_contains UIBackgroundModes audio
 check_contains CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName AppIcon
+check_eq NSAppTransportSecurity:NSAllowsArbitraryLoads "true"
+check_exists NSLocalNetworkUsageDescription
+if [ ! -f "$APP/PrivacyInfo.xcprivacy" ]; then
+  echo "PACKAGE_CHECK_FAILED PrivacyInfo.xcprivacy expected=present actual=<missing>"
+  exit 1
+fi
+echo "package check ok: PrivacyInfo.xcprivacy present"
 if [ ! -f "$APP/Assets.car" ]; then
   echo "PACKAGE_CHECK_FAILED Assets.car expected=present actual=<missing>"
   exit 1
@@ -58,9 +78,9 @@ if ! ls "$APP"/AppIcon*.png >/dev/null 2>&1; then
   exit 1
 fi
 echo "package check ok: AppIcon*.png present"
-echo "PACKAGE_OK version=0.1.0 build=14 icon=AppIcon launch=UILaunchScreen background=audio"
+echo "PACKAGE_OK version=$VERSION build=$BUILD icon=AppIcon launch=UILaunchScreen background=audio"
 mkdir Payload
 cp -R "$APP" Payload/
-zip -qry EchoNest-0.1.0-build14.ipa Payload
+zip -qry "$IPA_NAME" Payload
 rm -rf Payload
-echo "IPA: ios/EchoNest-0.1.0-build14.ipa"
+echo "IPA: ios/$IPA_NAME"
