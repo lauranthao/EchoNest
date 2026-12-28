@@ -177,6 +177,10 @@ public final class AppModel: ObservableObject {
     private var coverInFlight: [String: Task<Data?, Never>] = [:]
     private var cachedAllAlbums: [Album]?
     private var cachedAllArtists: [Artist]?
+    /// 高频货架缓存：输入（服务器 frequent / 最近播放 / 收藏）没变就
+    /// 返回同一份，播放进度每 0.25 秒重渲染不重排，货架不乱跳。
+    private var cachedFrequentShelf: [Album]?
+    private var cachedFrequentShelfKey: String?
     private func invalidateDerivedLibrary() {
         cachedAllAlbums = nil
         cachedAllArtists = nil
@@ -2356,25 +2360,53 @@ extension AppModel {
     }
 
     /// 高频专辑（服务器 frequent 为空时按最近播放出现次数派生）。
+    /// 顺序必须确定且稳定：旧实现只按次数排序、并列靠字典迭代顺序，
+    /// 每播一首 recent 顺序一变并列项就整排洗牌，看着一直乱跳。
+    /// 现在次数降序、并列按标题/歌手/来源固定排序，且结果缓存，
+    /// 输入没变时每次渲染返回同一份。
     public var frequentAlbumShelf: [Album] {
-        if !frequentAlbums.isEmpty { return frequentAlbums }
-        var counts: [String: Int] = [:]
-        var byKey: [String: Album] = [:]
-        for track in recent + favorites {
-            guard let title = track.album, !title.isEmpty else { continue }
-            let key = "\(track.sourceID)|\(track.artist)|\(title)"
-            counts[key, default: 0] += 1
-            if byKey[key] == nil {
-                byKey[key] = Album(sourceID: track.sourceID,
-                                   sourceAlbumID: track.albumID ?? key,
-                                   title: title, artist: track.artist,
-                                   year: track.year, coverArtID: track.coverArtID)
+        let key = frequentAlbums.map(\.id).joined(separator: ",")
+            + "#" + recent.map(\.id).joined(separator: ",")
+            + "#" + favorites.map(\.id).joined(separator: ",")
+        if key == cachedFrequentShelfKey, let cachedFrequentShelf {
+            return cachedFrequentShelf
+        }
+        let result: [Album]
+        if !frequentAlbums.isEmpty {
+            // 服务器列表去重保序：重复 id 会让 ForEach 身份冲突乱跳。
+            var seen = Set<String>()
+            result = frequentAlbums.filter { seen.insert($0.id).inserted }
+        } else {
+            var counts: [String: Int] = [:]
+            var albumsByKey: [String: Album] = [:]
+            var orderedKeys: [String] = []
+            for track in recent + favorites {
+                guard let title = track.album, !title.isEmpty else { continue }
+                let albumKey = "\(track.sourceID)|\(track.artist)|\(title)"
+                counts[albumKey, default: 0] += 1
+                if albumsByKey[albumKey] == nil {
+                    albumsByKey[albumKey] = Album(
+                        sourceID: track.sourceID,
+                        sourceAlbumID: track.albumID ?? albumKey,
+                        title: title, artist: track.artist,
+                        year: track.year, coverArtID: track.coverArtID)
+                    orderedKeys.append(albumKey)
+                }
+            }
+            result = orderedKeys.compactMap { albumsByKey[$0] }.sorted { lhs, rhs in
+                let lhsCount = counts["\(lhs.sourceID)|\(lhs.artist)|\(lhs.title)"] ?? 0
+                let rhsCount = counts["\(rhs.sourceID)|\(rhs.artist)|\(rhs.title)"] ?? 0
+                if lhsCount != rhsCount { return lhsCount > rhsCount }
+                let titleOrder = lhs.title.localizedCaseInsensitiveCompare(rhs.title)
+                if titleOrder != .orderedSame { return titleOrder == .orderedAscending }
+                let artistOrder = lhs.artist.localizedCaseInsensitiveCompare(rhs.artist)
+                if artistOrder != .orderedSame { return artistOrder == .orderedAscending }
+                return lhs.id < rhs.id
             }
         }
-        return byKey.values.sorted {
-            (counts["\($0.sourceID)|\($0.artist)|\($0.title)"] ?? 0)
-                > (counts["\($1.sourceID)|\($1.artist)|\($1.title)"] ?? 0)
-        }
+        cachedFrequentShelfKey = key
+        cachedFrequentShelf = result
+        return result
     }
 
     public func isFavorite(album: Album) -> Bool { favoriteAlbumIDs.contains(album.id) }

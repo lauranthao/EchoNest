@@ -492,90 +492,6 @@ private struct EchoVolumeRow: View {
 }
 #endif
 
-// MARK: - 控制触摸观察（触摸控制重置歌词自动隐藏计时）
-
-#if os(iOS)
-/// 在窗口上挂不拦截触摸的长按识别器，只报告控制区内的触摸起止；
-/// 控件本身的触摸序列不受影响（音量滑杆、菜单都算）。
-private struct EchoTouchObserver: UIViewRepresentable {
-    var isEnabled: Bool
-    var onInteractionChange: (Bool) -> Void
-
-    func makeUIView(context: Context) -> ObserverView {
-        let view = ObserverView()
-        view.isUserInteractionEnabled = false
-        view.isEnabled = isEnabled
-        view.onInteractionChange = onInteractionChange
-        return view
-    }
-
-    func updateUIView(_ view: ObserverView, context: Context) {
-        view.isEnabled = isEnabled
-        view.onInteractionChange = onInteractionChange
-    }
-
-    static func dismantleUIView(_ view: ObserverView, coordinator: ()) {
-        view.detach()
-    }
-
-    final class ObserverView: UIView, UIGestureRecognizerDelegate {
-        var isEnabled = true
-        var onInteractionChange: ((Bool) -> Void)?
-        private var tracking = false
-        private weak var observedWindow: UIWindow?
-        private lazy var recognizer: UILongPressGestureRecognizer = {
-            let gesture = UILongPressGestureRecognizer(
-                target: self, action: #selector(touchChanged(_:)))
-            gesture.minimumPressDuration = 0
-            gesture.allowableMovement = .greatestFiniteMagnitude
-            gesture.cancelsTouchesInView = false
-            gesture.delaysTouchesBegan = false
-            gesture.delaysTouchesEnded = false
-            gesture.delegate = self
-            return gesture
-        }()
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            detach()
-            if let window {
-                window.addGestureRecognizer(recognizer)
-                observedWindow = window
-            }
-        }
-
-        func detach() {
-            observedWindow?.removeGestureRecognizer(recognizer)
-            observedWindow = nil
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldReceive touch: UITouch) -> Bool {
-            guard isEnabled, window != nil else { return false }
-            return bounds.contains(touch.location(in: self))
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-        ) -> Bool { true }
-
-        @objc private func touchChanged(_ gesture: UILongPressGestureRecognizer) {
-            switch gesture.state {
-            case .began:
-                tracking = true
-                onInteractionChange?(true)
-            case .ended, .cancelled, .failed:
-                guard tracking else { return }
-                tracking = false
-                onInteractionChange?(false)
-            default:
-                break
-            }
-        }
-    }
-}
-#endif
 
 #if os(iOS) && canImport(AVKit)
 /// 底栏 AirPlay（白图标，照播放页深色底）。
@@ -1580,12 +1496,21 @@ public struct PlayerView: View {
             }
         }
         .frame(width: width)
-        .background {
-            #if os(iOS)
-            EchoTouchObserver(isEnabled: !collapsed,
-                              onInteractionChange: controlsTouchChanged)
-            #endif
-        }
+        // 触摸控制重置自动隐藏计时：只挂控制区自己的局部手势。
+        // 旧实现往整个 window 挂长按识别器，会跟系统通知横幅的
+        // 上划关闭等窗口级手势抢触摸，已删。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    if !collapsed, !controlsInteractionActive {
+                        controlsTouchChanged(true)
+                    }
+                }
+                .onEnded { _ in
+                    if controlsInteractionActive {
+                        controlsTouchChanged(false)
+                    }
+                })
         .allowsHitTesting(!collapsed)
         .accessibilityHidden(collapsed)
     }
