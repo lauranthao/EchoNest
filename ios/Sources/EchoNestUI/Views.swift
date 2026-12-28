@@ -354,50 +354,74 @@ struct OnboardingView: View {
         }
         .localImportPicker(isPresented: $importing) { urls in
             Task {
-                await model.importLocal(urls)
                 model.onboardingDone = true
                 dismiss()
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await model.importLocal(urls)
             }
         }
     }
 }
 
 // MARK: - 本地导入选择器
+// 照 Soda 能用的做法：UIKit picker 以 asCopy:true 从顶层控制器弹出，
+// 系统把文件（iCloud 先下载）复制进沙盒再回调，不走 security-scope，
+// 不嵌 SwiftUI sheet（sheet/alert 叠加会吞回调、授权在关闭时失效）。
 #if canImport(UIKit)
-struct DocumentPicker: UIViewControllerRepresentable {
-    var onPick: ([URL]) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        var types: [UTType] = [.audio, .folder, .plainText]
-        for ext in ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf", "lrc"] {
+final class LocalAudioPicker: NSObject, UIDocumentPickerDelegate {
+    private static var retained: LocalAudioPicker?
+    private let onPick: ([URL]) -> Void
+    private init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+    static var audioTypes: [UTType] {
+        var types: [UTType] = [.audio, .folder, .mp3, .mpeg4Audio, .wav, .aiff, .plainText]
+        for ext in ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus",
+                    "alac", "m4b", "caf", "mp4", "lrc"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
         }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
-        picker.allowsMultipleSelection = true
-        picker.delegate = context.coordinator
-        return picker
+        return types
     }
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: ([URL]) -> Void
-        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
-        func documentPicker(_ controller: UIDocumentPickerViewController,
-                            didPickDocumentsAt urls: [URL]) { onPick(urls) }
+
+    static func present(onPick: @escaping ([URL]) -> Void) {
+        let picker = LocalAudioPicker(onPick: onPick)
+        retained = picker
+        let controller = UIDocumentPickerViewController(
+            forOpeningContentTypes: audioTypes, asCopy: true)
+        controller.allowsMultipleSelection = true
+        controller.delegate = picker
+        guard let top = topViewController() else { retained = nil; return }
+        top.present(controller, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        let callback = onPick
+        Self.retained = nil
+        // 等 picker 关完再回调，导入提示弹窗才不会被吞。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { callback(urls) }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        Self.retained = nil
     }
 }
 #endif
 
 extension View {
-    @ViewBuilder
     func localImportPicker(isPresented: Binding<Bool>,
                            onPick: @escaping ([URL]) -> Void) -> some View {
         #if canImport(UIKit)
-        sheet(isPresented: isPresented) {
-            DocumentPicker(onPick: { urls in
-                isPresented.wrappedValue = false
-                onPick(urls)
-            })
-            .ignoresSafeArea()
+        onChange(of: isPresented.wrappedValue) { presented in
+            guard presented else { return }
+            isPresented.wrappedValue = false
+            LocalAudioPicker.present(onPick: onPick)
         }
         #else
         self
