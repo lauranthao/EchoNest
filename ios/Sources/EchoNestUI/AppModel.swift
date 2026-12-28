@@ -105,7 +105,10 @@ public final class AppModel: ObservableObject {
         syncQueue()
     }
     private var playGeneration = 0
-    private var coverCache: [String: Data] = [:]
+    /// 封面两级缓存（内存+磁盘 Caches），重启后列表封面直接读盘。
+    private let coverCache = CoverCache()
+    /// 设置页显示的封面缓存占用（字节），进设置页时刷新。
+    @Published public private(set) var coverCacheBytes: Int64 = 0
     private var restoredPosition: Double?
     private var lastSnapshotSave: Date = .distantPast
     #if os(iOS)
@@ -553,22 +556,55 @@ public final class AppModel: ObservableObject {
         return await subsonicSource.coverURL(coverArtID: coverArtID, size: size)
     }
 
-    /// 封面下载：coverArtID 为空/失效时依次用歌曲 id、专辑 id 兜底
-    /// （Subsonic getCoverArt 的 id 可为歌曲/专辑 id），失败重试一次，
-    /// 校验是真图片才返回，不把错误页当封面。结果进内存缓存。
-    public func coverData(for track: Track, size: Int = 300) async -> Data? {
-        if track.sourceID == localSource.id {
-            return await localSource.artworkData(for: track)
+    // MARK: - 封面缓存
+
+    /// 缓存 key：来源（服务器带主机名，换服务器不串图）+ coverArtID/歌曲 id + 尺寸。
+    /// serverURLText 在 init 就从 UserDefaults 读好，服务器还没恢复时
+    /// key 也稳定，启动列表能直接命中磁盘缓存。
+    private func coverCacheKey(sourceID: String, artID: String?, fallbackID: String,
+                               kind: String, size: Int) -> String {
+        var source = sourceID
+        if sourceID != localSource.id, !Self.isCloudSourceID(sourceID),
+           let host = Self.validatedServerURL(serverURLText)?.host {
+            source = "\(sourceID)@\(host)"
         }
-        if Self.isCloudSourceID(track.sourceID), let source = cloudSource(for: track) {
-            let key = "track:\(track.id):\(size)"
-            if let cached = coverCache[key] { return cached }
+        let art = (artID?.isEmpty == false) ? artID! : fallbackID
+        return "v1|\(kind)|\(source)|\(art)|\(size)"
+    }
+
+    public func refreshCoverCacheSize() async {
+        coverCacheBytes = await coverCache.diskUsageBytes()
+    }
+
+    public func clearCoverCache() async {
+        await coverCache.clear()
+        coverCacheBytes = 0
+    }
+
+    /// 封面获取统一走两级缓存：命中直接返回不请求；未命中才按来源取，
+    /// 成功写盘，失败负缓存短时。来源还没就绪（服务器/云盘未恢复）时
+    /// 不写负缓存，避免启动瞬间把封面毒化半小时。
+    public func coverData(for track: Track, size: Int = 300) async -> Data? {
+        let key = coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
+                                fallbackID: track.sourceTrackID, kind: "track", size: size)
+        if let cached = await coverCache.data(forKey: key) { return cached }
+        if track.sourceID == localSource.id {
+            if coverCache.isNegativeCached(forKey: key) { return nil }
+            let data = await localSource.artworkData(for: track)
+            if let data { coverCache.store(data, forKey: key) }
+            else { coverCache.storeNegative(forKey: key) }
+            return data
+        }
+        if Self.isCloudSourceID(track.sourceID) {
+            guard let source = cloudSource(for: track) else { return nil }
+            if coverCache.isNegativeCached(forKey: key) { return nil }
             let data = await source.coverData(for: track)
-            if let data { coverCache[key] = data }
+            if let data { coverCache.store(data, forKey: key) }
+            else { coverCache.storeNegative(forKey: key) }
             return data
         }
         return await coverData(candidates: [track.coverArtID, track.sourceTrackID, track.albumID],
-                               cacheKey: "track:\(track.id):\(size)", size: size)
+                               cacheKey: key, size: size)
     }
 
     public func coverData(for album: Album, size: Int = 300) async -> Data? {
@@ -576,7 +612,7 @@ public final class AppModel: ObservableObject {
             if let track = localTracks.first(where: {
                 $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
             }) {
-                return await localSource.artworkData(for: track)
+                return await coverData(for: track, size: size)
             }
             return nil
         }
@@ -587,18 +623,26 @@ public final class AppModel: ObservableObject {
            }) {
             return await coverData(for: track, size: size)
         }
+        let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
+                                fallbackID: album.sourceAlbumID, kind: "album", size: size)
         return await coverData(candidates: [album.coverArtID, album.sourceAlbumID],
-                               cacheKey: "album:\(album.id):\(size)", size: size)
+                               cacheKey: key, size: size)
     }
 
     public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {
-        await coverData(candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
-                        cacheKey: "playlist:\(playlist.id):\(size)", size: size)
+        let key = coverCacheKey(sourceID: playlist.sourceID, artID: playlist.coverArtID,
+                                fallbackID: playlist.sourcePlaylistID, kind: "playlist", size: size)
+        return await coverData(candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
+                               cacheKey: key, size: size)
     }
 
+    /// 服务器封面下载：coverArtID 为空/失效时依次用歌曲 id、专辑 id 兜底
+    /// （Subsonic getCoverArt 的 id 可为歌曲/专辑 id），失败重试一次，
+    /// 校验是真图片才返回，不把错误页当封面。成功写盘、失败负缓存。
     private func coverData(candidates: [String?], cacheKey: String, size: Int) async -> Data? {
-        if let cached = coverCache[cacheKey] { return cached }
+        if let cached = await coverCache.data(forKey: cacheKey) { return cached }
         guard let subsonicSource else { return nil }
+        if coverCache.isNegativeCached(forKey: cacheKey) { return nil }
         var seen = Set<String>()
         for candidate in candidates {
             guard let candidate, !candidate.isEmpty, seen.insert(candidate).inserted,
@@ -611,10 +655,11 @@ public final class AppModel: ObservableObject {
                       (200..<300).contains(http.statusCode),
                       data.count > 100, data.count < 5_000_000,
                       Self.isImageData(data) else { continue }
-                coverCache[cacheKey] = data
+                coverCache.store(data, forKey: cacheKey)
                 return data
             }
         }
+        coverCache.storeNegative(forKey: cacheKey)
         return nil
     }
 
@@ -907,12 +952,12 @@ public final class AppModel: ObservableObject {
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int) async {
         if track.sourceID == localSource.id {
-            let data = await localSource.artworkData(for: track)
+            let data = await coverData(for: track, size: 600)
             let localLyrics = await localSource.lyrics(for: track)
             guard generation == playGeneration else { return }
             coverData = data; lyrics = localLyrics
         } else if Self.isCloudSourceID(track.sourceID), let source = cloudSource(for: track) {
-            let data = await source.coverData(for: track)
+            let data = await coverData(for: track, size: 600)
             let remoteLyrics = await source.lyrics(for: track)
             guard generation == playGeneration else { return }
             coverData = data; lyrics = remoteLyrics

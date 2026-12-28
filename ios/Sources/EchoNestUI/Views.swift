@@ -1360,6 +1360,21 @@ struct SettingsView: View {
                     Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可用自己的 refresh_token / Cookie 私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("缓存") {
+                    HStack {
+                        Label("封面缓存", systemImage: "photo.on.rectangle")
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: model.coverCacheBytes,
+                                                       countStyle: .file))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("清除封面缓存", role: .destructive) {
+                        Task { await model.clearCoverCache() }
+                    }
+                    .disabled(model.coverCacheBytes == 0)
+                    Text("封面会缓存在本机，重新打开不用再加载；超过 500 MB 自动清理最久没看的。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("播放") {
                     Toggle("随机播放", isOn: $model.shuffle)
                     Picker("循环", selection: $model.repeatMode) {
@@ -1376,13 +1391,14 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 10").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 11").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
             .navigationTitle("设置")
+            .task { await model.refreshCoverCacheSize() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
