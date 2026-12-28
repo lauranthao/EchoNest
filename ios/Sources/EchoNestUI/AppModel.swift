@@ -95,6 +95,7 @@ public final class AppModel: ObservableObject {
         syncQueue()
     }
     private var playGeneration = 0
+    private var coverCache: [String: Data] = [:]
     private var restoredPosition: Double?
     private var lastSnapshotSave: Date = .distantPast
     #if os(iOS)
@@ -193,6 +194,9 @@ public final class AppModel: ObservableObject {
             serverStatus = "已保存服务器：\(url.host ?? "")"
             rebuildCoordinator()
             await refreshLibrary()
+            if let currentTrack, coverData == nil {
+                Task { await loadArtworkAndLyrics(currentTrack, generation: playGeneration) }
+            }
         }
     }
 
@@ -245,8 +249,12 @@ public final class AppModel: ObservableObject {
         if let starred = await starredTask {
             // 服务器星标并入我喜欢，本地喜欢保留。
             var merged = favorites
-            for track in starred where !merged.contains(where: { $0.id == track.id }) {
-                merged.append(track)
+            for track in starred {
+                if let index = merged.firstIndex(where: { $0.id == track.id }) {
+                    merged[index] = track
+                } else {
+                    merged.append(track)
+                }
             }
             favorites = merged
             Self.saveTracks(favorites, Self.favoritesKey)
@@ -280,8 +288,69 @@ public final class AppModel: ObservableObject {
     }
 
     public func coverURL(for coverArtID: String?, size: Int = 300) async -> URL? {
-        guard let coverArtID, let subsonicSource else { return nil }
+        guard let coverArtID, !coverArtID.isEmpty, let subsonicSource else { return nil }
         return await subsonicSource.coverURL(coverArtID: coverArtID, size: size)
+    }
+
+    /// 封面下载：coverArtID 为空/失效时依次用歌曲 id、专辑 id 兜底
+    /// （Subsonic getCoverArt 的 id 可为歌曲/专辑 id），失败重试一次，
+    /// 校验是真图片才返回，不把错误页当封面。结果进内存缓存。
+    public func coverData(for track: Track, size: Int = 300) async -> Data? {
+        if track.sourceID == localSource.id {
+            return await localSource.artworkData(for: track)
+        }
+        return await coverData(candidates: [track.coverArtID, track.sourceTrackID, track.albumID],
+                               cacheKey: "track:\(track.id):\(size)", size: size)
+    }
+
+    public func coverData(for album: Album, size: Int = 300) async -> Data? {
+        if album.sourceID == localSource.id {
+            if let track = localTracks.first(where: {
+                $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
+            }) {
+                return await localSource.artworkData(for: track)
+            }
+            return nil
+        }
+        return await coverData(candidates: [album.coverArtID, album.sourceAlbumID],
+                               cacheKey: "album:\(album.id):\(size)", size: size)
+    }
+
+    public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {
+        await coverData(candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
+                        cacheKey: "playlist:\(playlist.id):\(size)", size: size)
+    }
+
+    private func coverData(candidates: [String?], cacheKey: String, size: Int) async -> Data? {
+        if let cached = coverCache[cacheKey] { return cached }
+        guard let subsonicSource else { return nil }
+        var seen = Set<String>()
+        for candidate in candidates {
+            guard let candidate, !candidate.isEmpty, seen.insert(candidate).inserted,
+                  let url = await subsonicSource.coverURL(coverArtID: candidate, size: size)
+            else { continue }
+            for attempt in 0..<2 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
+                guard let (data, response) = try? await URLSession.shared.data(from: url),
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      data.count > 100, data.count < 5_000_000,
+                      Self.isImageData(data) else { continue }
+                coverCache[cacheKey] = data
+                return data
+            }
+        }
+        return nil
+    }
+
+    private static func isImageData(_ data: Data) -> Bool {
+        #if canImport(UIKit)
+        return UIImage(data: data) != nil
+        #else
+        let head = [UInt8](data.prefix(4))
+        return head.starts(with: [0xFF, 0xD8]) || head.starts(with: [0x89, 0x50, 0x4E, 0x47])
+            || head.starts(with: [0x47, 0x49, 0x46])
+        #endif
     }
 
     // MARK: - 搜索 / 本地
@@ -527,11 +596,9 @@ public final class AppModel: ObservableObject {
             guard generation == playGeneration else { return }
             coverData = data; lyrics = localLyrics
         } else if let subsonicSource {
-            let url = await coverURL(for: track.coverArtID, size: 600)
+            let url = await coverURL(for: track.coverArtID ?? track.sourceTrackID, size: 600)
             let remoteLyrics = await subsonicSource.lyrics(for: track)
-            var downloaded: Data?
-            if let url, let (data, _) = try? await URLSession.shared.data(from: url),
-               data.count < 5_000_000 { downloaded = data }
+            let downloaded = await coverData(for: track, size: 600)
             guard generation == playGeneration else { return }
             coverURL = url; coverData = downloaded; lyrics = remoteLyrics
         }

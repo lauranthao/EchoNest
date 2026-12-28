@@ -17,23 +17,7 @@ public struct RootView: View {
     @State private var showOnboarding = false
     public init() {}
     public var body: some View {
-        TabView {
-            HomeView(model: model, showSettings: $showSettings)
-                .tabItem { Label("主页", systemImage: "house") }
-            DiscoverView(model: model)
-                .tabItem { Label("发现", systemImage: "sparkles") }
-            LibraryView(model: model)
-                .tabItem { Label("资料库", systemImage: "music.note.list") }
-            SearchView(model: model)
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if let track = model.currentTrack {
-                MiniPlayerBar(model: model, track: track) { showPlayer = true }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 4)
-            }
-        }
+        tabsWithMiniPlayer
         .sheet(isPresented: $showPlayer) {
             PlayerView(model: model).presentationDragIndicator(.visible)
         }
@@ -45,6 +29,40 @@ public struct RootView: View {
             await model.restore()
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
                 showOnboarding = true
+            }
+        }
+    }
+
+    private var tabs: some View {
+        TabView {
+            HomeView(model: model, showSettings: $showSettings)
+                .tabItem { Label("主页", systemImage: "house") }
+            DiscoverView(model: model)
+                .tabItem { Label("发现", systemImage: "sparkles") }
+            LibraryView(model: model)
+                .tabItem { Label("资料库", systemImage: "music.note.list") }
+            SearchView(model: model)
+                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+        }
+    }
+
+    /// 迷你条：iOS 26 用系统 tab accessory（Minidisc 同款，系统负责
+    /// 与玻璃底栏的间距，不重叠）；旧系统 safeAreaInset 并留出底栏高度。
+    @ViewBuilder
+    private var tabsWithMiniPlayer: some View {
+        if #available(iOS 26.0, *) {
+            tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil) {
+                if let track = model.currentTrack {
+                    MiniPlayerBar(model: model, track: track) { showPlayer = true }
+                }
+            }
+        } else {
+            tabs.safeAreaInset(edge: .bottom) {
+                if let track = model.currentTrack {
+                    MiniPlayerBar(model: model, track: track) { showPlayer = true }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 56)
+                }
             }
         }
     }
@@ -109,12 +127,14 @@ struct OnboardingView: View {
 }
 
 // MARK: - 封面
+// 下载走 AppModel.coverData（URLSession+重试+id 兜底+缓存），不用 AsyncImage
+// 静默占位；task id 带 hasServer，服务器恢复后自动重跑（build5 全占位真因：
+// recent/favorites 先于服务器恢复渲染，coverURL 拿到 nil 后再不重试）。
 
 struct CoverView: View {
     @ObservedObject var model: AppModel
     let track: Track?
     var cornerRadius: CGFloat = 8
-    @State private var url: URL?
     @State private var data: Data?
 
     var body: some View {
@@ -123,31 +143,17 @@ struct CoverView: View {
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if let effectiveData, let image = platformImage(effectiveData) {
                 image.resizable().scaledToFill()
-            } else if let effectiveURL {
-                AsyncImage(url: effectiveURL) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() }
-                    else { placeholder }
-                }
             } else { placeholder }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-        .task(id: track?.id) {
-            url = nil; data = nil
+        .task(id: "\(track?.id ?? "")|\(model.hasServer)") {
+            data = nil
             guard let track else { return }
-            if track.id == model.currentTrack?.id {
-                url = model.coverURL; data = model.coverData
-                if url != nil || data != nil { return }
-            }
-            if track.sourceID == model.localSource.id {
-                data = await model.localSource.artworkData(for: track)
-            } else {
-                url = await model.coverURL(for: track.coverArtID)
-            }
+            data = await model.coverData(for: track)
         }
     }
     private var isCurrent: Bool { track != nil && track?.id == model.currentTrack?.id }
     private var effectiveData: Data? { data ?? (isCurrent ? model.coverData : nil) }
-    private var effectiveURL: URL? { url ?? (isCurrent ? model.coverURL : nil) }
     private var placeholder: some View {
         Image(systemName: "music.note").font(.title2)
             .foregroundStyle(.white.opacity(0.85))
@@ -165,44 +171,43 @@ struct CoverView: View {
 struct AlbumCoverView: View {
     @ObservedObject var model: AppModel
     let album: Album
-    @State private var url: URL?
     @State private var data: Data?
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let data {
-                #if canImport(UIKit)
-                if let ui = UIImage(data: data) {
-                    Image(uiImage: ui).resizable().scaledToFill()
-                } else {
-                    Image(systemName: "opticaldisc").foregroundStyle(.white.opacity(0.85))
-                }
-                #else
-                Image(systemName: "opticaldisc").foregroundStyle(.white.opacity(0.85))
-                #endif
-            } else if let url {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() }
-                    else { Image(systemName: "opticaldisc").foregroundStyle(.white.opacity(0.85)) }
-                }
-            } else {
-                Image(systemName: "opticaldisc").foregroundStyle(.white.opacity(0.85))
+        coverImage(data: data, icon: "opticaldisc")
+            .task(id: "\(album.id)|\(model.hasServer)") {
+                data = await model.coverData(for: album)
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .task(id: album.id) {
-            if album.sourceID == model.localSource.id {
-                if let track = model.localTracks.first(where: {
-                    $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
-                }) {
-                    data = await model.localSource.artworkData(for: track)
-                }
-            } else {
-                url = await model.coverURL(for: album.coverArtID)
-            }
-        }
     }
+}
+
+struct PlaylistCoverView: View {
+    @ObservedObject var model: AppModel
+    let playlist: Playlist
+    @State private var data: Data?
+    var body: some View {
+        coverImage(data: data, icon: "music.note.list")
+            .task(id: "\(playlist.id)|\(model.hasServer)") {
+                data = await model.coverData(for: playlist)
+            }
+    }
+}
+
+@ViewBuilder
+private func coverImage(data: Data?, icon: String) -> some View {
+    ZStack {
+        LinearGradient(colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+        #if canImport(UIKit)
+        if let data, let ui = UIImage(data: data) {
+            Image(uiImage: ui).resizable().scaledToFill()
+        } else {
+            Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
+        }
+        #else
+        Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
+        #endif
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 10))
 }
 
 #if canImport(AVKit) && os(iOS)
@@ -249,130 +254,57 @@ struct QueueView: View {
 
 // 迷你条与播放页在 PlayerUI.swift。
 
-// MARK: - 主页
+// MARK: - 主页（Minidisc 货架堆叠：横滑货架 + 标题进全列表 + 骨架）
 
 struct HomeView: View {
     @ObservedObject var model: AppModel
     @Binding var showSettings: Bool
     @State private var importing = false
+
+    private var hasContent: Bool {
+        !model.playlists.isEmpty || !model.favorites.isEmpty || !model.recent.isEmpty
+            || !model.localTracks.isEmpty || !model.albums.isEmpty || !model.discoverSongs.isEmpty
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    if model.isLoadingLibrary && model.albums.isEmpty && model.recent.isEmpty {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在加载曲库…").foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 20)
-                    }
-                    if !model.recent.isEmpty {
-                        HStack {
-                            sectionTitle("继续听")
-                            Spacer()
-                            NavigationLink("查看全部") {
-                                RecentTracksListView(model: model)
-                            }
-                            .font(.subheadline)
-                            .padding(.trailing, 20)
-                        }
-                        trackList(Array(model.recent.prefix(5)))
-                    }
-                    if !model.favorites.isEmpty {
-                        sectionTitle("收藏歌曲")
-                        trackList(Array(model.favorites.prefix(5)))
-                    }
-                    if !model.albums.isEmpty {
-                        sectionTitle("最近专辑")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 14) {
-                                ForEach(model.albums) { album in
-                                    NavigationLink {
-                                        AlbumDetailView(model: model, album: album)
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            AlbumCoverView(model: model, album: album)
-                                                .frame(width: 150, height: 150)
-                                            Text(album.title).font(.subheadline.weight(.semibold))
-                                                .lineLimit(1).foregroundStyle(.primary)
-                                            Text(album.artist).font(.caption)
-                                                .foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        .frame(width: 150, alignment: .leading)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 20)
-                        }
+                LazyVStack(alignment: .leading, spacing: 30) {
+                    if model.isLoadingLibrary && !hasContent {
+                        skeletonShelf("歌单")
+                        skeletonShelf("最近播放")
+                        skeletonShelf("最近专辑")
                     }
                     if !model.playlists.isEmpty {
-                        sectionTitle("歌单")
-                        VStack(spacing: 0) {
-                            ForEach(model.playlists) { playlist in
-                                NavigationLink {
-                                    PlaylistDetailView(model: model, playlist: playlist)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .fill(.quaternary)
-                                            .overlay(Image(systemName: "music.note.list")
-                                                .foregroundStyle(.secondary))
-                                            .frame(width: 48, height: 48)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(playlist.name).foregroundStyle(.primary).lineLimit(1)
-                                            if let count = playlist.songCount {
-                                                Text("\(count) 首").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption).foregroundStyle(.tertiary)
-                                    }
-                                    .padding(.horizontal, 20).padding(.vertical, 6)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
+                        shelfHeader("歌单") { PlaylistsListView(model: model) }
+                        playlistShelf
                     }
-                    if !model.discoverSongs.isEmpty {
-                        sectionTitle("随便听听")
-                        trackList(Array(model.discoverSongs.prefix(5)))
+                    if !model.favorites.isEmpty {
+                        shelfHeader("收藏歌曲") { FavoritesListView(model: model) }
+                        trackShelf(model.favorites)
+                    }
+                    if !model.recent.isEmpty {
+                        shelfHeader("最近播放") { RecentTracksListView(model: model) }
+                        trackShelf(model.recent)
                     }
                     if !model.localTracks.isEmpty {
-                        sectionTitle("本地歌曲")
-                        trackList(Array(model.localTracks.prefix(5)))
+                        shelfHeader("最近添加") { LocalTracksListView(model: model) }
+                        trackShelf(Array(model.localTracks.prefix(20)))
                     }
-                    if model.albums.isEmpty && model.playlists.isEmpty && model.recent.isEmpty
-                        && model.localTracks.isEmpty {
-                        VStack(spacing: 16) {
-                            EmptyState(icon: "music.note.house", title: "EchoNest",
-                                       message: model.hasServer
-                                           ? "服务器里还没有专辑，导入本地歌曲或搜索试试"
-                                           : "连接你的音乐服务器，或导入本地歌曲，开始听")
-                            if !model.hasServer {
-                                Button {
-                                    showSettings = true
-                                } label: {
-                                    Label("连接音乐服务器", systemImage: "server.rack")
-                                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-                            Button {
-                                importing = true
-                            } label: {
-                                Label("导入本地歌曲或文件夹", systemImage: "folder")
-                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        .padding(.horizontal, 32)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 40)
+                    if !model.albums.isEmpty {
+                        shelfHeader("最近专辑") { AlbumsListView(model: model) }
+                        albumShelf(model.albums)
+                    }
+                    if !model.discoverSongs.isEmpty {
+                        shelfHeader("随便听听") { DiscoverSongsListView(model: model) }
+                        trackShelf(model.discoverSongs)
+                    }
+                    if !hasContent && !model.isLoadingLibrary {
+                        emptyState
                     }
                 }
                 .padding(.vertical, 16)
+                .padding(.bottom, model.currentTrack == nil ? 0 : 76)
             }
             .navigationTitle("主页")
             .navigationBarTitleDisplayMode(.large)
@@ -395,22 +327,210 @@ struct HomeView: View {
             }
         }
     }
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.title3.weight(.bold)).padding(.horizontal, 20)
+
+    private func shelfHeader<Destination: View>(
+        _ title: String, @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink(destination: destination) {
+            HStack(spacing: 4) {
+                Text(title).font(.title3.weight(.bold)).foregroundStyle(.primary)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .padding(.bottom, -14)
     }
-    private func trackList(_ tracks: [Track]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(tracks) { track in
+
+    private func skeletonShelf(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title3.weight(.bold)).padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(0..<4, id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 6) {
+                            RoundedRectangle(cornerRadius: 10).fill(.quaternary)
+                                .frame(width: 148, height: 148)
+                            RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                                .frame(width: 110, height: 14)
+                            RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                                .frame(width: 72, height: 12)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+        }
+        .redacted(reason: .placeholder)
+        .accessibilityHidden(true)
+    }
+
+    private var playlistShelf: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(model.playlists) { playlist in
+                    NavigationLink {
+                        PlaylistDetailView(model: model, playlist: playlist)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            PlaylistCoverView(model: model, playlist: playlist)
+                                .frame(width: 148, height: 148)
+                            Text(playlist.name).font(.subheadline.weight(.semibold))
+                                .lineLimit(1).foregroundStyle(.primary)
+                            Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(width: 148, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private func trackShelf(_ tracks: [Track]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(tracks) { track in
+                    let isCurrent = track.id == model.currentTrack?.id
+                    Button {
+                        Task { await model.play(track, in: tracks) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            CoverView(model: model, track: track, cornerRadius: 10)
+                                .frame(width: 148, height: 148)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if isCurrent {
+                                        Image(systemName: model.isPlaying
+                                              ? "speaker.wave.2.fill" : "play.fill")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .padding(6)
+                                            .background(.black.opacity(0.55), in: Circle())
+                                            .padding(8)
+                                    }
+                                }
+                            Text(track.title)
+                                .font(.subheadline.weight(isCurrent ? .bold : .semibold))
+                                .lineLimit(1).foregroundStyle(.primary)
+                            Text(track.artist).font(.caption)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(width: 148, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button { model.playNext(track) } label: {
+                            Label("下一首播放", systemImage: "text.insert")
+                        }
+                        Button { model.addToQueue(track) } label: {
+                            Label("加入队列", systemImage: "text.append")
+                        }
+                        Button { model.toggleFavorite(track) } label: {
+                            Label(model.isFavorite(track) ? "取消喜欢" : "喜欢",
+                                  systemImage: model.isFavorite(track) ? "heart.slash" : "heart")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private func albumShelf(_ albums: [Album]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(albums) { album in
+                    NavigationLink {
+                        AlbumDetailView(model: model, album: album)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            AlbumCoverView(model: model, album: album)
+                                .frame(width: 148, height: 148)
+                            Text(album.title).font(.subheadline.weight(.semibold))
+                                .lineLimit(1).foregroundStyle(.primary)
+                            Text(album.artist).font(.caption)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .frame(width: 148, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            EmptyState(icon: "music.note.house", title: "EchoNest",
+                       message: model.hasServer
+                           ? "服务器里还没有专辑，导入本地歌曲或搜索试试"
+                           : "连接你的音乐服务器，或导入本地歌曲，开始听")
+            if !model.hasServer {
+                Button {
+                    showSettings = true
+                } label: {
+                    Label("连接音乐服务器", systemImage: "server.rack")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Button {
+                importing = true
+            } label: {
+                Label("导入本地歌曲或文件夹", systemImage: "folder")
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 40)
+    }
+}
+
+struct DiscoverSongsListView: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        List {
+            ForEach(model.discoverSongs) { track in
                 TrackRow(model: model, track: track,
                          isCurrent: track.id == model.currentTrack?.id) {
-                    Task { await model.play(track, in: tracks) }
+                    Task { await model.play(track, in: model.discoverSongs) }
                 }
-                .padding(.horizontal, 20).padding(.vertical, 4)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("随便听听")
+    }
+}
+
+struct LocalTracksListView: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        List {
+            ForEach(model.localTracks) { track in
+                TrackRow(model: model, track: track,
+                         isCurrent: track.id == model.currentTrack?.id) {
+                    Task { await model.play(track, in: model.localTracks) }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("最近添加")
+        .overlay {
+            if model.localTracks.isEmpty {
+                EmptyState(icon: "folder", title: "还没有本地歌曲",
+                           message: "在资料库导入文件或整个文件夹")
             }
         }
     }
 }
-
 
 struct RecentTracksListView: View {
     @ObservedObject var model: AppModel
@@ -954,8 +1074,14 @@ struct TrackRow: View {
                 }
                 Spacer()
                 if isCurrent {
-                    Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                        .foregroundStyle(.tint)
+                    // 与迷你条同源同态：播放中波形，暂停显示播放三角（build5 行里
+                    // 暂停图标与迷你条播放三角并存，看着像状态不一致）。
+                    if model.isPreparing || model.isBuffering {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "play.fill")
+                            .foregroundStyle(.tint)
+                    }
                 }
                 if model.isFavorite(track) {
                     Image(systemName: "heart.fill").font(.caption).foregroundStyle(.pink)
@@ -1064,7 +1190,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 5").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 6").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }

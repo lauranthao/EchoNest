@@ -8,6 +8,9 @@ import UIKit
 #if canImport(CoreImage)
 import CoreImage
 #endif
+#if os(iOS) && canImport(MediaPlayer)
+import MediaPlayer
+#endif
 
 // 播放页与迷你条（Claude 方案，HAo 对照真实 AppModel/Track/Lyrics 类型适配）。
 // 迷你条无进度条。
@@ -80,6 +83,7 @@ public struct PlayerView: View {
     @State private var page = Page.cover
     @State private var tint = Color(white: 0.22)
     @State private var scrubbing: Double?
+    @State private var coverDrag: CGFloat = 0
 
     public var body: some View {
         VStack(spacing: 18) {
@@ -100,6 +104,7 @@ public struct PlayerView: View {
                 }
                 progress
                 controls
+                volume
                 switcher
             } else {
                 Spacer()
@@ -124,15 +129,25 @@ public struct PlayerView: View {
                 .frame(width: side, height: side)
                 .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
                 .scaleEffect(model.isPlaying ? 1 : 0.85)
+                .offset(x: coverDrag)
                 .animation(.spring(response: 0.4, dampingFraction: 0.75), value: model.isPlaying)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 30).onEnded { value in
-                    let x = value.translation.width
-                    guard abs(x) > abs(value.translation.height) else { return }
-                    if x < -50, model.hasNext { Task { await model.next() } }
-                    if x > 50, model.hasPrevious { Task { await model.previous() } }
-                })
+                .gesture(DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height)
+                        else { return }
+                        coverDrag = value.translation.width * 0.45
+                    }
+                    .onEnded { value in
+                        let x = value.translation.width
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                            coverDrag = 0
+                        }
+                        guard abs(x) > abs(value.translation.height) else { return }
+                        if x < -60, model.hasNext { Task { await model.next() } }
+                        if x > 60, model.hasPrevious { Task { await model.previous() } }
+                    })
         }
     }
 
@@ -146,13 +161,27 @@ public struct PlayerView: View {
                 Text(track.artist).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
             }
             Spacer(minLength: 0)
+            Button { model.toggleFavorite(track) } label: {
+                Image(systemName: model.isFavorite(track) ? "heart.fill" : "heart")
+                    .foregroundStyle(model.isFavorite(track) ? .pink : .white.opacity(0.85))
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(model.isFavorite(track) ? "取消收藏" : "收藏")
             Menu {
                 Button { model.toggleFavorite(track) } label: {
                     Label(model.isFavorite(track) ? "取消收藏" : "收藏",
                           systemImage: model.isFavorite(track) ? "heart.slash" : "heart")
                 }
+                Button { model.playNext(track) } label: {
+                    Label("下一首播放", systemImage: "text.insert")
+                }
                 Button { model.addToQueue(track) } label: {
                     Label("添加到队列末尾", systemImage: "text.append")
+                }
+                if track.sourceID != model.localSource.id && !model.isDownloaded(track) {
+                    Button { Task { await model.download(track) } } label: {
+                        Label("下载到本地", systemImage: "arrow.down.circle")
+                    }
                 }
                 Menu("播放速度") {
                     ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
@@ -189,6 +218,12 @@ public struct PlayerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .mask(LinearGradient(stops: [
+                .init(color: .clear, location: 0),
+                .init(color: .black, location: 0.12),
+                .init(color: .black, location: 0.82),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
             .onAppear { if let active { proxy.scrollTo(active, anchor: .center) } }
             .onChange(of: active) { index in
                 if let index { withAnimation { proxy.scrollTo(index, anchor: .center) } }
@@ -197,6 +232,17 @@ public struct PlayerView: View {
     }
 
     private var queue: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                queuePill("shuffle", "随机", on: model.shuffle) { model.shuffle.toggle() }
+                queuePill(model.repeatMode == .one ? "repeat.1" : "repeat",
+                          model.repeatMode == .off ? "循环关"
+                              : model.repeatMode == .all ? "列表循环" : "单曲循环",
+                          on: model.repeatMode != .off) { model.cycleRepeatMode() }
+                Spacer()
+                Text("\(model.queue.count) 首").font(.caption)
+                    .foregroundStyle(.white.opacity(0.6))
+            }
         List {
             ForEach(Array(model.queue.enumerated()), id: \.offset) { index, item in
                 Button { Task { await model.playQueueIndex(index) } } label: {
@@ -220,19 +266,49 @@ public struct PlayerView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func queuePill(_ icon: String, _ label: String, on: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.white.opacity(on ? 0.28 : 0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var progress: some View {
         let value = scrubbing ?? model.position
-        return VStack(spacing: 2) {
-            Slider(value: Binding(get: { min(value, max(model.duration, 1)) },
-                                  set: { scrubbing = $0 }),
-                   in: 0...max(model.duration, 1)) { editing in
-                if !editing, let target = scrubbing {
-                    Task { await model.seek(to: target) }
-                    scrubbing = nil
+        let total = max(model.duration, 1)
+        return VStack(spacing: 6) {
+            GeometryReader { geo in
+                let fraction = min(max(value / total, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.28))
+                    Capsule().fill(.white)
+                        .frame(width: max(geo.size.width * fraction, scrubbing == nil ? 0 : 6))
                 }
+                .frame(height: scrubbing == nil ? 5 : 11)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        let ratio = min(max(gesture.location.x / max(geo.size.width, 1), 0), 1)
+                        scrubbing = ratio * total
+                    }
+                    .onEnded { _ in
+                        if let target = scrubbing {
+                            Task { await model.seek(to: target) }
+                        }
+                        scrubbing = nil
+                    })
+                .animation(.easeOut(duration: 0.15), value: scrubbing == nil)
             }
+            .frame(height: 24)
             HStack {
                 Text(clock(value))
                 Spacer()
@@ -241,6 +317,21 @@ public struct PlayerView: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(.white.opacity(0.6))
         }
+    }
+
+    private var volume: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill").font(.caption)
+                .foregroundStyle(.white.opacity(0.6)).frame(width: 20)
+            #if os(iOS) && canImport(MediaPlayer)
+            SystemVolumeView().frame(height: 24)
+            #else
+            Capsule().fill(.white.opacity(0.28)).frame(height: 5)
+            #endif
+            Image(systemName: "speaker.wave.3.fill").font(.caption)
+                .foregroundStyle(.white.opacity(0.6)).frame(width: 20)
+        }
+        .accessibilityLabel("音量")
     }
 
     private var controls: some View {
@@ -267,16 +358,13 @@ public struct PlayerView: View {
                 page = page == .lyrics ? .cover : .lyrics
             }
             Spacer()
-            toggleButton("shuffle", "随机", on: model.shuffle) { model.shuffle.toggle() }
-            Spacer()
-            toggleButton(model.repeatMode == .one ? "repeat.1" : "repeat", "切换循环模式", on: model.repeatMode != .off) { model.cycleRepeatMode() }
+            #if canImport(AVKit) && os(iOS)
+            AirPlayButton().frame(width: 44, height: 44)
+            #endif
             Spacer()
             toggleButton("list.bullet", "队列", on: page == .queue) {
                 page = page == .queue ? .cover : .queue
             }
-            #if canImport(AVKit) && os(iOS)
-            AirPlayButton().frame(width: 44, height: 44)
-            #endif
         }
     }
 
@@ -327,5 +415,18 @@ public struct PlayerView: View {
         }
     }
 }
+
+#if os(iOS) && canImport(MediaPlayer)
+/// 系统音量条（Minidisc VolumeSection 同款做法，MPVolumeView 自写封装）。
+private struct SystemVolumeView: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        view.showsRouteButton = false
+        view.tintColor = .white
+        return view
+    }
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+#endif
 
 #endif
