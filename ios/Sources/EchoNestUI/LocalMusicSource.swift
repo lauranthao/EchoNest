@@ -289,6 +289,22 @@ public actor LocalMusicSource: MusicSource {
             }
         }
         #endif
+        if artist == "未知艺术家" {
+            // 无元数据歌手时按文件名「歌手-歌名」解析（吴亦凡-大碗宽面）。
+            let base = url.deletingPathExtension().lastPathComponent
+            for separator in [" - ", " – ", " — ", "-", "–", "—"] {
+                let parts = base.components(separatedBy: separator)
+                guard parts.count >= 2 else { continue }
+                let name = parts[0].trimmingCharacters(in: .whitespaces)
+                let song = parts.dropFirst().joined(separator: separator)
+                    .trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty, !song.isEmpty, name.count <= 40 {
+                    artist = name
+                    if title == base { title = song }
+                }
+                break
+            }
+        }
         return Track(sourceID: "local", sourceTrackID: sourceTrackID ?? url.lastPathComponent,
                      title: title, artist: artist, album: album, durationSeconds: duration)
     }

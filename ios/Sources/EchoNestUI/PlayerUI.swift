@@ -197,50 +197,24 @@ struct EchoSlider: View {
 }
 
 #if os(iOS) && canImport(MediaPlayer)
-/// 系统音量桥：隐藏 MPVolumeView 读写系统音量，界面用 EchoSlider 自绘。
-private struct VolumeBridge: UIViewRepresentable {
-    @Binding var value: Double
-    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+/// 系统音量滑杆本体（照 Apple Music/Minidisc）：拖动即系统音量，
+/// 硬件音量键变化系统自动同步显示，不自绘、不桥接。
+private struct SystemVolumeSlider: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let view = MPVolumeView(frame: .zero)
         view.showsRouteButton = false
-        view.alpha = 0.01
-        DispatchQueue.main.async {
-            if let slider = Self.slider(in: view) {
-                context.coordinator.slider = slider
-                slider.addTarget(context.coordinator,
-                                 action: #selector(Coordinator.changed(_:)),
-                                 for: .valueChanged)
-                value = Double(slider.value)
-            }
-        }
+        view.tintColor = .white
+        view.setMinimumVolumeSliderImage(
+            UIImage(systemName: "speaker.fill")?
+                .withTintColor(.white.withAlphaComponent(0.6), renderingMode: .alwaysOriginal),
+            for: .normal)
+        view.setMaximumVolumeSliderImage(
+            UIImage(systemName: "speaker.wave.3.fill")?
+                .withTintColor(.white.withAlphaComponent(0.6), renderingMode: .alwaysOriginal),
+            for: .normal)
         return view
     }
-    func updateUIView(_ view: MPVolumeView, context: Context) {
-        guard let slider = context.coordinator.slider ?? Self.slider(in: view)
-        else { return }
-        context.coordinator.slider = slider
-        if abs(Double(slider.value) - value) > 0.01 {
-            slider.value = Float(min(max(value, 0), 1))
-            slider.sendActions(for: .valueChanged)
-        }
-    }
-    private static func slider(in view: UIView) -> UISlider? {
-        for subview in view.subviews {
-            if let slider = subview as? UISlider { return slider }
-            if let found = slider(in: subview) { return found }
-        }
-        return nil
-    }
-    final class Coordinator: NSObject {
-        @Binding var value: Double
-        weak var slider: UISlider?
-        init(value: Binding<Double>) { _value = value }
-        @objc func changed(_ sender: UISlider) {
-            let newValue = Double(sender.value)
-            if abs(newValue - value) > 0.005 { value = newValue }
-        }
-    }
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 #endif
 
@@ -334,11 +308,23 @@ public struct PlayerView: View {
     @State private var seekHold: Double?
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
-    @State private var volume: Double = 0.5
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var undoToast: (track: Track, index: Int)?
     @State private var toastTask: Task<Void, Never>?
+
+    /// ignoresSafeArea 下 GeometryReader 可能报 0，兜底读窗口真实安全区
+    /// （状态栏/灵动岛高度），顶部内容不与时间重叠。
+    private static var windowInsets: UIEdgeInsets {
+        #if canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first { $0.isKeyWindow }
+            ?? scenes.flatMap(\.windows).first
+        return window?.safeAreaInsets ?? .zero
+        #else
+        return .zero
+        #endif
+    }
 
     private func close() {
         if let onClose { onClose() } else { dismiss() }
@@ -348,10 +334,11 @@ public struct PlayerView: View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
                 background
-                content
+                content(topInset: max(geo.safeAreaInsets.top, Self.windowInsets.top),
+                        bottomInset: max(geo.safeAreaInsets.bottom, Self.windowInsets.bottom))
                     .offset(y: dismissDrag)
                     .scaleEffect(1 - min(dismissDrag / 2400, 0.06), anchor: .top)
-                grabber
+                grabber.padding(.top, max(geo.safeAreaInsets.top, Self.windowInsets.top))
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
@@ -411,14 +398,13 @@ public struct PlayerView: View {
             .onTapGesture { close() }
             .accessibilityLabel("关闭播放页")
             .accessibilityAddTraits(.isButton)
-            .padding(.top, 8)
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(topInset: CGFloat, bottomInset: CGFloat) -> some View {
         if let track = model.currentTrack {
             VStack(spacing: 0) {
-                Color.clear.frame(height: 36)
+                Color.clear.frame(height: max(topInset, 20) + 28)
                 if page != .cover {
                     compactHeader(track)
                         .padding(.horizontal, EchoSpace.l)
@@ -454,7 +440,7 @@ public struct PlayerView: View {
                 Color.clear.frame(height: page == .cover ? 40 : EchoSpace.xs)
                 bottomBar
                     .padding(.top, EchoSpace.s)
-                    .padding(.bottom, EchoSpace.l)
+                    .padding(.bottom, max(bottomInset, EchoSpace.l))
             }
             .sheet(isPresented: $showAddToPlaylist) {
                 AddToPlaylistSheet(model: model, tracks: [track])
@@ -783,24 +769,13 @@ public struct PlayerView: View {
     }
 
     private var volumeRow: some View {
-        HStack(spacing: EchoSpace.m) {
-            Image(systemName: "speaker.fill").font(.caption)
-                .foregroundStyle(.white.opacity(0.6)).frame(width: 20)
-            EchoSlider(
-                fraction: volume,
-                onScrub: { volume = $0 },
-                onCommit: { volume = $0 })
-            Image(systemName: "speaker.wave.3.fill").font(.caption)
-                .foregroundStyle(.white.opacity(0.6)).frame(width: 20)
-        }
-        .background {
-            #if os(iOS) && canImport(MediaPlayer)
-            VolumeBridge(value: $volume)
-                .frame(width: 1, height: 1)
-                .opacity(0.01)
-            #endif
-        }
-        .accessibilityLabel("音量")
+        #if os(iOS) && canImport(MediaPlayer)
+        SystemVolumeSlider()
+            .frame(height: 32)
+            .accessibilityLabel("音量")
+        #else
+        EmptyView()
+        #endif
     }
 
     /// 底栏居中三键：歌词 / AirPlay / 队列，间距48，激活 accent，
