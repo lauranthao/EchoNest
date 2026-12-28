@@ -329,6 +329,8 @@ public struct PlayerView: View {
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
+    @State private var showSleepTimer = false
+    @State private var showEQ = false
     @State private var undoToast: (track: Track, index: Int)?
     @State private var toastTask: Task<Void, Never>?
 
@@ -397,6 +399,32 @@ public struct PlayerView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: undoToast?.track.id)
+        .sheet(isPresented: $showSleepTimer) {
+            NavigationStack {
+                SleepTimerView(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showSleepTimer = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .tint(.accentColor)
+        }
+        .sheet(isPresented: $showEQ) {
+            NavigationStack {
+                EQSettingsView(model: model)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showEQ = false }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .tint(.accentColor)
+        }
     }
 
     private var background: some View {
@@ -879,20 +907,30 @@ public struct PlayerView: View {
         #endif
     }
 
-    /// 底栏居中三键：歌词 / AirPlay / 队列，间距48，激活 accent，
-    /// 队列键带随机/循环模式角标。
+    /// 底栏居中五键：歌词 / 睡眠定时 / AirPlay / 均衡器 / 队列，
+    /// 激活 accent，队列键带随机/循环模式角标。
     private var bottomBar: some View {
-        HStack(spacing: 48) {
+        HStack(spacing: 28) {
             bottomButton("quote.bubble", "歌词", active: page == .lyrics) {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     page = page == .lyrics ? .cover : .lyrics
                 }
+            }
+            bottomButton("moon.zzz", "睡眠定时",
+                         active: model.sleepEndDate != nil || model.sleepAfterTrack) {
+                echoHaptic()
+                showSleepTimer = true
             }
             #if canImport(AVKit) && os(iOS)
             AirPlayButton().frame(width: 44, height: 44)
             #else
             bottomButton("airplayaudio", "隔空播放", active: false) {}
             #endif
+            bottomButton("slider.vertical.3", "均衡器",
+                         active: model.eqSettings.enabled) {
+                echoHaptic()
+                showEQ = true
+            }
             bottomButton("list.bullet", "队列", active: page == .queue,
                          badge: queueBadge) {
                 withAnimation(.easeInOut(duration: 0.25)) {
