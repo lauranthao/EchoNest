@@ -4,6 +4,8 @@
 
 # EchoNest
 
+**EchoNest — a local + server + cloud-drive music player.**
+
 EchoNest is an iOS music player for your own library: your local songs, your own music servers, and your own cloud drives, merged into one library. No account, no subscription, no tracking, and no built-in online catalog — what you can listen to depends on what is in your files, servers, and cloud drives.
 
 - Requirements: iOS 16 or later (iPhone / iPad, adaptive layout for large screens and foldable form factors)
