@@ -1,3 +1,5 @@
+**简体中文** · [English](README.en.md)
+
 # EchoNest（回声巢）
 
 EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的本地歌曲、你自己架的音乐服务器、你自己的云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪，也不提供任何在线曲库——能听什么，取决于你自己的文件、服务器和云盘里有什么。
@@ -5,6 +7,7 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 - 系统要求：iOS 16 或更高版本（iPhone / iPad，大屏与折叠形态自适应布局）
 - Bundle ID：`com.haostudio.echonest`
 - 发行人：HAo Studio
+- 官网：https://lauranthao.github.io/Soda-Commercial/（[中文](https://lauranthao.github.io/Soda-Commercial/) · [English](https://lauranthao.github.io/Soda-Commercial/en/)）
 
 ## 功能
 
@@ -54,7 +57,8 @@ cd server && npm test
 
 - `ios/`：Swift Package（`PlaybackCore` 播放与各来源适配 + `EchoNestUI` 界面）和 App 目标，`project.yml` 为 XcodeGen 配置。
 - `server/`：无依赖 Node.js API（健康检查、远程配置、播放事件确认），不保存凭证、媒体地址或遥测内容。
-- `docs/`：架构、接口、隐私与部署说明。
+- `docs/`：官网（中文 + 英文），GitHub Pages 发布。
+- `dev-docs/`：架构、接口、隐私与部署说明。
 - `scripts/build-ipa.sh`：打包脚本，含包内版本、图标、启动屏、后台音频等自检，检查不过不产出 IPA。
 
 ## 隐私

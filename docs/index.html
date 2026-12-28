@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EchoNest（回声巢）— 本地与自有服务器音乐播放器</title>
+<meta name="description" content="EchoNest：把本地歌曲、自己的音乐服务器和云盘合并成一个曲库。无账号、无订阅、无跟踪，MPL-2.0 开源。">
+<link rel="icon" href="logo.png">
+<style>
+:root{color-scheme:light dark;--fg:#111;--muted:#666;--bg:#fff;--card:#f5f5f7;--accent:#0a84ff}
+@media(prefers-color-scheme:dark){:root{--fg:#f5f5f7;--muted:#a1a1a6;--bg:#000;--card:#1c1c1e}}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);line-height:1.6}
+main{max-width:880px;margin:0 auto;padding:24px 20px 64px}
+nav{display:flex;justify-content:flex-end;gap:16px;font-size:15px}nav a{color:var(--accent);text-decoration:none}
+.hero{text-align:center;padding:48px 0 32px}.hero img{width:128px;height:128px;border-radius:28px}
+h1{font-size:44px;margin:20px 0 8px}.tagline{color:var(--muted);font-size:19px;margin:0 auto;max-width:640px}
+.btn{display:inline-block;margin:28px 8px 0;padding:13px 28px;border-radius:999px;background:var(--accent);color:#fff;text-decoration:none;font-weight:600}
+.btn.secondary{background:var(--card);color:var(--fg)}
+.note{color:var(--muted);font-size:14px;margin-top:14px}
+h2{font-size:28px;margin:48px 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.card{background:var(--card);border-radius:18px;padding:20px}.card h3{margin:0 0 8px;font-size:18px}.card p{margin:0;color:var(--muted)}
+footer{margin-top:64px;color:var(--muted);font-size:14px;text-align:center}footer a{color:var(--accent);text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<nav><span>简体中文</span><a href="en/">English</a></nav>
+<section class="hero">
+<img src="logo.png" alt="EchoNest 图标">
+<h1>EchoNest</h1>
+<p class="tagline">回声巢 — 把你自己的本地歌曲、音乐服务器和云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪。</p>
+<a class="btn" id="download" href="https://github.com/lauranthao/Soda-Commercial/releases/latest">下载最新 IPA</a>
+<a class="btn secondary" href="https://github.com/lauranthao/Soda-Commercial">GitHub 开源仓库</a>
+<p class="note" id="version">iOS 16+ · 未签名 IPA，需自签安装 · MPL-2.0 开源</p>
+</section>
+
+<h2>曲库来源，可同时连多个</h2>
+<div class="grid">
+<div class="card"><h3>本地音乐</h3><p>导入文件或整个文件夹，同名歌词自动关联；可编辑歌手、导入歌词、自定义封面。</p></div>
+<div class="card"><h3>音乐服务器</h3><p>多台 Navidrome / Subsonic / Jellyfin 同时在线，曲库与搜索合并，删服务器同步删数据。</p></div>
+<div class="card"><h3>云盘</h3><p>WebDAV 多云盘与国内云盘直连，目录可选，只索引你选中的目录。</p></div>
+</div>
+
+<h2>播放体验</h2>
+<div class="grid">
+<div class="card"><h3>全屏播放页</h3><p>封面 / 歌词 / 队列三面，点歌手跳转，横滑切歌，系统音量，AirPlay。</p></div>
+<div class="card"><h3>歌词与队列</h3><p>同步歌词点行跳转，队列拖拽排序，随机与循环，重启恢复进度。</p></div>
+<div class="card"><h3>缓存</h3><p>封面与歌曲音频都缓存，播过的歌下次直接播，不重新拉流。</p></div>
+<div class="card"><h3>大屏适配</h3><p>iPhone、iPad 与折叠大屏自适应布局，横屏双栏。</p></div>
+<div class="card"><h3>锁屏与后台</h3><p>Now Playing 封面进度远程控制，后台播放，耳机拔出暂停。</p></div>
+<div class="card"><h3>隐私</h3><p>凭证只进本机钥匙串，只播你有权访问的内容，不绕会员与 DRM。</p></div>
+</div>
+
+<footer>
+<p>EchoNest 由 HAo Studio 发行，以 <a href="https://github.com/lauranthao/Soda-Commercial/blob/main/LICENSE">Mozilla Public License 2.0</a> 开源。</p>
+<p><a href="https://github.com/lauranthao/Soda-Commercial/blob/main/README.md">中文说明</a> · <a href="en/">English</a></p>
+</footer>
+</main>
+<script>
+fetch("https://api.github.com/repos/lauranthao/Soda-Commercial/releases/latest")
+.then(function(r){return r.ok?r.json():null})
+.then(function(rel){
+  if(!rel)return;
+  var ipa=(rel.assets||[]).find(function(a){return /\.ipa$/i.test(a.name)});
+  if(ipa)document.getElementById("download").href=ipa.browser_download_url;
+  if(rel.tag_name)document.getElementById("version").textContent="最新版本 "+rel.tag_name+" · iOS 16+ · 未签名 IPA，需自签安装 · MPL-2.0 开源";
+}).catch(function(){});
+</script>
+</body>
+</html>
