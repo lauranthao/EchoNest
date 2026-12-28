@@ -266,8 +266,9 @@ public final class AppModel: ObservableObject {
         repeatMode = RepeatMode(rawValue: defaults.string(forKey: Self.repeatKey) ?? "") ?? .off
         let savedRate = defaults.double(forKey: Self.rateKey)
         playbackRate = savedRate > 0 ? savedRate : 1
-        favorites = Self.loadTracks(Self.favoritesKey)
-        favoriteTrackIDs = Set(favorites.map(\.id))
+        let loadedFavorites = Self.loadTracks(Self.favoritesKey)
+        favorites = loadedFavorites
+        favoriteTrackIDs = Set(loadedFavorites.map(\.id))
         recent = Self.loadTracks(Self.recentKey)
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
         cloudAccounts = Self.loadCloudAccounts()
