@@ -311,6 +311,7 @@ public struct PlayerView: View {
     }
 
     private enum Page { case cover, lyrics, queue }
+    private static let sharedCIContext = CIContext()
 
     @ObservedObject var model: AppModel
     private let namespace: Namespace.ID?
@@ -1066,7 +1067,7 @@ public struct PlayerView: View {
             CGRect(x: extent.minX, y: extent.minY, width: halfW, height: halfH),
             CGRect(x: extent.minX + halfW, y: extent.minY, width: halfW, height: halfH)
         ]
-        let context = CIContext()
+        let context = Self.sharedCIContext
         var colors: [Color] = []
         for rect in quadrants {
             guard let output = CIFilter(name: "CIAreaAverage", parameters: [

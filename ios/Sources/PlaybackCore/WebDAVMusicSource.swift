@@ -15,11 +15,15 @@ public struct WebDAVEntry: Equatable, Sendable, Identifiable {
     public let parentID: String?
     /// 直连下载要的附加 id（如 115 pickcode）；WebDAV 为 nil。
     public let extraID: String?
+    public let etag: String?
+    public let modified: String?
     public var id: String { path }
     public init(path: String, name: String, isDirectory: Bool, size: Int64? = nil,
-                parentID: String? = nil, extraID: String? = nil) {
+                parentID: String? = nil, extraID: String? = nil,
+                etag: String? = nil, modified: String? = nil) {
         self.path = path; self.name = name; self.isDirectory = isDirectory
         self.size = size; self.parentID = parentID; self.extraID = extraID
+        self.etag = etag; self.modified = modified
     }
 }
 
@@ -99,6 +103,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
         var failedPaths: [String] = []
         var failureMessages: [String] = []
         var cancelled = false
+        var depthTruncated = false
         while !queue.isEmpty && visited < 2000 && found.count < 10000 {
             if Task.isCancelled { cancelled = true; break }
             let (path, depth) = queue.removeFirst()
@@ -108,6 +113,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
                 for entry in entries {
                     if entry.isDirectory {
                         if depth < 8 { queue.append((entry.path, depth + 1)) }
+                        else { depthTruncated = true }
                     } else if Self.isAudio(entry.name), seenPaths.insert(entry.path).inserted {
                         found.append(track(for: entry))
                     }
@@ -120,7 +126,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
                 failureMessages.append("\(path.isEmpty ? "根目录" : path)：\(error)")
             }
         }
-        let truncated = !queue.isEmpty && !cancelled
+        let truncated = (!queue.isEmpty || depthTruncated) && !cancelled
         found.sort {
             ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
                 < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
@@ -197,6 +203,17 @@ public actor WebDAVMusicSource: CloudMusicSource {
         }
     }
 
+    public func cacheVersion(for track: Track) async -> String? {
+        guard track.sourceID == id,
+              let (_, http) = try? await request(method: "HEAD", path: track.sourceTrackID),
+              (200..<300).contains(http.statusCode) else { return nil }
+        let etag = http.value(forHTTPHeaderField: "ETag") ?? ""
+        let modified = http.value(forHTTPHeaderField: "Last-Modified") ?? ""
+        let length = http.value(forHTTPHeaderField: "Content-Length") ?? ""
+        let version = "\(etag)|\(modified)|\(length)"
+        return version == "||" ? nil : version
+    }
+
     private func cachedDownload(for track: Track) async throws -> URL {
         let ext = (track.sourceTrackID as NSString).pathExtension
         var hash: UInt64 = 1469598103934665603
@@ -206,8 +223,20 @@ public actor WebDAVMusicSource: CloudMusicSource {
             .appendingPathComponent("echonest-cloud", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let versionFile = dir.appendingPathComponent(name + ".version")
+        let version = await cacheVersion(for: track)
+        if FileManager.default.fileExists(atPath: file.path) {
+            if let version,
+               (try? String(contentsOf: versionFile, encoding: .utf8)) != version {
+                try? FileManager.default.removeItem(at: file)
+            } else {
+                return file
+            }
+        }
         _ = try await downloadFile(for: track, to: file)
+        if let version {
+            try? version.write(to: versionFile, atomically: true, encoding: .utf8)
+        }
         return file
     }
 
@@ -373,7 +402,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
     private func propfind(path: String, requireMultistatus: Bool = false) async throws -> [WebDAVEntry] {
         let body = Data("""
         <?xml version="1.0" encoding="utf-8"?>
-        <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>
+        <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getetag/><d:getlastmodified/></d:prop></d:propfind>
         """.utf8)
         let dirPath = path.isEmpty || path.hasSuffix("/") ? path : path + "/"
         let (data, http) = try await request(
@@ -419,7 +448,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
             entries.append(WebDAVEntry(
                 path: relative, name: name,
                 isDirectory: item.isCollection,
-                size: item.contentLength))
+                size: item.contentLength, etag: item.etag, modified: item.modified))
         }
         return entries.sorted {
             ($0.isDirectory ? 0 : 1, $0.name.lowercased())
@@ -500,6 +529,8 @@ private final class MultistatusParser: NSObject, XMLParserDelegate {
         var displayName = ""
         var isCollection = false
         var contentLength: Int64?
+        var etag: String?
+        var modified: String?
     }
     private(set) var items: [Item] = []
     private var current: Item?
@@ -526,6 +557,8 @@ private final class MultistatusParser: NSObject, XMLParserDelegate {
         case "href": current?.href = value
         case "displayname": current?.displayName = value
         case "getcontentlength": current?.contentLength = Int64(value)
+        case "getetag": current?.etag = value.isEmpty ? nil : value
+        case "getlastmodified": current?.modified = value.isEmpty ? nil : value
         case "response":
             if let current, !current.href.isEmpty { items.append(current) }
             current = nil

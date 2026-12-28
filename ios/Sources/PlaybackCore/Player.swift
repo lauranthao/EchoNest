@@ -111,8 +111,10 @@ public actor PlaybackCoordinator: Player {
         do {
             // 音频缓存命中直接播本地文件，不拉流、直链过期也不受影响；
             // 本地歌本身就是文件，不重复缓存。
+            let cacheSource = sources[track.sourceID]
+            let cacheVersion = await cacheSource?.cacheVersion(for: track)
             if track.sourceID != "local", let audioCache,
-               let cached = await audioCache.cachedURL(for: track) {
+               let cached = await audioCache.cachedURL(for: track, version: cacheVersion) {
                 guard activeAttempt == attempt else { throw CancellationError() }
                 try await engine.play(url: cached, headers: [:],
                                       token: token, startAt: startAt)
@@ -134,7 +136,7 @@ public actor PlaybackCoordinator: Player {
             stateMachine.force(.playing(trackID: track.id))
             // 播起来后后台把这首落盘缓存，下次直接播本地。
             if track.sourceID != "local", let audioCache {
-                await audioCache.storeInBackground(track: track, url: url, headers: headers)
+                await audioCache.storeInBackground(track: track, url: url, headers: headers, version: cacheVersion)
             }
         } catch {
             // 已被新一次播放/stop 取代：不碰引擎（那是新歌的），直接抛。

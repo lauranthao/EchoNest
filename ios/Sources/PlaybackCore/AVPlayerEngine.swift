@@ -38,6 +38,8 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     public var crossfadeSeconds: Double = 0
     private let eqTap = EQTapController()
     private var fadingPlayers: [AVPlayer] = []
+    private var fadeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var fadeInTask: Task<Void, Never>?
     private var preparedItem: AVPlayerItem?
     private var preparedURL: URL?
     public func prepare(url: URL, headers: [String: String]) {
@@ -133,12 +135,16 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                     candidate.volume = 0
                     candidate.playImmediately(atRate: rate)
                     let seconds = crossfadeSeconds
-                    Task { @MainActor in
+                    fadeInTask?.cancel()
+                    fadeInTask = Task { @MainActor [weak self, weak candidate] in
                         for i in 1...20 {
-                            candidate.volume = Float(Double(i) / 20)
+                            if Task.isCancelled { return }
+                            candidate?.volume = Float(Double(i) / 20)
                             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / 20))
                         }
-                        candidate.volume = 1
+                        if !Task.isCancelled, self?.player === candidate {
+                            candidate?.volume = 1
+                        }
                     }
                 } else {
                     candidate.playImmediately(atRate: rate)
@@ -272,6 +278,11 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     }
 
     public func stop() {
+        fadeInTask?.cancel(); fadeInTask = nil
+        for task in fadeTasks.values { task.cancel() }
+        fadeTasks.removeAll()
+        for old in fadingPlayers { old.pause(); old.replaceCurrentItem(with: nil) }
+        fadingPlayers.removeAll()
         stopInternal()
         #if os(iOS) || os(tvOS)
         // 释放音频会话，让其他 App 恢复。
@@ -285,14 +296,19 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
            old.timeControlStatus == .playing {
             fadingPlayers.append(old)
             let seconds = crossfadeSeconds
-            Task { @MainActor in
+            let key = ObjectIdentifier(old)
+            fadeTasks[key]?.cancel()
+            fadeTasks[key] = Task { @MainActor [weak self, weak old] in
                 let steps = 20
                 for i in 1...steps {
-                    old.volume = Float(1 - Double(i) / Double(steps))
+                    if Task.isCancelled { return }
+                    old?.volume = Float(1 - Double(i) / Double(steps))
                     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
                 }
-                old.pause(); old.replaceCurrentItem(with: nil)
-                self.fadingPlayers.removeAll { $0 === old }
+                if Task.isCancelled { return }
+                old?.pause(); old?.replaceCurrentItem(with: nil)
+                self?.fadingPlayers.removeAll { $0 === old }
+                self?.fadeTasks[key] = nil
             }
             // 新播放器音量渐入在 play 里处理；旧观察者随 teardown 清理，
             // 但 player 本体保留淡出（teardownBox.cleanup 会 pause 它，

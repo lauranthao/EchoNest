@@ -227,7 +227,13 @@ struct DownloadsManageView: View {
             }
             Section("下载队列") {
                 Toggle("暂停下载", isOn: $model.downloadsPaused)
-                if model.downloadQueueTracks.isEmpty {
+                if let active = model.activeDownloadTrack {
+                    HStack {
+                        Text("正在下载：\(active.title)").lineLimit(1); Spacer()
+                        Button("取消") { model.cancelQueuedDownload(active) }
+                    }
+                }
+                if model.downloadQueueTracks.isEmpty && model.activeDownloadTrack == nil {
                     Text("队列为空").foregroundStyle(.secondary)
                 }
                 ForEach(model.downloadQueueTracks) { track in
@@ -311,6 +317,7 @@ struct WiFiTransferView: View {
                     Text("在同一 Wi-Fi 的电脑/手机浏览器打开：")
                     Text(server.urlText).font(.headline.monospaced())
                         .textSelection(.enabled)
+                    Text("访问码 \(server.accessCode)").foregroundStyle(.secondary)
                     Button("停止", role: .destructive) { server.stop() }
                 } else {
                     Button("开启 Wi-Fi 传歌") {
@@ -318,7 +325,7 @@ struct WiFiTransferView: View {
                             Task { @MainActor in await model.importLocal(urls) }
                         }
                     }
-                    Text("开启后局域网内任何人都能往这台设备传文件，用完记得关。")
+                    Text("地址带 6 位访问码，没码传不进来。用完记得关。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }

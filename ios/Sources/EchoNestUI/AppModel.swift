@@ -33,6 +33,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var errorMessage: String?
     @Published public var importNotice: String?
     @Published public private(set) var searchResults: [Track] = []
+    /// 搜索同歌多来源：preferred track.id -> 全部 variants（可切换来源）。
+    @Published public private(set) var searchVariants: [String: [Track]] = [:]
+    @Published public private(set) var activeDownloadTrack: Track?
     @Published public var localTracks: [Track] = []
     /// 本地封面变更计数：封面视图 task id 带上它，换封面后列表立刻刷新。
     @Published public private(set) var localCoverRevision = 0
@@ -175,8 +178,13 @@ public final class AppModel: ObservableObject {
         syncQueue()
     }
     private var playGeneration = 0
+    private var playHistory: [String] = []
+    private var shuffleBag: [String] = []
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
     private var searchGeneration = 0
+    private var searchTask: Task<Void, Never>?
+    private var downloadWorkerTask: Task<Void, Never>?
+    private var activeDownloadTask: Task<Void, Never>?
     private var refreshGeneration = 0
     private var scanGenerations: [String: Int] = [:]
     private var restoreStarted = false
@@ -970,6 +978,23 @@ public final class AppModel: ObservableObject {
         cloudSources.values.first { $0.id == track.sourceID }
     }
 
+    /// 无缝真预加载：解析下一首直链/缓存，交给引擎提前建 item 缓冲。
+    func prepareNextTrack(_ track: Track) async {
+        guard let engine else { return }
+        if track.sourceID != localSource.id,
+           let cached = await audioCache.cachedURL(for: track) {
+            engine.prepare(url: cached, headers: [:])
+            return
+        }
+        let source: (any MusicSource)?
+        if track.sourceID == localSource.id { source = localSource }
+        else if Self.isCloudSourceID(track.sourceID) { source = cloudSource(for: track) }
+        else { source = serverSource(forSourceID: track.sourceID) }
+        guard let source, let url = try? await source.streamURL(for: track) else { return }
+        let headers = await source.streamHeaders(for: track)
+        engine.prepare(url: url, headers: headers)
+    }
+
     private func saveCloudAccounts() {
         if let existing = UserDefaults.standard.data(forKey: Self.cloudAccountsKey),
            (try? JSONDecoder().decode([CloudAccount].self, from: existing)) == nil {
@@ -1349,12 +1374,33 @@ public final class AppModel: ObservableObject {
     // MARK: - 搜索 / 本地
 
     public func search(_ query: String) async {
+        searchTask?.cancel()
+        let task = Task { @MainActor [weak self] in
+            await self?.performSearch(query)
+        }
+        searchTask = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    public func selectSearchVariant(_ variant: Track, replacing track: Track) {
+        guard let index = searchResults.firstIndex(where: { $0.id == track.id }) else { return }
+        let variants = searchVariants[track.id] ?? [track]
+        searchResults[index] = variant
+        searchVariants[variant.id] = variants
+        if variant.id != track.id { searchVariants[track.id] = nil }
+    }
+
+    private func performSearch(_ query: String) async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searchGeneration += 1
         let generation = searchGeneration
         guard !q.isEmpty else {
             searchResults = []; searchAlbums = []; searchArtists = []
-            searchPlaylists = []
+            searchPlaylists = []; searchVariants = [:]
             isSearching = false
             return
         }
@@ -1388,6 +1434,8 @@ public final class AppModel: ObservableObject {
                                 index: index,
                                 catalog: try await pair.1.searchCatalog(q),
                                 errorText: nil)
+                        } catch is CancellationError {
+                            return CatalogResult(index: index, catalog: nil, errorText: nil)
                         } catch {
                             return CatalogResult(
                                 index: index, catalog: nil,
@@ -1420,11 +1468,15 @@ public final class AppModel: ObservableObject {
                 id: account.sourceID,
                 tracks: serverTracks.filter { $0.sourceID == account.sourceID }))
         }
-        searchSources += cloudSources.values.map { $0 as any MusicSource }
+        searchSources += cloudAccounts.compactMap { cloudSources[$0.id] }.map { $0 as any MusicSource }
         let library = UnifiedMusicLibrary(sources: searchSources)
         var results: [Track] = []
+        var variants: [String: [Track]] = [:]
         if let merged = try? await library.search(q) {
             results = merged.map(\.preferredTrack)
+            for item in merged where item.variants.count > 1 {
+                variants[item.preferredTrack.id] = item.variants
+            }
         } else {
             results = serverTracks
         }
@@ -1448,6 +1500,7 @@ public final class AppModel: ObservableObject {
         }
         guard searchGeneration == generation, !Task.isCancelled else { return }
         searchResults = results
+        searchVariants = variants
         searchAlbums = foundAlbums
         searchArtists = foundArtists
         searchPlaylists = playlists.filter {
@@ -1472,13 +1525,38 @@ public final class AppModel: ObservableObject {
             return
         }
         downloadQueue.append(track); downloadQueueTracks = downloadQueue
-        guard !isDownloading else { return }
+        guard downloadWorkerTask == nil else { return }
         isDownloading = true
-        defer { isDownloading = false }
-        while !downloadQueue.isEmpty {
-            while downloadsPaused { try? await Task.sleep(nanoseconds: 500_000_000) }
-            let next = downloadQueue.removeFirst(); downloadQueueTracks = downloadQueue
-            await performDownload(next)
+        downloadWorkerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !self.downloadQueue.isEmpty {
+                while self.downloadsPaused && !self.downloadQueue.isEmpty {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+                guard !self.downloadQueue.isEmpty else { break }
+                let next = self.downloadQueue.removeFirst()
+                self.downloadQueueTracks = self.downloadQueue
+                self.activeDownloadTrack = next
+                let task = Task { @MainActor [weak self] in
+                    await self?.performDownload(next)
+                }
+                self.activeDownloadTask = task
+                await task.value
+                self.activeDownloadTask = nil
+                self.activeDownloadTrack = nil
+            }
+            self.isDownloading = false
+            self.downloadWorkerTask = nil
+        }
+        await downloadWorkerTask?.value
+    }
+
+    /// 真取消：排队项删队列，正在下的取消任务（URLSession 随之取消）。
+    public func cancelQueuedDownload(_ track: Track) {
+        downloadQueue.removeAll { $0.id == track.id }
+        downloadQueueTracks = downloadQueue
+        if activeDownloadTrack?.id == track.id {
+            activeDownloadTask?.cancel()
         }
     }
 
@@ -1518,6 +1596,7 @@ public final class AppModel: ObservableObject {
                     if WebDAVMusicSource.audioExtensions.contains(refExt) { ext = refExt }
                 }
             }
+            try Task.checkCancellation()
             let localID = try await installDownloadedFile(
                 temp, suggestedName: "\(track.artist) - \(track.title).\(ext ?? "mp3")")
             downloadMap[track.id] = localID
@@ -1746,14 +1825,19 @@ public final class AppModel: ObservableObject {
     public func setRate(_ rate: Double) { playbackRate = rate }
     public func cycleRepeatMode() { repeatMode = repeatMode.next }
 
+    public func setPlaying(_ desired: Bool) async {
+        guard desired != isPlaying || restoredPosition != nil else { return }
+        await toggle()
+    }
+
     public func toggle() async {
         guard let coordinator, let currentTrack else { return }
-        if let restoredPosition {
+        if isPreparing { return }
+        if let restoredPosition, !isPlaying {
             self.restoredPosition = nil
             await playCurrent(currentTrack, startAt: restoredPosition)
             return
         }
-        if isPreparing { return }
         if !isPlaying, duration > 0, position >= duration - 0.5 {
             await playCurrent(currentTrack); return
         }
@@ -1773,18 +1857,34 @@ public final class AppModel: ObservableObject {
 
     public func next() async {
         guard !queue.isEmpty else { return }
+        if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
-            var nextIndex = queueIndex
-            while nextIndex == queueIndex { nextIndex = Int.random(in: queue.indices) }
-            setQueue(queue, currentID: queue[nextIndex].id)
+            // 洗牌袋：一轮内不重复，抽完再洗（不含当前歌）。
+            shuffleBag.removeAll { id in !queue.contains { $0.id == id } }
+            if shuffleBag.isEmpty {
+                shuffleBag = queue.map(\.id).filter { $0 != currentTrack?.id }.shuffled()
+            }
+            let nextID = shuffleBag.removeFirst()
+            setQueue(queue, currentID: nextID)
         } else if playbackQueue.advance(repeatAll: repeatMode == .all) != nil {
             syncQueue()
-        } else { return }
+        } else {
+            playHistory.removeLast()
+            return
+        }
         await playCurrent(queue[queueIndex])
     }
 
     public func previous() async {
         if position > 3 { await seek(to: 0); return }
+        // 上一首按实际播放历史回退（随机时也对），没有历史退回队列顺序。
+        while let lastID = playHistory.popLast() {
+            if lastID == currentTrack?.id { continue }
+            guard let previous = queue.first(where: { $0.id == lastID }) else { continue }
+            setQueue(queue, currentID: previous.id)
+            await playCurrent(previous)
+            return
+        }
         guard let previous = playbackQueue.previous() else { await seek(to: 0); return }
         setQueue(queue, currentID: previous.id)
         await playCurrent(previous)
@@ -1884,19 +1984,22 @@ public final class AppModel: ObservableObject {
         isLoadingLyrics = true
         defer { if generation == playGeneration { isLoadingLyrics = false } }
         if track.sourceID == localSource.id {
-            let data = await coverData(for: track, size: 600)
-            let localLyrics = await localSource.lyrics(for: track)
+            async let dataTask = coverData(for: track, size: 600)
+            async let lyricsTask = localSource.lyrics(for: track)
+            let (data, localLyrics) = await (dataTask, lyricsTask)
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
             coverData = data; lyrics = localLyrics
         } else if Self.isCloudSourceID(track.sourceID), let source = cloudSource(for: track) {
-            let data = await coverData(for: track, size: 600)
-            let remoteLyrics = await source.lyrics(for: track)
+            async let dataTask = coverData(for: track, size: 600)
+            async let lyricsTask = source.lyrics(for: track)
+            let (data, remoteLyrics) = await (dataTask, lyricsTask)
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
             coverData = data; lyrics = remoteLyrics
         } else if let source = serverSource(forSourceID: track.sourceID) {
-            let url = await coverURL(for: track, size: 600)
-            let remoteLyrics = await source.lyrics(for: track)
-            let downloaded = await coverData(for: track, size: 600)
+            async let urlTask = coverURL(for: track, size: 600)
+            async let lyricsTask = source.lyrics(for: track)
+            async let dataTask = coverData(for: track, size: 600)
+            let (url, remoteLyrics, downloaded) = await (urlTask, lyricsTask, dataTask)
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
             coverURL = url; coverData = downloaded; lyrics = remoteLyrics
         }
@@ -2112,11 +2215,11 @@ public final class AppModel: ObservableObject {
         center.previousTrackCommand.removeTarget(nil)
         center.changePlaybackPositionCommand.removeTarget(nil)
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == false { await self?.toggle() } }
+            Task { @MainActor in await self?.setPlaying(true) }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.isPlaying == true { await self?.toggle() } }
+            Task { @MainActor in await self?.setPlaying(false) }
             return .success
         }
         center.togglePlayPauseCommand.addTarget { [weak self] _ in

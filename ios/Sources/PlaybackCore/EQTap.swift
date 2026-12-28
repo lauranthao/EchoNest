@@ -422,7 +422,8 @@ public final class EQTapController: @unchecked Sendable {
 
     private func attach(to item: AVPlayerItem, ticket: Int) {
         let asset = item.asset
-        if asset.statusOfValue(forKey: "tracks") == .loaded {
+        var tracksError: NSError?
+        if asset.statusOfValue(forKey: "tracks", error: &tracksError) == .loaded {
             installMix(on: item, tracks: asset.tracks(withMediaType: .audio))
             return
         }
@@ -469,7 +470,7 @@ public final class EQTapController: @unchecked Sendable {
         var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(
             kCFAllocatorDefault, &callbacks,
-            MTAudioProcessingTapCreationFlags.postEffects, &tap)
+            kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
         guard status == noErr, let tap else {
             // 创建失败 finalize 不会来，手动放掉 context 防泄漏。
             Unmanaged.passUnretained(context).release()

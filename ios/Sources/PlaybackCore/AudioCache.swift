@@ -67,10 +67,21 @@ public actor AudioCache {
     }
 
     /// 命中返回本地文件（并刷新 LRU 时间）；未命中/已关闭返回 nil。
-    public func cachedURL(for track: Track) -> URL? {
+    public func cachedURL(for track: Track, version: String? = nil) -> URL? {
         guard isEnabled else { return nil }
         let key = Self.cacheKey(sourceID: track.sourceID, sourceTrackID: track.sourceTrackID)
         guard let url = cachedFileURL(forKey: key) else { return nil }
+        if let version {
+            let markerURL = directory.appendingPathComponent("\(key).json")
+            let marker = (try? Data(contentsOf: markerURL)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: String]
+            }
+            if marker?["version"] != version {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: markerURL)
+                return nil
+            }
+        }
         try? FileManager.default.setAttributes(
             [.modificationDate: Date()], ofItemAtPath: url.path)
         return url
@@ -83,7 +94,7 @@ public actor AudioCache {
 
     /// 后台把这首歌的直链下载落盘进缓存。已缓存/正在下/已关闭直接跳过；
     /// 失败静默（播放本身不受影响）且不留残文件。
-    public func storeInBackground(track: Track, url: URL, headers: [String: String]) {
+    public func storeInBackground(track: Track, url: URL, headers: [String: String], version: String? = nil) {
         guard isEnabled, !url.isFileURL else { return }
         let key = Self.cacheKey(sourceID: track.sourceID, sourceTrackID: track.sourceTrackID)
         guard !inFlight.contains(key), cachedFileURL(forKey: key) == nil else { return }
@@ -91,12 +102,13 @@ public actor AudioCache {
         let gen = generation
         Task { [weak self] in
             await self?.download(track: track, key: key, url: url,
-                                 headers: headers, generation: gen)
+                                 headers: headers, generation: gen, version: version)
         }
     }
 
     private func download(track: Track, key: String, url: URL,
-                          headers: [String: String], generation gen: Int) async {
+                          headers: [String: String], generation gen: Int,
+                          version: String? = nil) async {
         defer { inFlight.remove(key) }
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
@@ -135,10 +147,11 @@ public actor AudioCache {
             let destination = directory.appendingPathComponent("\(key).\(ext)")
             try FileManager.default.moveItem(at: temp, to: destination)
             // 来源标记：删账号时按来源清音频缓存。
-            let marker: [String: String] = [
+            var marker: [String: String] = [
                 "sourceID": track.sourceID,
                 "sourceTrackID": track.sourceTrackID
             ]
+            if let version { marker["version"] = version }
             if let markerData = try? JSONSerialization.data(withJSONObject: marker) {
                 try? markerData.write(
                     to: directory.appendingPathComponent("\(key).json"),

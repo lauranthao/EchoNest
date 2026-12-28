@@ -218,12 +218,54 @@ private func isNetworkShareAudio(_ name: String) -> Bool {
     networkShareAudioExtensions.contains((name as NSString).pathExtension.lowercased())
 }
 
-/// 阻塞式 socket IO 丢到后台线程，不堵 actor / 主线程。
-/// 取消不中断已发出的请求，靠 socket 超时兜底。
+/// 阻塞式 socket IO 丢到后台线程。取消时调用方立即收到
+/// CancellationError（socket 本身靠超时收尾，结果丢弃不落盘）。
 private func runBlocking<T: Sendable>(
     _ body: @escaping @Sendable () throws -> T
 ) async throws -> T {
-    try await Task.detached(priority: .userInitiated) { try body() }.value
+    try Task.checkCancellation()
+    let box = ResumeOnce<T>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            box.set(continuation)
+            Task.detached(priority: .userInitiated) {
+                do { box.resume(.success(try body())) }
+                catch { box.resume(.failure(error)) }
+            }
+        }
+    } onCancel: {
+        box.resume(.failure(CancellationError()))
+    }
+}
+
+private final class ResumeOnce<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var pending: Result<T, Error>?
+    func set(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        if let pending {
+            self.pending = nil
+            lock.unlock()
+            continuation.resume(with: pending)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+    func resume(_ result: Result<T, Error>) {
+        lock.lock()
+        if let continuation {
+            self.continuation = nil
+            lock.unlock()
+            continuation.resume(with: result)
+        } else if pending == nil {
+            pending = result
+            lock.unlock()
+        } else {
+            lock.unlock()
+        }
+    }
 }
 
 /// 两协议客户端的共用面。实现方内部串行化（NSLock），可跨线程调用。
@@ -275,6 +317,7 @@ private func scanShare(client: any NetworkShareClient, sourceID: String,
     var failedPaths: [String] = []
     var failureMessages: [String] = []
     var cancelled = false
+    var depthTruncated = false
     while !queue.isEmpty && visited < 2000 && found.count < 10000 {
         if Task.isCancelled { cancelled = true; break }
         let (path, depth) = queue.removeFirst()
@@ -284,6 +327,7 @@ private func scanShare(client: any NetworkShareClient, sourceID: String,
             for entry in entries {
                 if entry.isDirectory {
                     if depth < 8 { queue.append((entry.path, depth + 1)) }
+                    else { depthTruncated = true }
                 } else if isNetworkShareAudio(entry.name),
                           seenPaths.insert(entry.path).inserted {
                     found.append(makeShareTrack(sourceID: sourceID, entry: entry))
@@ -298,7 +342,7 @@ private func scanShare(client: any NetworkShareClient, sourceID: String,
                 "\(path.isEmpty ? "根目录" : path)：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }
     }
-    let truncated = !queue.isEmpty && !cancelled
+    let truncated = (!queue.isEmpty || depthTruncated) && !cancelled
     found.sort {
         ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
             < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
@@ -357,6 +401,7 @@ private func shareDownloadFile(client: any NetworkShareClient, sourceID: String,
         let written = try await runBlocking {
             try client.download(path: track.sourceTrackID, to: temp)
         }
+        try Task.checkCancellation()
         guard written > 0 else {
             throw NetworkShareError.emptyFile(track.sourceTrackID)
         }

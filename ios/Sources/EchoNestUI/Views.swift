@@ -3711,7 +3711,7 @@ struct SearchView: View {
         .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
         .onSubmit(of: .search) { Task { await runSearch(record: true) } }
         .task(id: query) {
-            guard !trimmed.isEmpty else { return }
+            if trimmed.isEmpty { await model.search(""); return }
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
             await model.search(trimmed)
@@ -3760,7 +3760,6 @@ struct SearchView: View {
                 ForEach(history, id: \.self) { item in
                     Button {
                         query = item
-                        Task { await runSearch(record: true) }
                     } label: {
                         HStack(spacing: EchoSpace.m) {
                             Image(systemName: "clock.arrow.circlepath")
@@ -3928,6 +3927,18 @@ struct SearchView: View {
                     }
                     .trackSwipeActions(model: model, track: track) {
                         addTarget = track
+                    }
+                    .contextMenu {
+                        if let variants = model.searchVariants[track.id], variants.count > 1 {
+                            ForEach(variants) { variant in
+                                Button {
+                                    model.selectSearchVariant(variant, replacing: track)
+                                } label: {
+                                    Label("来源：\(model.sourceName(forSourceID: variant.sourceID) ?? (variant.sourceID == model.localSource.id ? "本地" : variant.sourceID))",
+                                          systemImage: variant.id == track.id ? "checkmark" : "music.note")
+                                }
+                            }
+                        }
                     }
                 }
                 if scope == .all && model.searchResults.count > 5 {

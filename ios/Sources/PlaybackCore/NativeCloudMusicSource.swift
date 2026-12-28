@@ -69,6 +69,8 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     /// 阿里 token 刷新单飞：并发请求共用同一次刷新，不互相轮换失效。
     private var tokenRefreshTask: Task<(token: String, driveID: String), Error>?
     private var listingCache: [String: [WebDAVEntry]] = [:]
+    /// 分页到上限仍有下一页的目录（截断结果不进缓存、不覆盖完整索引）。
+    private var truncatedListings: Set<String> = []
     private var indexTracks: [Track] = []
 
     private static let browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -109,15 +111,20 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         var failedPaths: [String] = []
         var failureMessages: [String] = []
         var cancelled = false
+        var depthTruncated = false
         while !queue.isEmpty && visited < 2000 && found.count < 10000 {
             if Task.isCancelled { cancelled = true; break }
             let (path, depth) = queue.removeFirst()
             visited += 1
             do {
                 let entries = try await refresh(path: path)
+                if truncatedListings.contains(path.isEmpty ? provider.rootID : path) {
+                    depthTruncated = true
+                }
                 for entry in entries {
                     if entry.isDirectory {
                         if depth < 8 { queue.append((entry.path, depth + 1)) }
+                        else { depthTruncated = true }
                     } else if WebDAVMusicSource.isAudio(entry.name),
                               seen.insert(entry.path).inserted {
                         found.append(track(for: entry))
@@ -131,7 +138,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 failureMessages.append("\(path.isEmpty ? "根目录" : path)：\(error)")
             }
         }
-        let truncated = !queue.isEmpty && !cancelled
+        let truncated = (!queue.isEmpty || depthTruncated) && !cancelled
         found.sort {
             ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
                 < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
@@ -261,6 +268,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     public func list(path: String) async throws -> [WebDAVEntry] {
         let key = path.isEmpty ? provider.rootID : path
         if let cached = listingCache[key] { return cached }
+        truncatedListings.remove(key)
         let entries: [WebDAVEntry]
         switch provider {
         case .aliyun: entries = try await aliyunList(parentID: key)
@@ -273,7 +281,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             ($0.isDirectory ? 0 : 1, $0.name.lowercased())
                 < ($1.isDirectory ? 0 : 1, $1.name.lowercased())
         }
-        listingCache[key] = sorted
+        if !truncatedListings.contains(key) { listingCache[key] = sorted }
         return sorted
     }
 
@@ -373,6 +381,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             marker = json["next_marker"] as? String ?? ""
             if marker.isEmpty { break }
         }
+        if !marker.isEmpty { truncatedListings.insert(parentID) }
         return entries
     }
 
@@ -428,6 +437,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             }
             if list.count < 1000 { break }
             start += list.count
+            if start >= 10000 { truncatedListings.insert(dir) }
         }
         return entries
     }
@@ -492,6 +502,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             }
             if list.count < 100 { break }
             page += 1
+            if page > 20 { truncatedListings.insert(parentID) }
         }
         return entries
     }
@@ -567,6 +578,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             }
             if list.count < 1150 { break }
             offset += list.count
+            if offset >= 11500 { truncatedListings.insert(parentID) }
         }
         return entries
     }
@@ -628,6 +640,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             }
             if folders.count + files.count < 1000 { break }
             page += 1
+            if page > 20 { truncatedListings.insert(folderID) }
         }
         return entries
     }

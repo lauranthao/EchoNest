@@ -120,7 +120,7 @@ public struct CloudDrivePreset: Identifiable, Equatable, Hashable, Sendable {
             let user = username.trimmingCharacters(in: .whitespaces)
             guard !user.isEmpty,
                   let encoded = user.addingPercentEncoding(
-                    withAllowedCharacters: .urlPathAllowed) else { return nil }
+                    withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) else { return nil }
             if text.contains("/remote.php/dav") { return URL(string: text + "/") }
             return URL(string: "\(text)/remote.php/dav/files/\(encoded)/")
         case "alist", "aliyundrive", "baidu", "onedrive", "googledrive":

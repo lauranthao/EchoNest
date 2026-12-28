@@ -144,6 +144,8 @@ public protocol MusicSource: Sendable {
     func starredTracks() async throws -> [Track]
     func setStarred(_ track: Track, starred: Bool) async throws
     func scrobble(_ track: Track, submission: Bool) async
+    /// 缓存版本标识（ETag/修改时间/大小），远端换文件后变化；nil=不校验。
+    func cacheVersion(for track: Track) async -> String?
 }
 
 public extension MusicSource {
@@ -161,6 +163,7 @@ public extension MusicSource {
     func starredTracks() async throws -> [Track] { [] }
     func setStarred(_ track: Track, starred: Bool) async throws {}
     func scrobble(_ track: Track, submission: Bool) async {}
+    func cacheVersion(for track: Track) async -> String? { nil }
 }
 
 /// 音乐服务器源（Subsonic / Jellyfin）：除 MusicSource 外还能一次搜

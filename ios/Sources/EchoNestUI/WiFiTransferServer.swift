@@ -28,6 +28,8 @@ public final class WiFiTransferServer: ObservableObject {
     @Published public private(set) var isRunning = false
     /// 电脑浏览器要打开的地址，如 http://192.168.1.5:8080；未运行或无局域网地址时为空串。
     @Published public private(set) var urlText = ""
+    /// 本次开启的 6 位访问码（地址里带 ?code=，无码 401）。
+    @Published public private(set) var accessCode = ""
 
     private let core = Core()
     private var onFiles: (([URL]) -> Void)?
@@ -44,9 +46,10 @@ public final class WiFiTransferServer: ObservableObject {
         self.onFiles = onFiles
         guard !isRunning, activePort == nil else { return }
         generation += 1
+        accessCode = String(format: "%06d", Int.random(in: 0...999999))
         retriedWithEphemeralPort = false
         let gen = generation
-        core.start(preferredPort: 8080,
+        core.start(preferredPort: 8080, accessCode: accessCode,
                    onReady: { [weak self] port in
                        Task { @MainActor [weak self] in
                            guard let self, self.generation == gen else { return }
@@ -80,6 +83,7 @@ public final class WiFiTransferServer: ObservableObject {
         activePort = nil
         isRunning = false
         urlText = ""
+        accessCode = ""
         core.stop()
     }
 
@@ -87,7 +91,7 @@ public final class WiFiTransferServer: ObservableObject {
         // 8080 被占等情况：换系统分配端口再试一次，还失败就如实停下。
         if !retriedWithEphemeralPort {
             retriedWithEphemeralPort = true
-            core.start(preferredPort: nil,
+            core.start(preferredPort: nil, accessCode: accessCode,
                        onReady: { [weak self] port in
                            Task { @MainActor [weak self] in
                                guard let self, self.generation == gen else { return }
@@ -125,7 +129,7 @@ public final class WiFiTransferServer: ObservableObject {
     private func refreshURLText() {
         guard let port = activePort else { urlText = ""; return }
         if let ip = Self.lanIPv4Address() {
-            urlText = "http://\(ip):\(port)"
+            urlText = "http://\(ip):\(port)/?code=\(accessCode)"
         } else {
             urlText = ""
         }
@@ -192,7 +196,7 @@ private final class Core: @unchecked Sendable {
         connections.values.forEach { $0.cancel() }
     }
 
-    func start(preferredPort: UInt16?,
+    func start(preferredPort: UInt16?, accessCode: String,
                onReady: @escaping (UInt16) -> Void,
                onFailure: @escaping () -> Void,
                onPathChange: @escaping () -> Void,
@@ -230,7 +234,7 @@ private final class Core: @unchecked Sendable {
             newListener.newConnectionHandler = { [weak self] connection in
                 guard let self else { connection.cancel(); return }
                 let handler = ConnectionHandler(connection: connection, queue: self.queue,
-                                                onFiles: onFiles) { [weak self] finished in
+                                                accessCode: accessCode, onFiles: onFiles) { [weak self] finished in
                     self?.connections[ObjectIdentifier(finished)] = nil
                 }
                 self.connections[ObjectIdentifier(handler)] = handler
@@ -272,6 +276,7 @@ private final class ConnectionHandler: @unchecked Sendable {
 
     private let connection: NWConnection
     private let queue: DispatchQueue
+    private let accessCode: String
     private let onFiles: ([URL]) -> Void
     private let onFinish: (ConnectionHandler) -> Void
 
@@ -279,17 +284,19 @@ private final class ConnectionHandler: @unchecked Sendable {
     private var headerParsed = false
     private var method = ""
     private var path = ""
+    private var query = ""
     private var headers: [String: String] = [:]
     private var bodyRemaining: Int64 = 0
     private var bodyFileHandle: FileHandle?
     private var bodyFileURL: URL?
     private var finished = false
 
-    init(connection: NWConnection, queue: DispatchQueue,
+    init(connection: NWConnection, queue: DispatchQueue, accessCode: String,
          onFiles: @escaping ([URL]) -> Void,
          onFinish: @escaping (ConnectionHandler) -> Void) {
         self.connection = connection
         self.queue = queue
+        self.accessCode = accessCode
         self.onFiles = onFiles
         self.onFinish = onFinish
     }
@@ -362,7 +369,9 @@ private final class ConnectionHandler: @unchecked Sendable {
         guard parts.count >= 2 else { return false }
         method = String(parts[0]).uppercased()
         let target = String(parts[1])
-        path = target.split(separator: "?", maxSplits: 1).first.map(String.init) ?? target
+        let targetParts = target.split(separator: "?", maxSplits: 1)
+        path = targetParts.first.map(String.init) ?? target
+        query = targetParts.count > 1 ? String(targetParts[1]) : ""
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
@@ -374,6 +383,14 @@ private final class ConnectionHandler: @unchecked Sendable {
     }
 
     private func route(bodyStart: Data) {
+        let provided = query.split(separator: "&").first {
+            $0.hasPrefix("code=")
+        }.map { String($0.dropFirst(5)) } ?? headers["x-access-code"] ?? ""
+        guard provided == accessCode else {
+            respond(status: 401, contentType: "text/plain; charset=utf-8",
+                    body: Data("访问码不对，用手机上显示的完整地址打开".utf8))
+            return
+        }
         switch (method, path) {
         case ("GET", "/"), ("HEAD", "/"):
             respond(status: 200, contentType: "text/html; charset=utf-8",
@@ -411,6 +428,14 @@ private final class ConnectionHandler: @unchecked Sendable {
                     body: Data("一次上传的文件太大了，分几次传".utf8))
             return
         }
+        let capacity = (try? FileManager.default.temporaryDirectory
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? Int64.max
+        guard length <= capacity else {
+            respond(status: 507, contentType: "text/plain; charset=utf-8",
+                    body: Data("手机空间不足，清理后再传".utf8))
+            return
+        }
         uploadBoundary = boundary
         bodyRemaining = length
         let tempURL = FileManager.default.temporaryDirectory
@@ -439,7 +464,17 @@ private final class ConnectionHandler: @unchecked Sendable {
     private func writeBody(_ data: Data) {
         guard bodyRemaining > 0 else { return }
         let take = Int(min(Int64(data.count), bodyRemaining))
-        try? bodyFileHandle?.write(contentsOf: data.prefix(take))
+        do {
+            try bodyFileHandle?.write(contentsOf: data.prefix(take))
+        } catch {
+            try? bodyFileHandle?.close(); bodyFileHandle = nil
+            if let temp = bodyFileURL {
+                try? FileManager.default.removeItem(at: temp); bodyFileURL = nil
+            }
+            respond(status: 507, contentType: "text/plain; charset=utf-8",
+                    body: Data("手机空间不足，清理后再传".utf8))
+            return
+        }
         bodyRemaining -= Int64(take)
         if bodyRemaining == 0 { finishUpload() }
     }
@@ -482,7 +517,9 @@ private final class ConnectionHandler: @unchecked Sendable {
         case 404: reason = "Not Found"
         case 405: reason = "Method Not Allowed"
         case 411: reason = "Length Required"
+        case 401: reason = "Unauthorized"
         case 413: reason = "Payload Too Large"
+        case 507: reason = "Insufficient Storage"
         case 431: reason = "Request Header Fields Too Large"
         default: reason = "Internal Server Error"
         }
@@ -797,7 +834,7 @@ private enum UploadPage {
           result.textContent = '上传失败：和手机的连接断了。确认手机还开着传歌页面、同一个 Wi-Fi，再试一次。';
           result.className = 'bad';
         };
-        xhr.open('POST', '/upload');
+        xhr.open('POST', '/upload' + location.search);
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.send(data);
       });

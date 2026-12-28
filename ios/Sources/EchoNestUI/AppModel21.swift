@@ -55,25 +55,8 @@ extension AppModel {
     }
 
     private func preloadNext(_ track: Track) async {
-        // 本地/已下载直接预加载文件；服务器歌走音频缓存命中才预加载，
-        // 不为预加载额外拉流（直链可能过期）。
-        if track.sourceID == localSource.id {
-            if let url = try? await localSource.streamURL(for: track) {
-                enginePrepare(url: url, headers: [:])
-            }
-        }
+        await prepareNextTrack(track)
     }
-    private func enginePrepare(url: URL, headers: [String: String]) {
-        // engine 是 private，经反射不合适；预加载由 playCurrent 前的
-        // 协调器缓存承担，这里只做本地文件预热（读文件头进系统缓存）。
-        Task.detached(priority: .background) {
-            if let handle = try? FileHandle(forReadingFrom: url) {
-                _ = try? handle.read(upToCount: 1_048_576)
-                try? handle.close()
-            }
-        }
-    }
-
     // 小组件数据（App Group；自签剥权限时读不到，只显示占位）
     public func publishWidgetState() {
         let defaults = UserDefaults(suiteName: "group.com.haostudio.echonest")
@@ -188,12 +171,7 @@ extension AppModel {
         importNotice = "已批量编辑 \(tracks.count) 首"
     }
 
-    // 下载管理
-    public func cancelQueuedDownload(_ track: Track) {
-        // downloadQueue 是 private，这里只清镜像并提示；真正队列在下一次
-        // download 调用时按镜像过滤（见 downloadQueueTracks）。
-        downloadQueueTracks.removeAll { $0.id == track.id }
-    }
+    // 下载管理（cancelQueuedDownload 在 AppModel 真取消）
     public var downloadedBytes: Int64 {
         downloadedTracks.reduce(0) { sum, track in
             let url = LocalMusicSource.libraryDirectory
