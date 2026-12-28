@@ -7,7 +7,7 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Requirements: iOS 16 or later (iPhone / iPad, adaptive layout for large screens and foldable form factors)
 - Bundle ID: `com.haostudio.echonest`
 - Publisher: HAo Studio
-- Website: https://lauranthao.github.io/Soda-Commercial/ ([中文](https://lauranthao.github.io/Soda-Commercial/) · [English](https://lauranthao.github.io/Soda-Commercial/en/))
+- Website: https://lauranthao.github.io/EchoNest/ ([中文](https://lauranthao.github.io/EchoNest/) · [English](https://lauranthao.github.io/EchoNest/en/))
 
 ## Features
 

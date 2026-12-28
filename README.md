@@ -7,7 +7,7 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 - 系统要求：iOS 16 或更高版本（iPhone / iPad，大屏与折叠形态自适应布局）
 - Bundle ID：`com.haostudio.echonest`
 - 发行人：HAo Studio
-- 官网：https://lauranthao.github.io/Soda-Commercial/（[中文](https://lauranthao.github.io/Soda-Commercial/) · [English](https://lauranthao.github.io/Soda-Commercial/en/)）
+- 官网：https://lauranthao.github.io/EchoNest/（[中文](https://lauranthao.github.io/EchoNest/) · [English](https://lauranthao.github.io/EchoNest/en/)）
 
 ## 功能
 

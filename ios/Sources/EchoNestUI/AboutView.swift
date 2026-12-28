@@ -13,9 +13,9 @@ import UIKit
 /// 私有仓未登录时 GitHub 返回 404，界面如实提示查不到，不假装有更新。
 enum UpdateSource {
     static let latestReleaseURL = URL(
-        string: "https://api.github.com/repos/lauranthao/Soda-Commercial/releases/latest")!
+        string: "https://api.github.com/repos/lauranthao/EchoNest/releases/latest")!
     static let releasesPageURL = URL(
-        string: "https://github.com/lauranthao/Soda-Commercial/releases")!
+        string: "https://github.com/lauranthao/EchoNest/releases")!
 }
 
 enum UpdateCheckResult: Equatable {
