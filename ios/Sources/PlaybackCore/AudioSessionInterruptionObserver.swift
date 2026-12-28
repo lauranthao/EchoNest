@@ -5,11 +5,12 @@ import AVFoundation
 @MainActor
 public final class AudioSessionInterruptionObserver {
     private let player: any Player
-    private var token: NSObjectProtocol?
+    private var tokens: [NSObjectProtocol] = []
 
     public init(player: any Player) {
         self.player = player
-        token = NotificationCenter.default.addObserver(
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
@@ -30,11 +31,26 @@ public final class AudioSessionInterruptionObserver {
             @unknown default:
                 break
             }
-        }
+        })
+        // 拔耳机/断开蓝牙音箱：暂停，不外放、不自动恢复。
+        tokens.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+                  reason == .oldDeviceUnavailable else { return }
+            Task { @MainActor [weak self] in
+                await self?.player.handleRouteChangeOldDeviceUnavailable()
+            }
+        })
     }
 
     deinit {
-        if let token { NotificationCenter.default.removeObserver(token) }
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
     }
 }
 #endif

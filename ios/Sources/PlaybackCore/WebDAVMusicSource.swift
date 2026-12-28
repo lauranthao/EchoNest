@@ -30,6 +30,10 @@ public actor WebDAVMusicSource: CloudMusicSource {
     private let password: String
     private let allowSelfSigned: Bool
     private var digestChallenge: [String: String]?
+    /// Digest nc 按 nonce 递增（同一 nonce 不能一直 00000001），
+    /// cnonce 每个挑战随机生成，不写死。
+    private var digestNonceCount = 0
+    private var digestCnonce = ""
     private var listingCache: [String: [WebDAVEntry]] = [:]
     /// 选定目录扫描出的本地索引；搜索只查索引，不实时全盘爬。
     private var indexTracks: [Track] = []
@@ -52,13 +56,18 @@ public actor WebDAVMusicSource: CloudMusicSource {
                                  delegate: SelfSignedDelegate(host: host),
                                  delegateQueue: nil)
         } else {
-            session = .shared
+            session = SecureURLSession.shared
         }
     }
 
     // MARK: - MusicSource
 
-    public func ping() async throws { _ = try await list(path: "") }
+    public func ping() async throws {
+        // 真校验：PROPFIND 必须 207 且能解析出 multistatus，
+        // 不能把任意 200 错误页当连通。
+        listingCache[""] = nil
+        _ = try await propfind(path: "", requireMultistatus: true)
+    }
 
     public func search(_ query: String) async throws -> [Track] {
         Self.filterIndex(indexTracks, query: query)
@@ -77,33 +86,53 @@ public actor WebDAVMusicSource: CloudMusicSource {
     public func setIndex(_ tracks: [Track]) { indexTracks = tracks }
     public var indexedTracks: [Track] { indexTracks }
 
-    /// 递归扫描选定目录建索引。只扫选的目录；目录/歌曲数有上限防爆，
-    /// 单个目录失败跳过不拖垮整批。
+    /// 递归扫描选定目录建索引。只扫选的目录；目录/歌曲数有上限防爆。
+    /// 任一目录失败/截断/取消都如实记进结果，且不更新本地索引——
+    /// 旧索引保留，调用方也不落盘这次结果。
     @discardableResult
-    public func scan(roots: [String]) async -> [Track] {
+    public func scan(roots: [String]) async -> CloudScanResult {
         let normalized = CloudAccount.normalizedRoots(roots)
         var found: [Track] = []
         var seenPaths = Set<String>()
         var queue: [(path: String, depth: Int)] = normalized.map { ($0, 0) }
         var visited = 0
+        var failedPaths: [String] = []
+        var failureMessages: [String] = []
+        var cancelled = false
         while !queue.isEmpty && visited < 2000 && found.count < 10000 {
+            if Task.isCancelled { cancelled = true; break }
             let (path, depth) = queue.removeFirst()
             visited += 1
-            guard let entries = try? await refresh(path: path) else { continue }
-            for entry in entries {
-                if entry.isDirectory {
-                    if depth < 8 { queue.append((entry.path, depth + 1)) }
-                } else if Self.isAudio(entry.name), seenPaths.insert(entry.path).inserted {
-                    found.append(track(for: entry))
+            do {
+                let entries = try await refresh(path: path)
+                for entry in entries {
+                    if entry.isDirectory {
+                        if depth < 8 { queue.append((entry.path, depth + 1)) }
+                    } else if Self.isAudio(entry.name), seenPaths.insert(entry.path).inserted {
+                        found.append(track(for: entry))
+                    }
                 }
+            } catch is CancellationError {
+                cancelled = true
+                break
+            } catch {
+                failedPaths.append(path)
+                failureMessages.append("\(path.isEmpty ? "根目录" : path)：\(error)")
             }
         }
+        let truncated = !queue.isEmpty && !cancelled
         found.sort {
             ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
                 < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
         }
-        indexTracks = found
-        return found
+        let result = CloudScanResult(
+            tracks: found, failedPaths: failedPaths,
+            failureMessages: failureMessages, visitedDirectories: visited,
+            truncated: truncated, cancelled: cancelled)
+        if result.isComplete {
+            indexTracks = found
+        }
+        return result
     }
 
     public func streamURL(for track: Track) async throws -> URL {
@@ -120,6 +149,54 @@ public actor WebDAVMusicSource: CloudMusicSource {
         return try await get(path: track.sourceTrackID)
     }
 
+    public func downloadFile(for track: Track, to destination: URL) async throws -> String? {
+        guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
+        return try await download(path: track.sourceTrackID, to: destination)
+    }
+
+    /// 带鉴权（Basic/Digest）+ 重定向策略的流式下载落盘。
+    private func download(path: String, to destination: URL) async throws -> String? {
+        var url = url(forPath: path)
+        var digestRetried = false
+        while true {
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.timeoutInterval = 120
+            if url.host?.lowercased() == baseURL.host?.lowercased(),
+               let auth = await authorizationHeader(method: "GET", uri: Self.digestURI(url)) {
+                req.setValue(auth, forHTTPHeaderField: "Authorization")
+            }
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("echonest-dl-\(UUID().uuidString)")
+            do {
+                let mime = try await downloadToFile(req, to: temp, session: session)
+                do {
+                    if FileManager.default.fileExists(atPath: destination.path) {
+                        try FileManager.default.removeItem(at: destination)
+                    }
+                    try FileManager.default.createDirectory(
+                        at: destination.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
+                    try FileManager.default.moveItem(at: temp, to: destination)
+                } catch {
+                    try? FileManager.default.removeItem(at: temp)
+                    try? FileManager.default.removeItem(at: destination)
+                    throw error
+                }
+                return mime
+            } catch let error as MusicSourceError {
+                try? FileManager.default.removeItem(at: temp)
+                // 401 且还没试过 Digest：先 PROPFIND 拿挑战再重试一次。
+                if error == .unauthorized, !digestRetried, digestChallenge == nil {
+                    digestRetried = true
+                    _ = try? await propfind(path: "")
+                    if digestChallenge != nil { continue }
+                }
+                throw error
+            }
+        }
+    }
+
     private func cachedDownload(for track: Track) async throws -> URL {
         let ext = (track.sourceTrackID as NSString).pathExtension
         var hash: UInt64 = 1469598103934665603
@@ -130,13 +207,12 @@ public actor WebDAVMusicSource: CloudMusicSource {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent(name)
         if FileManager.default.fileExists(atPath: file.path) { return file }
-        let data = try await downloadData(for: track)
-        try data.write(to: file, options: .atomic)
+        _ = try await downloadFile(for: track, to: file)
         return file
     }
 
     public func streamHeaders(for track: Track) async -> [String: String] {
-        await authorizationHeader(method: "GET", uri: url(forPath: track.sourceTrackID).path)
+        await authorizationHeader(method: "GET", uri: Self.digestURI(url(forPath: track.sourceTrackID)))
             .map { ["Authorization": $0] } ?? [:]
     }
 
@@ -145,8 +221,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
         guard let data = try? await get(path: lrcPath),
               let text = String(data: data, encoding: .utf8)
                 ?? String(data: data, encoding: .utf16) else { return nil }
-        let lyrics = LyricsParser.parse(text)
-        return lyrics.lines.isEmpty ? nil : lyrics
+        return Lyrics.parseSyncedOrPlain(text)
     }
 
     // MARK: - 目录浏览 / 封面
@@ -208,10 +283,22 @@ public actor WebDAVMusicSource: CloudMusicSource {
         return url
     }
 
+    /// Digest uri 必须是 percent-encoded 的请求路径。
+    static func digestURI(_ url: URL) -> String {
+        let path = url.path.isEmpty ? "/" : url.path
+        return path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+    }
+
     private func authorizationHeader(method: String, uri: String) async -> String? {
         if let challenge = digestChallenge {
-            return Self.digestHeader(challenge: challenge, username: username,
-                                     password: password, method: method, uri: uri)
+            digestNonceCount += 1
+            if digestCnonce.isEmpty {
+                digestCnonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            }
+            return Self.digestHeader(
+                challenge: challenge, username: username, password: password,
+                method: method, uri: uri,
+                nonceCount: digestNonceCount, cnonce: digestCnonce)
         }
         let raw = "\(username):\(password)"
         return "Basic " + Data(raw.utf8).base64EncodedString()
@@ -229,7 +316,9 @@ public actor WebDAVMusicSource: CloudMusicSource {
                 req.httpMethod = method
                 req.timeoutInterval = 20
                 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-                if let auth = await authorizationHeader(method: method, uri: url.path) {
+                // 鉴权头只发给原主机，重定向到别的主机不带过去。
+                if url.host?.lowercased() == baseURL.host?.lowercased(),
+                   let auth = await authorizationHeader(method: method, uri: Self.digestURI(url)) {
                     req.setValue(auth, forHTTPHeaderField: "Authorization")
                 }
                 req.httpBody = body
@@ -242,6 +331,11 @@ public actor WebDAVMusicSource: CloudMusicSource {
                     if !digestRetried,
                        let header = http.value(forHTTPHeaderField: "WWW-Authenticate"),
                        let challenge = Self.parseDigestChallenge(header) {
+                        if digestChallenge?["nonce"] != challenge["nonce"] {
+                            digestNonceCount = 0
+                            digestCnonce = UUID().uuidString
+                                .replacingOccurrences(of: "-", with: "")
+                        }
                         digestChallenge = challenge
                         digestRetried = true
                         continue
@@ -254,6 +348,11 @@ public actor WebDAVMusicSource: CloudMusicSource {
                    let location = http.value(forHTTPHeaderField: "Location"),
                    let next = URL(string: location, relativeTo: url)?.absoluteURL,
                    redirects < 3 {
+                    // https 降级 http 拒绝跟随（鉴权头会明文出去）。
+                    if url.scheme?.lowercased() == "https",
+                       next.scheme?.lowercased() == "http" {
+                        throw MusicSourceError.forbidden
+                    }
                     url = next
                     redirects += 1
                     break
@@ -266,12 +365,12 @@ public actor WebDAVMusicSource: CloudMusicSource {
     private func get(path: String) async throws -> Data {
         let (data, http) = try await request(method: "GET", path: path)
         guard (200..<300).contains(http.statusCode) else {
-            throw MusicSourceError.serverUnavailable
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
         }
         return data
     }
 
-    private func propfind(path: String) async throws -> [WebDAVEntry] {
+    private func propfind(path: String, requireMultistatus: Bool = false) async throws -> [WebDAVEntry] {
         let body = Data("""
         <?xml version="1.0" encoding="utf-8"?>
         <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>
@@ -281,11 +380,22 @@ public actor WebDAVMusicSource: CloudMusicSource {
             method: "PROPFIND", path: dirPath,
             headers: ["Depth": "1", "Content-Type": "application/xml; charset=utf-8"],
             body: body)
-        guard http.statusCode == 207 || (200..<300).contains(http.statusCode) else {
-            throw MusicSourceError.serverUnavailable
+        if requireMultistatus {
+            guard http.statusCode == 207 else {
+                throw MusicSourceError.forHTTPStatus(http.statusCode)
+            }
+        } else {
+            guard http.statusCode == 207 || (200..<300).contains(http.statusCode) else {
+                throw MusicSourceError.forHTTPStatus(http.statusCode)
+            }
         }
         let basePath = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
-        return Self.parseMultistatus(data, basePath: basePath, selfPath: dirPath)
+        let entries = Self.parseMultistatus(data, basePath: basePath, selfPath: dirPath)
+        if requireMultistatus,
+           !String(decoding: data, as: UTF8.self).contains("multistatus") {
+            throw MusicSourceError.malformedResponse
+        }
+        return entries
     }
 
     static func parseMultistatus(_ data: Data, basePath: String,
@@ -338,7 +448,8 @@ public actor WebDAVMusicSource: CloudMusicSource {
     }
 
     static func digestHeader(challenge: [String: String], username: String,
-                             password: String, method: String, uri: String) -> String? {
+                             password: String, method: String, uri: String,
+                             nonceCount: Int = 1, cnonce: String? = nil) -> String? {
         guard let realm = challenge["realm"], let nonce = challenge["nonce"] else { return nil }
         let algorithm = (challenge["algorithm"] ?? "MD5").uppercased()
         let useSHA256 = algorithm.contains("SHA-256") || algorithm.contains("SHA256")
@@ -354,9 +465,11 @@ public actor WebDAVMusicSource: CloudMusicSource {
             return ""
             #endif
         }
+        let effectiveCnonce = cnonce
+            ?? UUID().uuidString.replacingOccurrences(of: "-", with: "")
         var ha1 = hash("\(username):\(realm):\(password)")
         if algorithm.hasSuffix("-SESS") {
-            ha1 = hash("\(ha1):\(nonce):echonest")
+            ha1 = hash("\(ha1):\(nonce):\(effectiveCnonce)")
         }
         let ha2 = hash("\(method):\(uri)")
         let qop = challenge["qop"]?.split(separator: ",").first
@@ -366,9 +479,9 @@ public actor WebDAVMusicSource: CloudMusicSource {
             "nonce=\"\(nonce)\"", "uri=\"\(uri)\""
         ]
         if let qop, qop == "auth" {
-            let nc = "00000001", cnonce = "echonest"
-            let response = hash("\(ha1):\(nonce):\(nc):\(cnonce):auth:\(ha2)")
-            parts += ["qop=auth", "nc=\(nc)", "cnonce=\"\(cnonce)\"",
+            let nc = String(format: "%08x", max(1, nonceCount))
+            let response = hash("\(ha1):\(nonce):\(nc):\(effectiveCnonce):auth:\(ha2)")
+            parts += ["qop=auth", "nc=\(nc)", "cnonce=\"\(effectiveCnonce)\"",
                       "response=\"\(response)\""]
         } else {
             parts.append("response=\"\(hash("\(ha1):\(nonce):\(ha2)"))\"")
@@ -422,8 +535,9 @@ private final class MultistatusParser: NSObject, XMLParserDelegate {
     }
 }
 
-/// 只接受指定主机的自签证书（用户在添加云盘时显式开启）。
-private final class SelfSignedDelegate: NSObject, URLSessionDelegate {
+/// 只接受指定主机的自签证书（用户在添加云盘时显式开启），
+/// 重定向策略与 SecureRedirectDelegate 一致。
+private final class SelfSignedDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
     private let host: String
     init(host: String) { self.host = host }
     func urlSession(_ session: URLSession,
@@ -438,5 +552,14 @@ private final class SelfSignedDelegate: NSObject, URLSessionDelegate {
             return
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        SecureRedirectDelegate.shared.urlSession(
+            session, task: task, willPerformHTTPRedirection: response,
+            newRequest: request, completionHandler: completionHandler)
     }
 }

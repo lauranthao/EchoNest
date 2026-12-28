@@ -6,8 +6,9 @@ public struct SubsonicCredentials: Sendable, Equatable, Codable {
     public let username: String
     public let password: String
 
-    public init(username: String, password: String) throws {
-        guard !username.isEmpty, !password.isEmpty else {
+    public init(username: String, password: String,
+                allowEmptyPassword: Bool = false) throws {
+        guard !username.isEmpty, allowEmptyPassword || !password.isEmpty else {
             throw SubsonicCredentialStoreError.emptyCredentials
         }
         self.username = username

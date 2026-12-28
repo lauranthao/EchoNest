@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 import CryptoKit
 
-public actor SubsonicMusicSource: MusicSource {
+public actor SubsonicMusicSource: ServerMusicSource {
     public nonisolated let id: String
     private let baseURL: URL
     private let username: String
@@ -189,10 +189,12 @@ public actor SubsonicMusicSource: MusicSource {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw MusicSourceError.malformedResponse }
             guard (200..<300).contains(http.statusCode) else {
-                if http.statusCode == 401 || http.statusCode == 403 { throw MusicSourceError.unauthorized }
-                throw MusicSourceError.serverUnavailable
+                throw MusicSourceError.forHTTPStatus(http.statusCode)
             }
             return data
+        } catch is CancellationError { throw CancellationError() }
+        catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as MusicSourceError { throw error }
         catch { throw MusicSourceError.serverUnavailable }
     }
@@ -259,23 +261,22 @@ public actor SubsonicMusicSource: MusicSource {
         guard let envelope = try? decodeEnvelope(data),
               let structured = envelope.response.lyricsList?.structuredLyrics?.first,
               let lines = structured.line, !lines.isEmpty else { return nil }
-        let parsed = lines.compactMap { line -> LyricLine? in
-            guard let start = line.start else { return nil }
-            return LyricLine(time: Double(start) / 1000.0, text: line.value ?? "")
+        // 全部行都有 start 才是同步歌词；缺时间戳就静态展示，不伪造。
+        if lines.allSatisfy({ $0.start != nil }) {
+            let parsed = lines.map {
+                LyricLine(time: Double($0.start ?? 0) / 1000.0, text: $0.value ?? "")
+            }
+            return Lyrics(lines: parsed, isSynced: true)
         }
-        return parsed.isEmpty ? nil : Lyrics(lines: parsed)
+        let plain = lines.map { LyricLine(time: 0, text: $0.value ?? "") }
+            .filter { !$0.text.isEmpty }
+        return plain.isEmpty ? nil : Lyrics(lines: plain, isSynced: false)
     }
 
     public nonisolated static func decodeClassicLyrics(_ data: Data) -> Lyrics? {
         guard let envelope = try? decodeEnvelope(data),
               let value = envelope.response.lyrics?.value, !value.isEmpty else { return nil }
-        let parsed = LyricsParser.parse(value)
-        if !parsed.isEmpty { return parsed }
-        // Plain text without timestamps: show as untimed lines.
-        let lines = value.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            .enumerated().map { LyricLine(time: Double($0.offset), text: $0.element) }
-        return lines.isEmpty ? nil : Lyrics(lines: lines)
+        return Lyrics.parseSyncedOrPlain(value)
     }
 
     public nonisolated static func decodeSearchCatalog(_ data: Data, sourceID: String) throws -> SearchCatalog {

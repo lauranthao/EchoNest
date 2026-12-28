@@ -78,6 +78,7 @@ public actor UnifiedMusicLibrary {
             for (index, source) in sources.enumerated() {
                 group.addTask {
                     do { return (index, try await source.search(normalized)) }
+                    catch is CancellationError { return (index, nil) }
                     catch { return (index, nil) }
                 }
             }
@@ -86,6 +87,7 @@ public actor UnifiedMusicLibrary {
             return collected.sorted { $0.0 < $1.0 }
         }
 
+        try Task.checkCancellation()
         guard activeSearchID == searchID else { throw CancellationError() }
         let successfulResults = indexedResults.compactMap(\.1)
         guard !successfulResults.isEmpty else { throw LibrarySearchError.allSourcesFailed }

@@ -1396,6 +1396,8 @@ struct SettingsView: View {
     @State private var checkingUpdate = false
     @State private var updateStatus: String?
     @State private var updatePageURL: URL?
+    @State private var pendingDeleteServer: ServerAccount?
+    @State private var pendingDeleteCloud: CloudAccount?
     var body: some View {
         NavigationStack {
             Form {
@@ -1422,7 +1424,7 @@ struct SettingsView: View {
                     Text("本地和服务器共用同一套界面、搜索和播放队列。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("音乐服务器（Subsonic / Navidrome）") {
+                Section("音乐服务器") {
                     ForEach(model.serverAccounts) { account in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -1431,7 +1433,7 @@ struct SettingsView: View {
                                 Text(account.host).foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            Text("\(account.username) · \(account.baseURLString)")
+                            Text("\(account.kind.displayName) · \(account.username) · \(account.baseURLString)")
                                 .font(.footnote).foregroundStyle(.secondary)
                                 .lineLimit(1)
                             HStack(spacing: 16) {
@@ -1439,7 +1441,7 @@ struct SettingsView: View {
                                     Task { await model.refreshLibrary() }
                                 }
                                 Button("删除", role: .destructive) {
-                                    Task { await model.deleteServer(account) }
+                                    pendingDeleteServer = account
                                 }
                             }
                             .font(.footnote)
@@ -1452,7 +1454,7 @@ struct SettingsView: View {
                         Toggle("主页按服务器分区", isOn: $model.groupHomeByServer)
                     }
                     Text(model.serverStatus).font(.footnote).foregroundStyle(.secondary)
-                    Text("可添加多台服务器同时在线，曲库和搜索合并，歌曲会标记来自哪台；资料库里每台也有单独入口。Jellyfin 原生协议暂未支持，不能填 Jellyfin 地址冒充 Subsonic；Jellyfin 需先在服务端开启 Subsonic 兼容插件才可按上面方式连。")
+                    Text("可添加多台服务器同时在线（Subsonic / Navidrome / Jellyfin 原生协议），曲库和搜索合并，歌曲会标记来自哪台；资料库里每台也有单独入口。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("云盘") {
@@ -1461,7 +1463,7 @@ struct SettingsView: View {
                             HStack {
                                 Label(account.name, systemImage: "cloud")
                                 Spacer()
-                                if model.scanningAccountID == account.id {
+                                if model.scanningAccountIDs.contains(account.id) {
                                     ProgressView().controlSize(.small)
                                 } else {
                                     Text("\(account.lastScanCount) 首")
@@ -1478,7 +1480,7 @@ struct SettingsView: View {
                                     Task { await model.scanCloudAccount(account.id) }
                                 }
                                 Button("删除", role: .destructive) {
-                                    Task { await model.deleteCloudAccount(account) }
+                                    pendingDeleteCloud = account
                                 }
                             }
                             .font(.footnote)
@@ -1503,6 +1505,27 @@ struct SettingsView: View {
                     }
                     .disabled(model.coverCacheBytes == 0)
                     Text("封面会缓存在本机，重新打开不用再加载；超过 500 MB 自动清理最久没看的。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("缓存播放过的歌曲", isOn: $model.audioCacheEnabled)
+                    HStack {
+                        Label("音频缓存", systemImage: "music.note")
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: model.audioCacheBytes,
+                                                       countStyle: .file))
+                            .foregroundStyle(.secondary)
+                    }
+                    Picker("音频缓存上限", selection: $model.audioCacheMaxBytes) {
+                        Text("500 MB").tag(Int64(500 * 1024 * 1024))
+                        Text("1 GB").tag(Int64(1024 * 1024 * 1024))
+                        Text("2 GB").tag(Int64(2 * 1024 * 1024 * 1024))
+                        Text("5 GB").tag(Int64(5 * 1024 * 1024 * 1024))
+                        Text("10 GB").tag(Int64(10 * 1024 * 1024 * 1024))
+                    }
+                    Button("清除音频缓存", role: .destructive) {
+                        Task { await model.clearAudioCache() }
+                    }
+                    .disabled(model.audioCacheBytes == 0)
+                    Text("播过的歌会缓存到本机，下次直接播本地文件不拉流；超过上限自动清理最久没播的。本地歌曲不重复缓存。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("播放") {
@@ -1573,7 +1596,44 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("设置")
-            .task { await model.refreshCoverCacheSize() }
+            .task {
+                await model.refreshCoverCacheSize()
+                await model.refreshAudioCacheSize()
+            }
+            .confirmationDialog(
+                "删除这台服务器？",
+                isPresented: Binding(
+                    get: { pendingDeleteServer != nil },
+                    set: { if !$0 { pendingDeleteServer = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("删除并清数据", role: .destructive) {
+                    if let account = pendingDeleteServer {
+                        pendingDeleteServer = nil
+                        Task { await model.deleteServer(account) }
+                    }
+                }
+                Button("取消", role: .cancel) { pendingDeleteServer = nil }
+            } message: {
+                Text("会同步清掉这台服务器的曲库内容、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。")
+            }
+            .confirmationDialog(
+                "删除这个云盘？",
+                isPresented: Binding(
+                    get: { pendingDeleteCloud != nil },
+                    set: { if !$0 { pendingDeleteCloud = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("删除并清数据", role: .destructive) {
+                    if let account = pendingDeleteCloud {
+                        pendingDeleteCloud = nil
+                        Task { await model.deleteCloudAccount(account) }
+                    }
+                }
+                Button("取消", role: .cancel) { pendingDeleteCloud = nil }
+            } message: {
+                Text("会同步清掉这个云盘的曲库索引、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。")
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -1602,11 +1662,17 @@ struct AddServerView: View {
     @State private var urlText = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var kind: ServerKind = .subsonic
     @State private var connecting = false
     var body: some View {
         NavigationStack {
             Form {
                 Section("服务器") {
+                    Picker("类型", selection: $kind) {
+                        ForEach(ServerKind.allCases, id: \.self) { item in
+                            Text(item.displayName).tag(item)
+                        }
+                    }
                     TextField("名称（可空，如 家里 / 公司）", text: $name)
                     TextField("https://music.example.com 或 http://192.168.1.10:4533",
                               text: $urlText)
@@ -1622,7 +1688,8 @@ struct AddServerView: View {
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
-                    SecureField("密码", text: $password)
+                    SecureField(kind == .jellyfin ? "密码（无密码账号可留空）" : "密码",
+                                text: $password)
                         .textContentType(.password)
                 }
                 Section {
@@ -1631,7 +1698,8 @@ struct AddServerView: View {
                         Task {
                             let ok = await model.addServer(
                                 name: name, urlText: urlText,
-                                username: username, password: password)
+                                username: username, password: password,
+                                kind: kind)
                             connecting = false
                             if ok { dismiss() }
                         }
@@ -1642,9 +1710,8 @@ struct AddServerView: View {
                             Text("保存并测试连接")
                         }
                     }
-                    .disabled(connecting || urlText.isEmpty
-                              || username.isEmpty || password.isEmpty)
-                    Text("Navidrome / Subsonic 服务器，可添加多台同时在线。密码只存在这台设备的钥匙串里。Jellyfin 原生协议暂未支持。")
+                    .disabled(connecting || urlText.isEmpty || username.isEmpty)
+                    Text("Subsonic / Navidrome / Jellyfin 服务器，可添加多台同时在线。密码只存在这台设备的钥匙串里；Jellyfin 无密码账号密码可留空。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)

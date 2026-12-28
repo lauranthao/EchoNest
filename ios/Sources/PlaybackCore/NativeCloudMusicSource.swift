@@ -64,6 +64,10 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     private let onCredentialRotated: (@Sendable (String) async -> Void)?
     private var accessToken: String?
     private var driveID: String?
+    /// 阿里 access_token 过期时间（接口 expires_in，留 60 秒余量）。
+    private var accessTokenExpiry: Date?
+    /// 阿里 token 刷新单飞：并发请求共用同一次刷新，不互相轮换失效。
+    private var tokenRefreshTask: Task<(token: String, driveID: String), Error>?
     private var listingCache: [String: [WebDAVEntry]] = [:]
     private var indexTracks: [Track] = []
 
@@ -82,6 +86,10 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         self.onCredentialRotated = onCredentialRotated
     }
 
+    /// 当前凭证（阿里轮换后的 refresh_token 在这里）。添加流程 ping 后
+    /// 保存这个值，不能用用户原始输入覆盖已轮换的 token。
+    public func currentCredential() -> String { credential }
+
     // MARK: - CloudMusicSource / MusicSource
 
     public func ping() async throws { _ = try await list(path: "") }
@@ -92,31 +100,50 @@ public actor NativeCloudMusicSource: CloudMusicSource {
 
     public func setIndex(_ tracks: [Track]) { indexTracks = tracks }
 
-    public func scan(roots: [String]) async -> [Track] {
+    public func scan(roots: [String]) async -> CloudScanResult {
         let normalized = CloudAccount.normalizedNativeRoots(roots)
         var found: [Track] = []
         var seen = Set<String>()
         var queue: [(path: String, depth: Int)] = normalized.map { ($0, 0) }
         var visited = 0
+        var failedPaths: [String] = []
+        var failureMessages: [String] = []
+        var cancelled = false
         while !queue.isEmpty && visited < 2000 && found.count < 10000 {
+            if Task.isCancelled { cancelled = true; break }
             let (path, depth) = queue.removeFirst()
             visited += 1
-            guard let entries = try? await refresh(path: path) else { continue }
-            for entry in entries {
-                if entry.isDirectory {
-                    if depth < 8 { queue.append((entry.path, depth + 1)) }
-                } else if WebDAVMusicSource.isAudio(entry.name),
-                          seen.insert(entry.path).inserted {
-                    found.append(track(for: entry))
+            do {
+                let entries = try await refresh(path: path)
+                for entry in entries {
+                    if entry.isDirectory {
+                        if depth < 8 { queue.append((entry.path, depth + 1)) }
+                    } else if WebDAVMusicSource.isAudio(entry.name),
+                              seen.insert(entry.path).inserted {
+                        found.append(track(for: entry))
+                    }
                 }
+            } catch is CancellationError {
+                cancelled = true
+                break
+            } catch {
+                failedPaths.append(path)
+                failureMessages.append("\(path.isEmpty ? "根目录" : path)：\(error)")
             }
         }
+        let truncated = !queue.isEmpty && !cancelled
         found.sort {
             ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
                 < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
         }
-        indexTracks = found
-        return found
+        let result = CloudScanResult(
+            tracks: found, failedPaths: failedPaths,
+            failureMessages: failureMessages, visitedDirectories: visited,
+            truncated: truncated, cancelled: cancelled)
+        if result.isComplete {
+            indexTracks = found
+        }
+        return result
     }
 
     public func track(for entry: WebDAVEntry) -> Track {
@@ -150,12 +177,24 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         for (key, value) in playbackHeaders() {
             req.setValue(value, forHTTPHeaderField: key)
         }
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else {
-            throw MusicSourceError.serverUnavailable
+        let (data, response) = try await SecureURLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.malformedResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
         }
         return data
+    }
+
+    public func downloadFile(for track: Track, to destination: URL) async throws -> String? {
+        let url = try await streamURL(for: track)
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 120
+        for (key, value) in playbackHeaders() {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        return try await downloadToFile(req, to: destination)
     }
 
     public func lyrics(for track: Track) async -> Lyrics? {
@@ -164,8 +203,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
               let data = try? await fileData(entry: sibling),
               let text = String(data: data, encoding: .utf8)
                 ?? String(data: data, encoding: .utf16) else { return nil }
-        let lyrics = LyricsParser.parse(text)
-        return lyrics.lines.isEmpty ? nil : lyrics
+        return Lyrics.parseSyncedOrPlain(text)
     }
 
     public func coverData(for track: Track) async -> Data? {
@@ -208,10 +246,12 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         for (key, value) in playbackHeaders() {
             req.setValue(value, forHTTPHeaderField: key)
         }
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else {
-            throw MusicSourceError.serverUnavailable
+        let (data, response) = try await SecureURLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.malformedResponse
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
         }
         return data
     }
@@ -245,7 +285,27 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     // MARK: - 阿里云盘（refresh_token）
 
     private func aliyunToken() async throws -> (token: String, driveID: String) {
-        if let accessToken, let driveID { return (accessToken, driveID) }
+        if let accessToken, let driveID,
+           let expiry = accessTokenExpiry, expiry > Date() {
+            return (accessToken, driveID)
+        }
+        if let tokenRefreshTask {
+            return try await tokenRefreshTask.value
+        }
+        let task = Task { [self] in
+            try await self.refreshAliyunToken()
+        }
+        tokenRefreshTask = task
+        defer { tokenRefreshTask = nil }
+        return try await task.value
+    }
+
+    private func refreshAliyunToken() async throws -> (token: String, driveID: String) {
+        // 单飞任务排队期间可能已有刷新完成。
+        if let accessToken, let driveID,
+           let expiry = accessTokenExpiry, expiry > Date() {
+            return (accessToken, driveID)
+        }
         let json = try await postJSON(
             "https://auth.aliyundrive.com/v2/account/token",
             body: ["refresh_token": credential, "grant_type": "refresh_token"],
@@ -256,6 +316,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         }
         accessToken = token
         driveID = drive
+        let expiresIn = Self.int64(json["expires_in"]) ?? 7200
+        accessTokenExpiry = Date().addingTimeInterval(
+            max(60, TimeInterval(expiresIn) - 60))
         // refresh_token 每次轮换，必须把新的写回 Keychain，否则下次失效。
         if let rotated = json["refresh_token"] as? String, rotated != credential {
             credential = rotated
@@ -264,8 +327,29 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         return (token, drive)
     }
 
-    private func aliyunList(parentID: String) async throws -> [WebDAVEntry] {
+    /// 阿里接口 401：清掉缓存 token 刷新后重试一次。
+    private func aliyunAuthorized<T>(
+        _ operation: (String, String) async throws -> T
+    ) async throws -> T {
         let (token, drive) = try await aliyunToken()
+        do {
+            return try await operation(token, drive)
+        } catch MusicSourceError.unauthorized {
+            accessToken = nil
+            accessTokenExpiry = nil
+            let (freshToken, freshDrive) = try await aliyunToken()
+            return try await operation(freshToken, freshDrive)
+        }
+    }
+
+    private func aliyunList(parentID: String) async throws -> [WebDAVEntry] {
+        try await aliyunAuthorized { token, drive in
+            try await self.aliyunListPage(parentID: parentID, token: token, drive: drive)
+        }
+    }
+
+    private func aliyunListPage(parentID: String, token: String,
+                                drive: String) async throws -> [WebDAVEntry] {
         var entries: [WebDAVEntry] = []
         var marker = ""
         for _ in 0..<20 {
@@ -293,7 +377,13 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 
     private func aliyunDownloadURL(fileID: String) async throws -> URL {
-        let (token, drive) = try await aliyunToken()
+        try await aliyunAuthorized { token, drive in
+            try await self.aliyunDownloadURL(fileID: fileID, token: token, drive: drive)
+        }
+    }
+
+    private func aliyunDownloadURL(fileID: String, token: String,
+                                   drive: String) async throws -> URL {
         let json = try await postJSON(
             "https://api.aliyundrive.com/v2/file/get_download_url",
             body: ["drive_id": drive, "file_id": fileID],
@@ -640,12 +730,21 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 
     private func sendJSON(_ req: URLRequest) async throws -> [String: Any] {
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw MusicSourceError.serverUnavailable
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await SecureURLSession.shared.data(for: req)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         }
-        if http.statusCode == 401 || http.statusCode == 403 {
-            throw MusicSourceError.unauthorized
+        guard let http = response as? HTTPURLResponse else {
+            throw MusicSourceError.malformedResponse
+        }
+        // 非 2xx 先抛分类错误，不拿错误页当 JSON 解析。
+        guard (200..<300).contains(http.statusCode) else {
+            throw MusicSourceError.forHTTPStatus(http.statusCode)
         }
         guard let json = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any] else {

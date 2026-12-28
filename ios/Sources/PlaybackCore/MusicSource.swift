@@ -4,9 +4,23 @@ public enum MusicSourceError: Error, Equatable, Sendable {
     case unsupportedTrack
     case invalidServerURL
     case unauthorized
+    case forbidden
+    case notFound
     case serverUnavailable
     case malformedResponse
+    case httpStatus(Int)
     case providerError(code: Int, message: String)
+
+    /// 非 2xx 统一映射：401 未授权、403 无权限、404 不存在、5xx 服务器错，
+    /// 其余保留状态码，不再一律吞成 serverUnavailable。
+    public static func forHTTPStatus(_ status: Int) -> MusicSourceError {
+        switch status {
+        case 401: return .unauthorized
+        case 403: return .forbidden
+        case 404: return .notFound
+        default: return .httpStatus(status)
+        }
+    }
 }
 
 public struct Album: Codable, Equatable, Identifiable, Sendable {
@@ -25,6 +39,22 @@ public struct Album: Codable, Equatable, Identifiable, Sendable {
         self.title = title; self.artist = artist; self.year = year
         self.coverArtID = coverArtID; self.songCount = songCount
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceID, sourceAlbumID, title, artist, year, coverArtID, songCount
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID) ?? "unknown"
+        sourceAlbumID = try c.decodeIfPresent(String.self, forKey: .sourceAlbumID) ?? ""
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "\(sourceID):album:\(sourceAlbumID)"
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知专辑"
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? "未知艺术家"
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        coverArtID = try c.decodeIfPresent(String.self, forKey: .coverArtID)
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount)
+    }
 }
 
 public struct Playlist: Codable, Equatable, Identifiable, Sendable {
@@ -40,6 +70,20 @@ public struct Playlist: Codable, Equatable, Identifiable, Sendable {
         self.sourceID = sourceID; self.sourcePlaylistID = sourcePlaylistID
         self.name = name; self.songCount = songCount; self.coverArtID = coverArtID
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceID, sourcePlaylistID, name, songCount, coverArtID
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID) ?? "unknown"
+        sourcePlaylistID = try c.decodeIfPresent(String.self, forKey: .sourcePlaylistID) ?? ""
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "\(sourceID):playlist:\(sourcePlaylistID)"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "未命名歌单"
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount)
+        coverArtID = try c.decodeIfPresent(String.self, forKey: .coverArtID)
+    }
 }
 
 public struct Artist: Codable, Equatable, Identifiable, Sendable {
@@ -54,6 +98,20 @@ public struct Artist: Codable, Equatable, Identifiable, Sendable {
         self.id = "\(sourceID):artist:\(sourceArtistID)"
         self.sourceID = sourceID; self.sourceArtistID = sourceArtistID
         self.name = name; self.albumCount = albumCount; self.coverArtID = coverArtID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceID, sourceArtistID, name, albumCount, coverArtID
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID) ?? "unknown"
+        sourceArtistID = try c.decodeIfPresent(String.self, forKey: .sourceArtistID) ?? ""
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "\(sourceID):artist:\(sourceArtistID)"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "未知艺术家"
+        albumCount = try c.decodeIfPresent(Int.self, forKey: .albumCount)
+        coverArtID = try c.decodeIfPresent(String.self, forKey: .coverArtID)
     }
 }
 
@@ -105,14 +163,155 @@ public extension MusicSource {
     func scrobble(_ track: Track, submission: Bool) async {}
 }
 
+/// 音乐服务器源（Subsonic / Jellyfin）：除 MusicSource 外还能一次搜
+/// 歌曲+专辑+歌手。App 层多服务器统一按这个面用，不区分协议。
+public protocol ServerMusicSource: MusicSource {
+    func searchCatalog(_ query: String) async throws -> SearchCatalog
+}
+
+/// 云盘扫描结果：带失败信息。只要有目录失败/被上限截断/被取消，
+/// isComplete 就是 false，调用方必须保留旧索引、不落盘这次结果，
+/// 不能让一次网络抖动把整个云盘索引冲成空的。
+public struct CloudScanResult: Sendable {
+    public let tracks: [Track]
+    public let failedPaths: [String]
+    public let failureMessages: [String]
+    public let visitedDirectories: Int
+    public let truncated: Bool
+    public let cancelled: Bool
+
+    public var isComplete: Bool {
+        failedPaths.isEmpty && !truncated && !cancelled
+    }
+
+    public init(tracks: [Track], failedPaths: [String] = [],
+                failureMessages: [String] = [], visitedDirectories: Int = 0,
+                truncated: Bool = false, cancelled: Bool = false) {
+        self.tracks = tracks
+        self.failedPaths = failedPaths
+        self.failureMessages = failureMessages
+        self.visitedDirectories = visitedDirectories
+        self.truncated = truncated
+        self.cancelled = cancelled
+    }
+}
+
 /// 云盘音源共用面：WebDAV 与私有接口直连都走同一套目录浏览/选目录扫描/
 /// 封面/下载，App 层不用区分。条目类型复用 WebDAVEntry（path 对直连是
 /// 文件夹/文件 id，对百度是目录路径）。
 public protocol CloudMusicSource: MusicSource {
     func list(path: String) async throws -> [WebDAVEntry]
     func track(for entry: WebDAVEntry) async -> Track
-    func scan(roots: [String]) async -> [Track]
+    func scan(roots: [String]) async -> CloudScanResult
     func setIndex(_ tracks: [Track]) async
     func coverData(for track: Track) async -> Data?
     func downloadData(for track: Track) async throws -> Data
+    /// 整首下载直接落盘到 destination（不整首进内存），返回响应 MIME。
+    /// 失败不留残文件（实现方负责清理 destination）。
+    func downloadFile(for track: Track, to destination: URL) async throws -> String?
+}
+
+public extension CloudMusicSource {
+    func downloadFile(for track: Track, to destination: URL) async throws -> String? {
+        // 兜底实现（具体云盘都覆写为流式落盘）。
+        let data = try await downloadData(for: track)
+        do {
+            try data.write(to: destination, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        return nil
+    }
+}
+
+/// 重定向安全策略：跨主机剥离 Authorization / Cookie（自定义头 URLSession
+/// 默认会带过去），https 降级到 http 直接拒绝跟随。
+public final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public static let shared = SecureRedirectDelegate()
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask,
+                           willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest,
+                           completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let from = response.url, let to = request.url else {
+            completionHandler(nil)
+            return
+        }
+        if from.scheme?.lowercased() == "https", to.scheme?.lowercased() == "http" {
+            completionHandler(nil)
+            return
+        }
+        var next = request
+        if from.host?.lowercased() != to.host?.lowercased() {
+            next.setValue(nil, forHTTPHeaderField: "Authorization")
+            next.setValue(nil, forHTTPHeaderField: "Cookie")
+            next.setValue(nil, forHTTPHeaderField: "X-Emby-Token")
+        }
+        completionHandler(next)
+    }
+}
+
+/// 带重定向安全策略的共享 session（下载/直链/接口都走它，不用 .shared）。
+public enum SecureURLSession {
+    public static let shared: URLSession = URLSession(
+        configuration: .default, delegate: SecureRedirectDelegate.shared,
+        delegateQueue: nil)
+}
+
+/// 把一个请求流式下载落盘：校验状态码，失败删残文件并抛分类错误，
+/// 取消原样透传。返回响应 MIME（判扩展名用）。
+public func downloadToFile(_ request: URLRequest, to destination: URL,
+                           session: URLSession = SecureURLSession.shared) async throws -> String? {
+    let tempURL: URL
+    let response: URLResponse
+    do {
+        (tempURL, response) = try await session.download(for: request)
+    } catch is CancellationError {
+        throw CancellationError()
+    } catch let error as URLError where error.code == .cancelled {
+        throw CancellationError()
+    }
+    guard let http = response as? HTTPURLResponse else {
+        try? FileManager.default.removeItem(at: tempURL)
+        throw MusicSourceError.malformedResponse
+    }
+    guard (200..<300).contains(http.statusCode) else {
+        try? FileManager.default.removeItem(at: tempURL)
+        throw MusicSourceError.forHTTPStatus(http.statusCode)
+    }
+    do {
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+    } catch {
+        try? FileManager.default.removeItem(at: tempURL)
+        try? FileManager.default.removeItem(at: destination)
+        throw error
+    }
+    let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size]
+        as? NSNumber)?.int64Value ?? 0
+    guard size > 0 else {
+        try? FileManager.default.removeItem(at: destination)
+        throw MusicSourceError.malformedResponse
+    }
+    return http.mimeType
+}
+
+/// MIME -> 音频扩展名。判不出返回 nil，调用方再退回 URL/文件名扩展名。
+public func audioExtension(forMIMEType mime: String?) -> String? {
+    guard let mime = mime?.lowercased() else { return nil }
+    if mime.contains("flac") { return "flac" }
+    if mime.contains("mpeg") || mime.contains("mp3") { return "mp3" }
+    if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return "m4a" }
+    if mime.contains("ogg") { return "ogg" }
+    if mime.contains("opus") { return "opus" }
+    if mime.contains("wav") || mime.contains("wave") { return "wav" }
+    if mime.contains("aiff") { return "aiff" }
+    if mime.contains("caf") { return "caf" }
+    return nil
 }

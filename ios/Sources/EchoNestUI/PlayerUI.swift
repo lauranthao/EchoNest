@@ -230,17 +230,23 @@ public struct PlayerView: View {
 
     private var lyrics: some View {
         let lines = Array((model.lyrics?.lines ?? []).enumerated())
-        let active = lines.last { $0.element.time <= model.position }?.offset
+        // 无时间戳歌词静态展示：不高亮、不点行 seek、不自动滚动。
+        let synced = model.lyrics?.isSynced ?? false
+        let active = synced
+            ? lines.last { $0.element.time <= model.position }?.offset : nil
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     if lines.isEmpty { Text("暂无歌词").foregroundStyle(.white.opacity(0.6)) }
                     ForEach(lines, id: \.offset) { item in
-                        Button { Task { await model.seek(to: item.element.time) } } label: {
+                        Button {
+                            if synced { Task { await model.seek(to: item.element.time) } }
+                        } label: {
                             Text(item.element.text)
                                 .font(.title2.bold())
                                 .multilineTextAlignment(.leading)
-                                .foregroundStyle(.white.opacity(item.offset == active ? 1 : 0.35))
+                                .foregroundStyle(.white.opacity(
+                                !synced || item.offset == active ? 1 : 0.35))
                         }
                         .buttonStyle(.plain)
                         .id(item.offset)

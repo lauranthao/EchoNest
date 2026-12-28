@@ -2,18 +2,43 @@
 import Foundation
 import AVFoundation
 
+/// deinit 清理用的盒子：@MainActor 类的 deinit 不能碰隔离状态，
+/// 观察者/player 镜像一份在这里，deinit 时统一拆。
+private final class EngineTeardownBox: @unchecked Sendable {
+    var player: AVPlayer?
+    var timeObserver: Any?
+    var observers: [NSObjectProtocol] = []
+    var observations: [NSKeyValueObservation] = []
+
+    func cleanup() {
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers = []
+        for observation in observations { observation.invalidate() }
+        observations = []
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+    }
+}
+
 @MainActor
 public final class AVPlayerEngine: AudioPlaybackEngine {
     private var player: AVPlayer?
     private let readinessTimeout: TimeInterval
-    private var timeObserver: Any?
-    private var endObserver: NSObjectProtocol?
-    private var bufferObservation: NSKeyValueObservation?
     private var rate: Float = 1
+    private var currentToken: String?
+    private let teardownBox = EngineTeardownBox()
 
-    public var onTimeUpdate: (@MainActor (Double, Double) -> Void)?
-    public var onFinish: (@MainActor () -> Void)?
-    public var onBufferingChange: (@MainActor (Bool) -> Void)?
+    public var onTimeUpdate: (@MainActor (String, Double, Double) -> Void)?
+    public var onFinish: (@MainActor (String) -> Void)?
+    public var onError: (@MainActor (String, String) -> Void)?
+    public var onBufferingChange: (@MainActor (String, Bool) -> Void)?
 
     public var currentTime: Double {
         let t = player?.currentTime().seconds ?? 0
@@ -27,20 +52,24 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     public init(readinessTimeout: TimeInterval = 12) throws {
         self.readinessTimeout = max(1, readinessTimeout)
         #if os(iOS) || os(tvOS)
+        // 只设 category，首次真正播放时才激活会话，不抢其他 App 的音频。
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-        try AVAudioSession.sharedInstance().setActive(true)
         #endif
     }
 
-    public func play(url: URL) async throws { try await play(url: url, headers: [:]) }
+    deinit {
+        teardownBox.cleanup()
+    }
 
-    public func play(url: URL, headers: [String: String]) async throws {
-        stop()
+    public func play(url: URL, headers: [String: String], token: String,
+                     startAt: Double) async throws {
+        stopInternal()
+        currentToken = token
         #if os(iOS) || os(tvOS)
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         let asset: AVURLAsset
-        if headers.isEmpty {
+        if headers.isEmpty || url.isFileURL {
             asset = AVURLAsset(url: url)
         } else {
             asset = AVURLAsset(url: url, options: [
@@ -52,7 +81,8 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         let candidate = AVPlayer(playerItem: item)
         candidate.automaticallyWaitsToMinimizeStalling = false
         player = candidate
-        installObservers(player: candidate, item: item)
+        teardownBox.player = candidate
+        installObservers(player: candidate, item: item, token: token)
         do {
             let deadline = Date().addingTimeInterval(readinessTimeout)
             while item.status == .unknown {
@@ -64,6 +94,14 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             guard player === candidate else { throw CancellationError() }
             switch item.status {
             case .readyToPlay:
+                // 恢复位置：出声前先 seek，不先播开头再跳。
+                if startAt > 0.5 {
+                    let target = duration > 0 ? min(startAt, duration) : startAt
+                    await candidate.seek(
+                        to: CMTime(seconds: target, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard player === candidate else { throw CancellationError() }
+                }
                 candidate.playImmediately(atRate: rate)
                 emitTime()
                 return
@@ -81,63 +119,131 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         }
     }
 
-    private func installObservers(player candidate: AVPlayer, item: AVPlayerItem) {
-        timeObserver = candidate.addPeriodicTimeObserver(
+    private func installObservers(player candidate: AVPlayer, item: AVPlayerItem,
+                                  token: String) {
+        let timeObserver = candidate.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.emitTime() }
+            Task { @MainActor in
+                guard let self, self.currentToken == token,
+                      self.player === candidate else { return }
+                self.emitTime()
+            }
         }
-        endObserver = NotificationCenter.default.addObserver(
+        teardownBox.timeObserver = timeObserver
+
+        let center = NotificationCenter.default
+        teardownBox.observers.append(center.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.player?.currentItem === item else { return }
-                self.onFinish?()
+                guard let self, self.currentToken == token,
+                      self.player?.currentItem === item else { return }
+                self.onFinish?(token)
             }
-        }
-        bufferObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
-            Task { @MainActor in self?.onBufferingChange?(!item.isPlaybackLikelyToKeepUp) }
-        }
+        })
+        // 播放中途失败/停滞也要透传，不能假装还在播。
+        teardownBox.observers.append(center.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] notification in
+            let message = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey]
+                as? Error).map { String(describing: $0) } ?? "播放失败"
+            Task { @MainActor in
+                guard let self, self.currentToken == token,
+                      self.player?.currentItem === item else { return }
+                self.onError?(token, message)
+            }
+        })
+        teardownBox.observers.append(center.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.currentToken == token,
+                      self.player?.currentItem === item else { return }
+                self.onBufferingChange?(token, true)
+            }
+        })
+        teardownBox.observations.append(
+            item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor in
+                    guard let self, self.currentToken == token,
+                          self.player?.currentItem === item else { return }
+                    self.onBufferingChange?(token, !item.isPlaybackLikelyToKeepUp)
+                }
+            })
+        teardownBox.observations.append(
+            item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                let message = item.error.map { String(describing: $0) } ?? "播放失败"
+                Task { @MainActor in
+                    guard let self, self.currentToken == token,
+                          self.player?.currentItem === item else { return }
+                    self.onError?(token, message)
+                }
+            })
     }
 
-    private func emitTime() { onTimeUpdate?(currentTime, duration) }
+    private func emitTime() {
+        guard let currentToken else { return }
+        onTimeUpdate?(currentToken, currentTime, duration)
+    }
 
     private func discard(_ candidate: AVPlayer) {
         candidate.pause()
         candidate.replaceCurrentItem(with: nil)
-        if player === candidate { teardownObservers(); player = nil }
+        if player === candidate {
+            teardownBox.cleanup()
+            player = nil
+            currentToken = nil
+        }
     }
 
-    private func teardownObservers() {
-        if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
-        timeObserver = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = nil
-        bufferObservation?.invalidate(); bufferObservation = nil
+    @discardableResult
+    public func pause() -> Bool {
+        guard let player, player.currentItem != nil else { return false }
+        player.pause()
+        emitTime()
+        return true
     }
 
-    public func pause() { player?.pause(); emitTime() }
-    public func resume() {
+    @discardableResult
+    public func resume() -> Bool {
+        guard let player, let item = player.currentItem,
+              item.status != .failed else { return false }
         #if os(iOS) || os(tvOS)
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
-        player?.playImmediately(atRate: rate)
+        player.playImmediately(atRate: rate)
+        return true
     }
+
     public func setRate(_ newRate: Float) {
         rate = min(2, max(0.5, newRate))
         if let player, player.timeControlStatus == .playing { player.rate = rate }
     }
+
     public func seek(to seconds: Double) async {
         guard let player else { return }
-        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        var target = max(0, seconds.isFinite ? seconds : 0)
+        if duration > 0 { target = min(target, duration) }
+        await player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                          toleranceBefore: .zero, toleranceAfter: .zero)
         emitTime()
     }
+
     public func stop() {
-        teardownObservers()
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
+        stopInternal()
+        #if os(iOS) || os(tvOS)
+        // 释放音频会话，让其他 App 恢复。
+        try? AVAudioSession.sharedInstance().setActive(
+            false, options: [.notifyOthersOnDeactivation])
+        #endif
+    }
+
+    private func stopInternal() {
+        teardownBox.cleanup()
         player = nil
+        currentToken = nil
     }
 }
 #endif

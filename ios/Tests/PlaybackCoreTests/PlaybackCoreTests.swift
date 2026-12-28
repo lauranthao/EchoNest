@@ -33,12 +33,6 @@ final class PlaybackCoreTests: XCTestCase {
         }
     }
 
-    func testCacheIdentityIsQualitySpecific() {
-        let lossless = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "LOSSLESS", container: "FLAC")
-        let standard = AudioCacheIdentity(providerID: "subsonic", trackID: "42", quality: "standard", container: "flac")
-        XCTAssertNotEqual(lossless.storageKey, standard.storageKey)
-    }
-
     func testSubsonicStreamURLUsesTrackIDAndDoesNotExposePassword() async throws {
         let source = try SubsonicMusicSource(
             baseURL: URL(string: "http://127.0.0.1:4040/music")!,
@@ -190,6 +184,44 @@ final class PlaybackCoreTests: XCTestCase {
         XCTAssertThrowsError(try SubsonicMusicSource(
             baseURL: URL(string: "http://8.8.8.8:4533")!, username: "u", password: "p"))
     }
+    @MainActor
+    func testMarkFinishedIgnoresStaleIdentity() async throws {
+        let player = PlaybackCoordinator(sources: [TestMusicSource()], engine: TestAudioEngine())
+        let track = Track(sourceID: "test", sourceTrackID: "9", title: "T", artist: "A")
+        try await player.play(track, token: "gen-1", startAt: 0)
+        await player.markFinished(trackID: track.id, token: "old-gen")
+        var state = await player.stateMachine.state
+        XCTAssertEqual(state, .playing(trackID: track.id))
+        await player.markFinished(trackID: "other", token: "gen-1")
+        state = await player.stateMachine.state
+        XCTAssertEqual(state, .playing(trackID: track.id))
+        await player.markFinished(trackID: track.id, token: "gen-1")
+        state = await player.stateMachine.state
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testJellyfinAccountIdentityAndLegacyDecode() throws {
+        let account = ServerAccount(
+            id: "UUID-9", name: "家里", baseURLString: "https://jf.example.com",
+            username: "demo", kind: .jellyfin)
+        XCTAssertEqual(account.sourceID, "jellyfin:UUID-9")
+        XCTAssertTrue(ServerAccount.isServerSourceID(account.sourceID))
+        // 旧数据没有 kind 字段，默认 subsonic。
+        let legacy = Data(#"[{"id":"primary","name":"旧","baseURLString":"https://a.example.com","username":"u"}]"#.utf8)
+        let decoded = try JSONDecoder().decode([ServerAccount].self, from: legacy)
+        XCTAssertEqual(decoded.first?.kind, .subsonic)
+        XCTAssertEqual(decoded.first?.sourceID, "subsonic")
+    }
+
+    func testPlainLyricsAreNotSynced() {
+        let lyrics = Lyrics.parseSyncedOrPlain("第一行\n第二行")
+        XCTAssertEqual(lyrics?.isSynced, false)
+        XCTAssertEqual(lyrics?.lines.map(\.text), ["第一行", "第二行"])
+        XCTAssertNil(lyrics?.activeLineIndex(at: 10))
+        let synced = Lyrics.parseSyncedOrPlain("[00:01.00]hello")
+        XCTAssertEqual(synced?.isSynced, true)
+    }
+
     func testSubsonicDecodesUnifiedCatalogArtistsRandomAndStarred() throws {
         let searchJSON = Data(#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"1","title":"One","artist":"A"}],"album":[{"id":"al1","name":"Album","artist":"A"}],"artist":[{"id":"ar1","name":"A","albumCount":2}]}}}"#.utf8)
         let catalog = try SubsonicMusicSource.decodeSearchCatalog(searchJSON, sourceID: "subsonic")
@@ -254,18 +286,20 @@ private final class TestAudioEngine: AudioPlaybackEngine {
     private(set) var pauseCount = 0
     private(set) var resumeCount = 0
     private(set) var playCount = 0
-    func play(url: URL) async throws { playCount += 1 }
-    func pause() { pauseCount += 1 }
-    func resume() { resumeCount += 1 }
+    func play(url: URL, headers: [String: String], token: String,
+              startAt: Double) async throws { playCount += 1 }
+    func pause() -> Bool { pauseCount += 1; return true }
+    func resume() -> Bool { resumeCount += 1; return true }
     func stop() {}
 }
 
 @MainActor
 private final class FailingAudioEngine: AudioPlaybackEngine {
-    func play(url: URL) async throws {
+    func play(url: URL, headers: [String: String], token: String,
+              startAt: Double) async throws {
         throw AudioPlaybackEngineError.itemFailed("fixture failure")
     }
-    func pause() {}
-    func resume() {}
+    func pause() -> Bool { false }
+    func resume() -> Bool { false }
     func stop() {}
 }

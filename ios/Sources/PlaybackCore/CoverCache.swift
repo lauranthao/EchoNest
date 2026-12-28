@@ -19,6 +19,9 @@ public final class CoverCache: @unchecked Sendable {
     private let queue = DispatchQueue(label: "echonest.cover-cache", qos: .utility)
     private let lock = NSLock()
     private var negativeMemory: [String: Date] = [:]
+    /// clear 代次：clear 之前排队的写/读在 clear 之后一律作废，
+    /// 不能把刚清掉的封面又写回来。
+    private var generation = 0
     /// 磁盘总字节数（queue 上维护，nil 表示还没扫描过）。
     private var trackedDiskBytes: Int64?
 
@@ -36,8 +39,11 @@ public final class CoverCache: @unchecked Sendable {
         self.maxDiskBytes = maxDiskBytes
         self.negativeTTL = negativeTTL
         memory.totalCostLimit = memoryLimitBytes
-        try? FileManager.default.createDirectory(at: self.directory,
-                                                 withIntermediateDirectories: true)
+        let dir = self.directory
+        queue.async {
+            try? FileManager.default.createDirectory(at: dir,
+                                                     withIntermediateDirectories: true)
+        }
     }
 
     // MARK: - 读
@@ -49,8 +55,11 @@ public final class CoverCache: @unchecked Sendable {
             return hit as Data
         }
         let file = fileURL(forKey: key)
+        lock.lock(); let gen = generation; lock.unlock()
         let data: Data? = await withCheckedContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
+                lock.lock(); let stale = generation != gen; lock.unlock()
+                if stale { continuation.resume(returning: nil); return }
                 let loaded = try? Data(contentsOf: file)
                 if let loaded, !loaded.isEmpty {
                     // 刷新 mtime，常用封面不被 LRU 先清掉。
@@ -63,13 +72,16 @@ public final class CoverCache: @unchecked Sendable {
             }
         }
         if let data {
+            lock.lock(); let stale = generation != gen; lock.unlock()
+            if stale { return nil }
             memory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
         }
         return data
     }
 
     /// 该 key 是否在负缓存期内（刚失败过，先别重试）。
-    public func isNegativeCached(forKey key: String) -> Bool {
+    /// 磁盘检查走后台队列，不在主线程做 IO。
+    public func isNegativeCached(forKey key: String) async -> Bool {
         lock.lock()
         if let until = negativeMemory[key] {
             if until > Date() {
@@ -80,15 +92,28 @@ public final class CoverCache: @unchecked Sendable {
         }
         lock.unlock()
         let miss = missURL(forKey: key)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: miss.path),
-              let modified = attrs[.modificationDate] as? Date else { return false }
-        if Date().timeIntervalSince(modified) < negativeTTL {
+        let ttl = negativeTTL
+        let until: Date? = await withCheckedContinuation { continuation in
+            queue.async {
+                guard let attrs = try? FileManager.default.attributesOfItem(atPath: miss.path),
+                      let modified = attrs[.modificationDate] as? Date else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                if Date().timeIntervalSince(modified) < ttl {
+                    continuation.resume(returning: modified.addingTimeInterval(ttl))
+                } else {
+                    try? FileManager.default.removeItem(at: miss)
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+        if let until {
             lock.lock()
-            negativeMemory[key] = modified.addingTimeInterval(negativeTTL)
+            negativeMemory[key] = until
             lock.unlock()
             return true
         }
-        try? FileManager.default.removeItem(at: miss)
         return false
     }
 
@@ -103,10 +128,17 @@ public final class CoverCache: @unchecked Sendable {
         lock.unlock()
         let file = fileURL(forKey: key)
         let miss = missURL(forKey: key)
+        lock.lock(); let gen = generation; lock.unlock()
         queue.async { [self] in
+            lock.lock(); let stale = generation != gen; lock.unlock()
+            guard !stale else { return }
             let oldSize = fileSize(at: file)
             try? FileManager.default.createDirectory(at: directory,
                                                      withIntermediateDirectories: true)
+            // 来源标记 sidecar：删账号时按来源清封面（key 里带 sourceID）。
+            try? Data(key.utf8).write(
+                to: directory.appendingPathComponent(
+                    Self.fileName(forKey: key) + ".key"), options: .atomic)
             if (try? data.write(to: file, options: .atomic)) != nil {
                 if var tracked = trackedDiskBytes {
                     tracked += Int64(data.count) - oldSize
@@ -124,7 +156,10 @@ public final class CoverCache: @unchecked Sendable {
         negativeMemory[key] = Date().addingTimeInterval(negativeTTL)
         lock.unlock()
         let miss = missURL(forKey: key)
+        lock.lock(); let gen = generation; lock.unlock()
         queue.async { [self] in
+            lock.lock(); let stale = generation != gen; lock.unlock()
+            guard !stale else { return }
             try? FileManager.default.createDirectory(at: directory,
                                                      withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: miss.path) {
@@ -150,6 +185,7 @@ public final class CoverCache: @unchecked Sendable {
     public func clear() async {
         memory.removeAllObjects()
         lock.lock()
+        generation += 1
         negativeMemory.removeAll()
         lock.unlock()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -158,6 +194,62 @@ public final class CoverCache: @unchecked Sendable {
                 try? FileManager.default.createDirectory(at: directory,
                                                          withIntermediateDirectories: true)
                 trackedDiskBytes = 0
+                continuation.resume()
+            }
+        }
+    }
+
+    /// 按 key 删封面（删账号时清已知条目，含无来源标记的旧缓存）。
+    public func delete(forKeys keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        for key in keys {
+            memory.removeObject(forKey: key as NSString)
+            lock.lock()
+            negativeMemory.removeValue(forKey: key)
+            lock.unlock()
+        }
+        let files = keys.flatMap { key in
+            [fileURL(forKey: key), missURL(forKey: key),
+             directory.appendingPathComponent(Self.fileName(forKey: key) + ".key")]
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                for file in files {
+                    let size = fileSize(at: file)
+                    if (try? FileManager.default.removeItem(at: file)) != nil,
+                       file.pathExtension == "img", var tracked = trackedDiskBytes {
+                        tracked -= size
+                        trackedDiskBytes = max(0, tracked)
+                    }
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    /// 按来源删封面：靠 store 时写的 .key 标记匹配 sourceID。
+    public func deleteSource(sourceID: String) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [self] in
+                let names = (try? FileManager.default.contentsOfDirectory(
+                    atPath: directory.path)) ?? []
+                for name in names where name.hasSuffix(".key") {
+                    let keyURL = directory.appendingPathComponent(name)
+                    guard let data = try? Data(contentsOf: keyURL),
+                          let key = String(data: data, encoding: .utf8),
+                          key.contains("|\(sourceID)|")
+                            || key.contains("|\(sourceID)@") else { continue }
+                    let stem = String(name.dropLast(4))
+                    for ext in ["img", "miss", "key"] {
+                        let file = directory.appendingPathComponent("\(stem).\(ext)")
+                        let size = fileSize(at: file)
+                        if (try? FileManager.default.removeItem(at: file)) != nil,
+                           ext == "img", var tracked = trackedDiskBytes {
+                            tracked -= size
+                            trackedDiskBytes = max(0, tracked)
+                        }
+                    }
+                }
                 continuation.resume()
             }
         }

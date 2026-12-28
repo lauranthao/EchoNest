@@ -21,26 +21,62 @@ public struct Lyrics: Codable, Equatable, Sendable {
     /// Positive offset shifts lyrics earlier, per the LRC convention.
     public let offsetMilliseconds: Int
     public let lines: [LyricLine]
+    /// true 才有真实时间轴（可高亮/点行 seek）；无时间戳的纯文本歌词
+    /// isSynced=false，只静态展示，不伪造时间。
+    public let isSynced: Bool
 
     public init(
         title: String? = nil,
         artist: String? = nil,
         album: String? = nil,
         offsetMilliseconds: Int = 0,
-        lines: [LyricLine] = []
+        lines: [LyricLine] = [],
+        isSynced: Bool = true
     ) {
         self.title = title
         self.artist = artist
         self.album = album
         self.offsetMilliseconds = offsetMilliseconds
-        self.lines = lines.sorted { $0.time < $1.time }
+        self.isSynced = isSynced
+        self.lines = isSynced ? lines.sorted { $0.time < $1.time } : lines
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, artist, album, offsetMilliseconds, lines, isSynced
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        artist = try c.decodeIfPresent(String.self, forKey: .artist)
+        album = try c.decodeIfPresent(String.self, forKey: .album)
+        offsetMilliseconds = try c.decodeIfPresent(Int.self, forKey: .offsetMilliseconds) ?? 0
+        lines = try c.decodeIfPresent([LyricLine].self, forKey: .lines) ?? []
+        // 旧数据没有 isSynced：当时存的都是带时间戳的解析结果，按同步处理。
+        isSynced = try c.decodeIfPresent(Bool.self, forKey: .isSynced) ?? true
+    }
+
+    /// 无时间戳纯文本歌词：静态展示用，行时间一律 0，不伪造时间轴。
+    public static func plainText(_ text: String) -> Lyrics? {
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { LyricLine(time: 0, text: $0) }
+        return lines.isEmpty ? nil : Lyrics(lines: lines, isSynced: false)
+    }
+
+    /// 先按 LRC 解析；没有时间戳就退回纯文本静态歌词。
+    public static func parseSyncedOrPlain(_ text: String) -> Lyrics? {
+        let parsed = LyricsParser.parse(text)
+        if !parsed.isEmpty { return parsed }
+        return plainText(text)
     }
 
     public var isEmpty: Bool { lines.isEmpty }
 
     /// Index of the line active at `time`, or nil before the first line.
     public func activeLineIndex(at time: Double) -> Int? {
-        guard let first = lines.first, time >= first.time else { return nil }
+        guard isSynced, let first = lines.first, time >= first.time else { return nil }
         var low = 0
         var high = lines.count - 1
         while low < high {
@@ -157,9 +193,9 @@ public enum LyricsLoader {
             ))
         ]
         for encoding in encodings {
-            if let text = String(data: data, encoding: encoding) {
-                let lyrics = LyricsParser.parse(text)
-                if !lyrics.isEmpty { return lyrics }
+            if let text = String(data: data, encoding: encoding),
+               let lyrics = Lyrics.parseSyncedOrPlain(text) {
+                return lyrics
             }
         }
         return nil

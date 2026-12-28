@@ -37,13 +37,16 @@ final class CoverCacheTests: XCTestCase {
     func testNegativeCacheExpires() async {
         let cache = CoverCache(directory: directory, negativeTTL: 0.05)
         cache.storeNegative(forKey: "k")
-        XCTAssertTrue(cache.isNegativeCached(forKey: "k"))
+        let negativeK = await cache.isNegativeCached(forKey: "k")
+        XCTAssertTrue(negativeK)
         try? await Task.sleep(nanoseconds: 80_000_000)
-        XCTAssertFalse(cache.isNegativeCached(forKey: "k"))
+        let expiredK = await cache.isNegativeCached(forKey: "k")
+        XCTAssertFalse(expiredK)
         // 成功写入清掉负缓存。
         cache.storeNegative(forKey: "k2")
         cache.store(Data([1, 2, 3]), forKey: "k2")
-        XCTAssertFalse(cache.isNegativeCached(forKey: "k2"))
+        let clearedK2 = await cache.isNegativeCached(forKey: "k2")
+        XCTAssertFalse(clearedK2)
     }
 
     func testLRUTrimOverLimit() async {
@@ -74,6 +77,7 @@ final class CoverCacheTests: XCTestCase {
         XCTAssertEqual(usage, 0)
         let loaded = await cache.data(forKey: "a")
         XCTAssertNil(loaded)
-        XCTAssertFalse(cache.isNegativeCached(forKey: "b"))
+        let clearedB = await cache.isNegativeCached(forKey: "b")
+        XCTAssertFalse(clearedB)
     }
 }

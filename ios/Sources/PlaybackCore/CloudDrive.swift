@@ -157,6 +157,24 @@ public struct CloudAccount: Codable, Equatable, Identifiable, Sendable {
         self.lastScanCount = lastScanCount; self.lastScanDate = lastScanDate
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, presetID, name, baseURLString, username, selectedRoots
+        case allowSelfSigned, lastScanCount, lastScanDate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        presetID = try c.decodeIfPresent(String.self, forKey: .presetID) ?? "generic"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "云盘"
+        baseURLString = try c.decodeIfPresent(String.self, forKey: .baseURLString) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        selectedRoots = try c.decodeIfPresent([String].self, forKey: .selectedRoots) ?? []
+        allowSelfSigned = try c.decodeIfPresent(Bool.self, forKey: .allowSelfSigned) ?? false
+        lastScanCount = try c.decodeIfPresent(Int.self, forKey: .lastScanCount) ?? 0
+        lastScanDate = try c.decodeIfPresent(Date.self, forKey: .lastScanDate)
+    }
+
     public var preset: CloudDrivePreset { CloudDrivePreset.preset(id: presetID) }
     public var baseURL: URL? { URL(string: baseURLString) }
     /// 播放路由用的 sourceID。旧版单云盘账号（primary）保持 "webdav"，
