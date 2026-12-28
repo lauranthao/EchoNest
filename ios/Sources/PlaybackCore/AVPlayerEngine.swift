@@ -44,6 +44,7 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     private var preparedURL: URL?
     private var preparedHeaders: [String: String] = [:]
     public func prepare(url: URL, headers: [String: String]) {
+        guard !AudioTranscoder.needsTranscode(url: url) else { return }
         guard preparedURL != url || preparedHeaders != headers else { return }
         let asset = headers.isEmpty || url.isFileURL ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -83,6 +84,24 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
 
     public func play(url: URL, headers: [String: String], token: String,
                      startAt: Double) async throws {
+        // 系统解不了的格式直接转码；其余先直放，失败再转码兜底一次。
+        if AudioTranscoder.needsTranscode(url: url) {
+            let local = try await AudioTranscoder.transcode(url: url, headers: headers)
+            try await playDirect(url: local, headers: [:], token: token, startAt: startAt)
+            return
+        }
+        do {
+            try await playDirect(url: url, headers: headers, token: token, startAt: startAt)
+        } catch let error as AudioPlaybackEngineError {
+            if case .itemFailed = error {
+                let local = try await AudioTranscoder.transcode(url: url, headers: headers)
+                try await playDirect(url: local, headers: [:], token: token, startAt: startAt)
+            } else { throw error }
+        }
+    }
+
+    private func playDirect(url: URL, headers: [String: String], token: String,
+                            startAt: Double) async throws {
         stopInternal()
         currentToken = token
         #if os(iOS) || os(tvOS)

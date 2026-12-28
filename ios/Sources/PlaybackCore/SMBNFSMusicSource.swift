@@ -210,9 +210,7 @@ public struct NetworkShareEntry: Equatable, Sendable, Identifiable {
 
 /// 与 WebDAVMusicSource.audioExtensions 保持一致（此处独立一份，
 /// 避免本文件耦合 WebDAV 实现；改一处记得同步另一处）。
-private let networkShareAudioExtensions: Set<String> = [
-    "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf"
-]
+private let networkShareAudioExtensions: Set<String> = AudioTranscoder.supportedExtensions
 
 private func isNetworkShareAudio(_ name: String) -> Bool {
     networkShareAudioExtensions.contains((name as NSString).pathExtension.lowercased())

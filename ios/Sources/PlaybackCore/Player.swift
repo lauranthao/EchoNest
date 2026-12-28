@@ -109,9 +109,6 @@ public actor PlaybackCoordinator: Player {
         guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
-            if let format = Self.unplayableFormat(for: track) {
-                throw MusicSourceError.unsupportedFormat(format)
-            }
             do {
                 try await attemptOnce(track, token: token,
                                       startAt: startAt, attempt: attempt,
@@ -145,21 +142,6 @@ public actor PlaybackCoordinator: Player {
             stateMachine.force(.failed(trackID: track.id, reason: failure))
             throw error
         }
-    }
-
-    /// 系统播放器解不了的格式：扫描时 ogg/opus 会进曲库（本地导入有
-    /// 探活转码，云盘没有），点开才失败。先按文件名认出来报格式名，
-    /// 不再笼统报「地址或格式有问题」。
-    static func unplayableFormat(for track: Track) -> String? {
-        let unplayable: Set<String> = [
-            "ogg", "opus", "ape", "wma", "dsf", "dff", "mka", "tta", "wv"
-        ]
-        var name = track.sourceTrackID
-        if let ref = NativeCloudRef.decode(track.sourceTrackID) {
-            name = ref.name
-        }
-        let ext = (name as NSString).pathExtension.lowercased()
-        return unplayable.contains(ext) ? ext : nil
     }
 
     private func attemptOnce(_ track: Track, token: String,

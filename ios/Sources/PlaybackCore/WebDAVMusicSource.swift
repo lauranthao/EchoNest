@@ -43,9 +43,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
     private var indexTracks: [Track] = []
     private let session: URLSession
 
-    public static let audioExtensions: Set<String> = [
-        "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf"
-    ]
+    public static let audioExtensions: Set<String> = AudioTranscoder.supportedExtensions
 
     public init(baseURL: URL, username: String, password: String,
                 sourceID: String = "webdav", allowSelfSigned: Bool = false) {
