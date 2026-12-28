@@ -45,8 +45,22 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isPlaying = false
     @Published public private(set) var isPreparing = false
     @Published public private(set) var isBuffering = false
-    @Published public private(set) var errorMessage: String?
-    @Published public var importNotice: String?
+    @Published public private(set) var errorMessage: String? {
+        didSet {
+            // 切歌/切页取消旧任务不是错误，绝不显示黄字。
+            if let errorMessage,
+               errorMessage.isEmpty || errorMessage.contains("CancellationError") {
+                self.errorMessage = nil
+            }
+        }
+    }
+    @Published public var importNotice: String? {
+        didSet {
+            if let importNotice, importNotice.contains("CancellationError") {
+                self.importNotice = nil
+            }
+        }
+    }
     @Published public private(set) var searchResults: [Track] = []
     /// 搜索同歌多来源：preferred track.id -> 全部 variants（可切换来源）。
     @Published public private(set) var searchVariants: [String: [Track]] = [:]
@@ -384,7 +398,7 @@ public final class AppModel: ObservableObject {
                     }
                     Self.saveTracks(self.favorites, Self.favoritesKey)
                 }
-                self.errorMessage = "星标同步失败：\(Self.humanError(error))"
+                self.reportError(error, prefix: "星标同步失败：")
             }
             if let self {
                 let remaining = (self.pendingStarSourceIDs[track.sourceID] ?? 1) - 1
@@ -682,7 +696,7 @@ public final class AppModel: ObservableObject {
             return true
         } catch {
             updateServerStatus()
-            errorMessage = Self.humanError(error)
+            reportError(error)
             return false
         }
     }
@@ -740,7 +754,7 @@ public final class AppModel: ObservableObject {
         updateServerStatus()
         await rebuildCoordinator()
         if let credentialError {
-            errorMessage = "账号已删除，但钥匙串凭证没删掉：\(Self.humanError(credentialError))"
+            reportError(credentialError, prefix: "账号已删除，但钥匙串凭证没删掉：")
         }
     }
 
@@ -913,7 +927,7 @@ public final class AppModel: ObservableObject {
             await rebuildCoordinator()
             return account
         } catch {
-            errorMessage = Self.humanError(error)
+            reportError(error)
             return nil
         }
     }
@@ -974,7 +988,7 @@ public final class AppModel: ObservableObject {
             await rebuildCoordinator()
             return account
         } catch {
-            errorMessage = Self.humanError(error)
+            reportError(error)
             return nil
         }
     }
@@ -1004,7 +1018,7 @@ public final class AppModel: ObservableObject {
         saveCloudAccounts()
         await rebuildCoordinator()
         if let credentialError {
-            errorMessage = "云盘已删除，但钥匙串凭证没删掉：\(Self.humanError(credentialError))"
+            reportError(credentialError, prefix: "云盘已删除，但钥匙串凭证没删掉：")
         }
     }
 
@@ -1341,7 +1355,7 @@ public final class AppModel: ObservableObject {
         }
         guard let source = serverSource(forSourceID: artist.sourceID) else { return [] }
         do { return try await source.artistAlbums(artist) }
-        catch { errorMessage = Self.humanError(error); return [] }
+        catch { reportError(error); return [] }
     }
 
     public func albumTracks(_ album: Album) async -> [Track] {
@@ -1358,13 +1372,13 @@ public final class AppModel: ObservableObject {
         }
         guard let source = serverSource(forSourceID: album.sourceID) else { return [] }
         do { return try await source.albumTracks(album) }
-        catch { errorMessage = Self.humanError(error); return [] }
+        catch { reportError(error); return [] }
     }
 
     public func playlistTracks(_ playlist: Playlist) async -> [Track] {
         guard let source = serverSource(forSourceID: playlist.sourceID) else { return [] }
         do { return try await source.playlistTracks(playlist) }
-        catch { errorMessage = Self.humanError(error); return [] }
+        catch { reportError(error); return [] }
     }
 
     public func coverURL(for track: Track, size: Int = 300) async -> URL? {
@@ -1759,7 +1773,7 @@ public final class AppModel: ObservableObject {
         } catch is CancellationError {
             // 取消不报错。
         } catch {
-            errorMessage = "下载失败：\(Self.humanError(error))"
+            reportError(error, prefix: "下载失败：")
         }
     }
 
@@ -2269,7 +2283,7 @@ public final class AppModel: ObservableObject {
             isPlaying = false
             pauseWhenReady = false
             if startAt > 0 { restoredPosition = startAt }
-            errorMessage = Self.humanError(error)
+            reportError(error)
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
@@ -2333,8 +2347,10 @@ public final class AppModel: ObservableObject {
             guard generation == playGeneration else { return }
             isPlaying = false
             pauseWhenReady = false
-            errorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
-                + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
+            if !Self.isCancellation(error) {
+                errorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
+                    + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
+            }
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
@@ -2519,7 +2535,19 @@ public final class AppModel: ObservableObject {
         return url
     }
 
+    /// 取消类错误不报错：切歌、切页、重复点都会取消旧任务。
+    nonisolated static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError
+            || (error as? URLError)?.code == .cancelled
+    }
+
+    func reportError(_ error: Error, prefix: String = "") {
+        guard !Self.isCancellation(error) else { return }
+        errorMessage = prefix + Self.humanError(error)
+    }
+
     nonisolated static func humanError(_ error: Error) -> String {
+        if isCancellation(error) { return "" }
         switch error {
         case MusicSourceError.unauthorized: return "账号或密码不对，或登录态已失效，重新填 token / Cookie"
         case MusicSourceError.forbidden: return "没有权限访问（403），检查账号权限或目录共享设置"
@@ -2828,7 +2856,7 @@ extension AppModel {
                                                 starred: starred)
             } catch {
                 rollback()
-                self?.errorMessage = "星标同步失败：\(Self.humanError(error))"
+                self?.reportError(error, prefix: "星标同步失败：")
             }
         }
     }
@@ -3001,7 +3029,7 @@ extension AppModel {
             playlists.append(playlist)
             return playlist
         } catch {
-            errorMessage = "新建歌单失败：\(Self.humanError(error))"
+            reportError(error, prefix: "新建歌单失败：")
             return nil
         }
     }
@@ -3022,7 +3050,7 @@ extension AppModel {
             }
             return true
         } catch {
-            errorMessage = "重命名失败：\(Self.humanError(error))"
+            reportError(error, prefix: "重命名失败：")
             return false
         }
     }
@@ -3036,7 +3064,7 @@ extension AppModel {
             playlists.removeAll { $0.id == playlist.id }
             return true
         } catch {
-            errorMessage = "删除歌单失败：\(Self.humanError(error))"
+            reportError(error, prefix: "删除歌单失败：")
             return false
         }
     }
@@ -3052,7 +3080,7 @@ extension AppModel {
             await refreshLibrary()
             return true
         } catch {
-            errorMessage = "加入歌单失败：\(Self.humanError(error))"
+            reportError(error, prefix: "加入歌单失败：")
             return false
         }
     }
@@ -3066,7 +3094,7 @@ extension AppModel {
                 playlist: playlist, index: index)
             return true
         } catch {
-            errorMessage = "移出歌单失败：\(Self.humanError(error))"
+            reportError(error, prefix: "移出歌单失败：")
             return false
         }
     }

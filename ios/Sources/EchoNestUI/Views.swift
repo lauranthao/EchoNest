@@ -4570,8 +4570,12 @@ struct WebDAVBrowserView: View {
                     tracks[entry.path] = track
                 }
             }
+        } catch is CancellationError {
+            // 切页取消，不报错。
         } catch {
-            errorText = AppModel.humanError(error)
+            if !AppModel.isCancellation(error) {
+                errorText = AppModel.humanError(error)
+            }
         }
         loading = false
     }
@@ -5832,8 +5836,12 @@ struct CloudDirectoryListView: View {
         .task {
             do {
                 entries = try await model.cloudList(accountID: accountID, path: path)
+            } catch is CancellationError {
+                // 切页取消，不报错。
             } catch {
-                errorText = AppModel.humanError(error)
+                if !AppModel.isCancellation(error) {
+                    errorText = AppModel.humanError(error)
+                }
             }
             loading = false
         }
