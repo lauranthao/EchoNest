@@ -55,33 +55,79 @@ public actor LocalMusicSource: MusicSource {
     }
 
     /// 复制外部文件或整个文件夹进沙盒（保留文件夹结构），返回导入后的曲目。
+    /// 单个文件失败不拖垮整批；全部失败才抛错并带原因。
     public func importFiles(_ urls: [URL]) async throws -> [Track] {
         let dir = Self.libraryDirectory
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var imported = 0
+        var failures: [String] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { continue }
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+                failures.append("\(url.lastPathComponent)：文件不存在或还没从 iCloud 下载")
+                continue
+            }
             if isDirectory.boolValue {
                 let folderName = url.lastPathComponent
-                if let enumerator = FileManager.default.enumerator(
+                guard let enumerator = FileManager.default.enumerator(
                     at: url, includingPropertiesForKeys: [.isRegularFileKey],
-                    options: [.skipsHiddenFiles]) {
-                    for case let file as URL in enumerator {
-                        let ext = file.pathExtension.lowercased()
-                        guard Self.audioExtensions.contains(ext) || ext == "lrc" else { continue }
-                        let relative = Self.relativePath(of: file, in: url)
-                        let dest = dir.appendingPathComponent(folderName)
-                            .appendingPathComponent(relative)
-                        try Self.copyReplacing(file, to: dest)
+                    options: [.skipsHiddenFiles]) else {
+                    failures.append("\(folderName)：文件夹读不了")
+                    continue
+                }
+                for case let file as URL in enumerator {
+                    let ext = file.pathExtension.lowercased()
+                    guard Self.audioExtensions.contains(ext) || ext == "lrc" else { continue }
+                    let relative = Self.relativePath(of: file, in: url)
+                    let dest = dir.appendingPathComponent(folderName)
+                        .appendingPathComponent(relative)
+                    do {
+                        try Self.copyCoordinated(file, to: dest)
+                        if ext != "lrc" { imported += 1 }
+                    } catch {
+                        failures.append("\(file.lastPathComponent)：\(error.localizedDescription)")
                     }
                 }
             } else {
-                try Self.copyReplacing(url, to: dir.appendingPathComponent(url.lastPathComponent))
+                let ext = url.pathExtension.lowercased()
+                guard Self.audioExtensions.contains(ext) || ext == "lrc" else {
+                    failures.append("\(url.lastPathComponent)：不支持的格式 .\(ext)")
+                    continue
+                }
+                do {
+                    try Self.copyCoordinated(url, to: dir.appendingPathComponent(url.lastPathComponent))
+                    if ext != "lrc" { imported += 1 }
+                } catch {
+                    failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
+                }
             }
         }
+        lastImportCount = imported
+        lastImportFailures = failures
+        if imported == 0 && !failures.isEmpty {
+            throw NSError(domain: "EchoNestImport", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: failures.prefix(3).joined(separator: "；")])
+        }
         return await reload()
+    }
+
+    public private(set) var lastImportCount = 0
+    public private(set) var lastImportFailures: [String] = []
+
+    /// iCloud 文件先协调下载再复制，直接 copyItem 会因未下载失败。
+    private static func copyCoordinated(_ source: URL, to dest: URL) throws {
+        if FileManager.default.isUbiquitousItem(at: source) {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: source)
+        }
+        var coordinatorError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinatorError) { readable in
+            do { try copyReplacing(readable, to: dest) } catch { copyError = error }
+        }
+        if let copyError { throw copyError }
+        if let coordinatorError { throw coordinatorError }
     }
 
     private static func copyReplacing(_ source: URL, to dest: URL) throws {
@@ -164,7 +210,7 @@ public actor LocalMusicSource: MusicSource {
         return await reload()
     }
 
-    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aiff", "ogg", "opus"]
+    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf", "mp4"]
 
     static func makeTrack(url: URL, sourceTrackID: String? = nil) async -> Track {
         var title = url.deletingPathExtension().lastPathComponent

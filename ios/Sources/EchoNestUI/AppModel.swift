@@ -28,6 +28,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var position: Double = 0
     @Published public private(set) var duration: Double = 0
     @Published public private(set) var errorMessage: String?
+    @Published public private(set) var importNotice: String?
     @Published public private(set) var searchResults: [Track] = []
     @Published public private(set) var localTracks: [Track] = []
     @Published public private(set) var albums: [Album] = []
@@ -421,10 +422,20 @@ public final class AppModel: ObservableObject {
     }
 
     public func importLocal(_ urls: [URL]) async {
+        guard !urls.isEmpty else { return }
         do {
             localTracks = try await localSource.importFiles(urls)
-        } catch { errorMessage = "导入失败：\(error.localizedDescription)" }
+            let count = await localSource.lastImportCount
+            let failures = await localSource.lastImportFailures
+            importNotice = failures.isEmpty
+                ? "已导入 \(count) 首，在资料库和主页最近添加里"
+                : "已导入 \(count) 首，\(failures.count) 个没进去：\(failures.prefix(3).joined(separator: "；"))"
+        } catch {
+            importNotice = "导入失败：\(error.localizedDescription)"
+        }
     }
+
+    public func clearImportNotice() { importNotice = nil }
 
     public func deleteLocal(_ track: Track) async {
         if currentTrack?.id == track.id { await stop() }

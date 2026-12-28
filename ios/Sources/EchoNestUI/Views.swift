@@ -25,6 +25,13 @@ public struct RootView: View {
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
+        .alert("本地导入", isPresented: Binding(
+            get: { model.importNotice != nil },
+            set: { if !$0 { model.clearImportNotice() } })) {
+            Button("好", role: .cancel) { model.clearImportNotice() }
+        } message: {
+            Text(model.importNotice ?? "")
+        }
         .task {
             await model.restore()
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
@@ -111,18 +118,62 @@ struct OnboardingView: View {
             .padding(.horizontal, 32)
             Spacer()
         }
-        .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.audio, .folder, .plainText,
-                                            UTType(filenameExtension: "lrc") ?? .data],
-                      allowsMultipleSelection: true) { result in
-            if case let .success(urls) = result {
-                Task {
-                    await model.importLocal(urls)
-                    model.onboardingDone = true
-                    dismiss()
-                }
+        .localImportPicker(isPresented: $importing) { urls in
+            Task {
+                await model.importLocal(urls)
+                model.onboardingDone = true
+                dismiss()
             }
         }
+    }
+}
+
+
+// MARK: - 本地导入选择器
+// SwiftUI fileImporter 在 iOS 26 上会让音频文件变灰选不了（Soda build200
+// 同坑，Coda 也是因此改 UIKit）。统一用 UIDocumentPicker，文件和文件夹
+// 都能多选，asCopy=false 拿到 security-scoped URL，复制进沙盒在
+// LocalMusicSource.importFiles 里做。
+#if canImport(UIKit)
+struct DocumentPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        var types: [UTType] = [.audio, .folder, .plainText]
+        for ext in ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf", "lrc"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) { onPick(urls) }
+    }
+}
+#endif
+
+extension View {
+    /// 本地导入：UIKit 文档选择器，替代 SwiftUI fileImporter。
+    @ViewBuilder
+    func localImportPicker(isPresented: Binding<Bool>,
+                           onPick: @escaping ([URL]) -> Void) -> some View {
+        #if canImport(UIKit)
+        sheet(isPresented: isPresented) {
+            DocumentPicker(onPick: { urls in
+                isPresented.wrappedValue = false
+                onPick(urls)
+            })
+            .ignoresSafeArea()
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -317,13 +368,8 @@ struct HomeView: View {
                 }
             }
             .refreshable { await model.refreshLibrary() }
-            .fileImporter(isPresented: $importing,
-                          allowedContentTypes: [.audio, .folder, .plainText,
-                                                UTType(filenameExtension: "lrc") ?? .data],
-                          allowsMultipleSelection: true) { result in
-                if case let .success(urls) = result {
-                    Task { await model.importLocal(urls) }
-                }
+            .localImportPicker(isPresented: $importing) { urls in
+                Task { await model.importLocal(urls) }
             }
         }
     }
@@ -1009,13 +1055,8 @@ struct LibraryView: View {
                     Button { importing = true } label: { Label("导入", systemImage: "plus") }
                 }
             }
-            .fileImporter(isPresented: $importing,
-                          allowedContentTypes: [.audio, .folder, .plainText,
-                                                UTType(filenameExtension: "lrc") ?? .data],
-                          allowsMultipleSelection: true) { result in
-                if case let .success(urls) = result {
-                    Task { await model.importLocal(urls) }
-                }
+            .localImportPicker(isPresented: $importing) { urls in
+                Task { await model.importLocal(urls) }
             }
         }
     }
@@ -1190,7 +1231,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 6").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 7").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
