@@ -73,6 +73,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     /// 分页到上限仍有下一页的目录（截断结果不进缓存、不覆盖完整索引）。
     private var truncatedListings: Set<String> = []
     private var indexTracks: [Track] = []
+    /// 天翼会话绑登录 IP，登录走 IPv4 还是 IPv6 随网络变（5G 与
+    /// Wi-Fi 不一样），记住上次接口通的 IP 版本，下次先走它。
+    private var preferred189IsV6: Bool?
 
     private static let browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -705,8 +708,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     /// IP 对不上时的哨兵错误码，界面层据此原样显示人话文案。
     public static let cloud189IPMismatchCode = 189_038
     static let cloud189IPMismatchMessage =
-        "天翼云盘登录和当前网络对不上（换了网络）。已自动刷新登录重试还是不行，"
-        + "删掉这个云盘，重新在 App 内登录一次"
+        "天翼云盘登录和当前网络对不上。已按 IPv4、IPv6 都试过并自动"
+        + "刷新登录还是不行，换个网络（Wi-Fi/流量切换）再试，或删掉"
+        + "这个云盘重新在 App 内登录一次"
 
     private static func is189IPMismatch(_ error: Error) -> Bool {
         if case let MusicSourceError.providerError(code, _) = error {
@@ -715,52 +719,96 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         return false
     }
 
-    /// 天翼会话绑登录时的 IP：App 内登录（WKWebView）走 IPv4 拿到
-    /// 会话，接口请求 URLSession 却可能走 IPv6，服务器回 HTTP 400
-    /// check ip error（当前 IP 与 Cookie IP 不一致）。URLSession 没有
-    /// 指定 IP 版本的公开 API，所以天翼接口改走 NWConnection 并把
-    /// 协议栈 IP 版本钉死 IPv4，和登录会话对齐。仍对不上（换了
-    /// 网络、出口 IP 变了）就带 Cookie 刷一次桌面门户会话再重试
-    /// 一次；还不行报人话，不把 IP 原文抛到界面。
+    /// 天翼会话绑登录时的 IP。登录（WKWebView）走 IPv4 还是 IPv6
+    /// 随网络变：5G 上实测绑 IPv4、接口走 IPv6 被回 check ip；
+    /// Wi-Fi 上登录可能绑 IPv6，只钉 IPv4（build38）照样对不上。
+    /// 所以接口两个 IP 版本都试：先上次通的，再另一个；都对不上
+    /// 就在两个版本上各刷一次桌面门户会话（让服务器按当前出口
+    /// 重绑）再试；最后退普通请求。还不行报人话，不抛 IP 原文。
     private func cloud189JSON(_ url: URL) async throws -> [String: Any] {
-        do {
-            return try await cloud189JSONOnce(url)
-        } catch let error where Self.is189IPMismatch(error) {
-            try? await refresh189Session()
-            return try await cloud189JSONOnce(url)
+        var versions: [Bool] = [false, true]  // false=IPv4, true=IPv6
+        if let preferred = preferred189IsV6 {
+            versions = [preferred, !preferred]
         }
-    }
-
-    private func cloud189JSONOnce(_ url: URL) async throws -> [String: Any] {
-        let json: [String: Any]
-        do {
-            let response = try await IPv4HTTPSClient.get(
-                url: url, headers: cloud189Headers())
-            guard let parsed = try? JSONSerialization.jsonObject(
-                    with: response.body) as? [String: Any] else {
-                throw MusicSourceError.malformedResponse
+        var lastError: Error?
+        for version in versions {
+            do {
+                let json = try await cloud189JSONOnce(url, version: version)
+                preferred189IsV6 = version
+                return json
+            } catch let error where Self.is189IPMismatch(error) {
+                lastError = error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as MusicSourceError
+                where error != .malformedResponse {
+                // 非 IP 类接口错误换 IP 版本也没用，直接报。
+                throw error
+            } catch {
+                // 该 IP 版本路由不可用（纯 IPv6/纯 IPv4 网络），
+                // 记下继续试另一个版本。
+                lastError = error
             }
-            json = parsed
-        } catch let error as MusicSourceError where error != .malformedResponse {
+        }
+        // 两个版本都对不上：各刷一次门户会话再试（刷新本身也按
+        // 对应版本出口，服务器才可能把会话重绑到这个出口）。
+        for version in versions {
+            try? await refresh189Session(version: version)
+            do {
+                let json = try await cloud189JSONOnce(url, version: version)
+                preferred189IsV6 = version
+                return json
+            } catch let error where Self.is189IPMismatch(error) {
+                lastError = error
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as MusicSourceError
+                where error != .malformedResponse {
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        // 钉版本都走不通时退普通请求（系统自己选路，可能正好与
+        // 登录同路）；它若回 check ip，sendJSON 已转人话哨兵。
+        do {
+            let json = try await getJSON(url, headers: cloud189Headers())
+            try Self.check189(json)
+            return json
+        } catch let error where Self.is189IPMismatch(error) {
             throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // IPv4 路由不可用（纯 IPv6 网络等）时退回普通请求，
-            // 会话若本就绑 IPv6 反而能通。
-            json = try await getJSON(url, headers: cloud189Headers())
+            if let lastError, Self.is189IPMismatch(lastError) {
+                throw lastError
+            }
+            throw error
+        }
+    }
+
+    private func cloud189JSONOnce(
+        _ url: URL, version isV6: Bool
+    ) async throws -> [String: Any] {
+        let response = try await IPv4HTTPSClient.get(
+            url: url, headers: cloud189Headers(),
+            version: isV6 ? .v6 : .v4)
+        guard let json = try? JSONSerialization.jsonObject(
+                with: response.body) as? [String: Any] else {
+            throw MusicSourceError.malformedResponse
         }
         try Self.check189(json)
         return json
     }
 
     /// 带现有 Cookie 访问桌面门户，让服务器把会话重新绑到当前
-    /// IPv4 出口；响应若下发新 COOKIE_LOGIN_USER 就更新并持久化。
-    private func refresh189Session() async throws {
+    /// 出口；响应若下发新 COOKIE_LOGIN_USER 就更新并持久化。
+    private func refresh189Session(version isV6: Bool) async throws {
         var url = URL(string: "https://cloud.189.cn/main.action")!
         for _ in 0..<3 {
             let response = try await IPv4HTTPSClient.get(
-                url: url, headers: cloud189Headers())
+                url: url, headers: cloud189Headers(),
+                version: isV6 ? .v6 : .v4)
             if let setCookies = response.headers["set-cookie"] {
                 for header in setCookies {
                     let pair = header.split(separator: ";").first
@@ -929,9 +977,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     }
 }
 
-/// 强制 IPv4 的极简 HTTPS GET（只给天翼接口用，见 cloud189JSON）。
+/// 钉 IP 版本的极简 HTTPS GET（只给天翼接口用，见 cloud189JSON）。
 /// NWConnection 用域名建连（TLS SNI/证书校验按域名），协议栈 IP
-/// 版本钉死 IPv4。只解析状态行/头/Content-Length/chunked，
+/// 版本按参数钉死 IPv4 或 IPv6。只解析状态行/头/Content-Length/chunked，
 /// Accept-Encoding: identity 避免 gzip。不记录请求头与凭证。
 enum IPv4HTTPSClient {
     struct Response {
@@ -943,6 +991,7 @@ enum IPv4HTTPSClient {
     enum ClientError: Error { case badURL, transport, badResponse }
 
     static func get(url: URL, headers: [String: String],
+                    version: NWProtocolIP.Options.Version = .v4,
                     timeout: TimeInterval = 20) async throws -> Response {
         guard url.scheme == "https", let host = url.host else {
             throw ClientError.badURL
@@ -951,7 +1000,7 @@ enum IPv4HTTPSClient {
             tls: NWProtocolTLS.Options(), tcp: NWProtocolTCP.Options())
         if let ip = parameters.defaultProtocolStack.internetProtocol
             as? NWProtocolIP.Options {
-            ip.version = .v4
+            ip.version = version
         }
         let connection = NWConnection(
             host: NWEndpoint.Host(host), port: 443, using: parameters)
