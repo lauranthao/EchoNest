@@ -3081,3 +3081,79 @@ private struct StaticMusicSource: MusicSource {
         throw MusicSourceError.unsupportedTrack
     }
 }
+
+// MARK: - CI 截图演示数据（仅 -echonest-screenshot 启动参数时注入，不落盘）
+extension AppModel {
+    public func seedScreenshotDemo() {
+        onboardingDone = true
+        let demo: [(String, String, String, Int)] = [
+            ("海阔天空", "Beyond", "乐与怒", 326),
+            ("晴天", "周杰伦", "叶惠美", 269),
+            ("夜曲", "周杰伦", "十一月的萧邦", 226),
+            ("光辉岁月", "Beyond", "命运派对", 298),
+            ("成都", "赵雷", "无法长大", 328),
+            ("平凡之路", "朴树", "猎户星座", 302),
+            ("Lemon", "米津玄师", "STRAY SHEEP", 256),
+            ("Shape of You", "Ed Sheeran", "÷", 234),
+            ("起风了", "买辣椒也用券", "起风了", 325),
+            ("光年之外", "邓紫棋", "光年之外", 235),
+            ("稻香", "周杰伦", "魔杰座", 223),
+            ("理想三旬", "陈鸿宇", "浓烟下的诗歌电台", 344),
+        ]
+        let tracks = demo.enumerated().map { index, item in
+            Track(id: "local:demo-\(index)", title: item.0, artist: item.1,
+                  album: item.2, durationSeconds: item.3,
+                  albumID: "album-\(item.2)", trackNumber: index + 1, year: 2024)
+        }
+        localTracks = tracks
+        favorites = Array(tracks.prefix(6))
+        recent = Array(tracks.prefix(8))
+        discoverSongs = Array(tracks.shuffled().prefix(10))
+        searchResults = Array(tracks.prefix(6))
+        var seenAlbums = Set<String>()
+        albums = tracks.compactMap { track in
+            guard let album = track.album, seenAlbums.insert(album).inserted else { return nil }
+            return Album(sourceID: "local", sourceAlbumID: album, title: album,
+                         artist: track.artist, year: 2024, songCount: 10)
+        }
+        recentlyPlayedAlbums = albums
+        frequentAlbums = Array(albums.reversed())
+        starredAlbums = Array(albums.prefix(4))
+        var seenArtists = Set<String>()
+        artists = tracks.compactMap { track in
+            guard seenArtists.insert(track.artist).inserted else { return nil }
+            return Artist(sourceID: "local", sourceArtistID: track.artist,
+                          name: track.artist, albumCount: 3)
+        }
+        playlists = [
+            Playlist(sourceID: "local", sourcePlaylistID: "p1", name: "夜晚循环", songCount: 24),
+            Playlist(sourceID: "local", sourcePlaylistID: "p2", name: "通勤路上", songCount: 18),
+            Playlist(sourceID: "local", sourcePlaylistID: "p3", name: "华语经典", songCount: 42),
+            Playlist(sourceID: "local", sourcePlaylistID: "p4", name: "专注工作", songCount: 15),
+        ]
+        queue = tracks
+        queueIndex = 1
+        currentTrack = tracks[1]
+        position = 72
+        duration = Double(tracks[1].durationSeconds ?? 269)
+        isPlaying = false
+        lyrics = Lyrics(title: "晴天", artist: "周杰伦", album: "叶惠美",
+                        offsetMilliseconds: 0,
+                        lines: [
+                            LyricLine(time: 0, text: "故事的小黄花"),
+                            LyricLine(time: 24, text: "从出生那年就飘着"),
+                            LyricLine(time: 48, text: "童年的荡秋千"),
+                            LyricLine(time: 72, text: "随记忆一直晃到现在"),
+                            LyricLine(time: 96, text: "刮风这天我试过握着你手"),
+                            LyricLine(time: 120, text: "但偏偏雨渐渐大到我看你不见"),
+                        ], isSynced: true)
+        statsStore.autoSaves = false
+        for (offset, track) in tracks.enumerated() {
+            for day in 0..<(offset % 5 + 2) {
+                statsStore.record(track: track, listenedSeconds: Double(track.durationSeconds ?? 200),
+                                  at: Date().addingTimeInterval(Double(-day * 86400 - offset * 3600)))
+            }
+        }
+        statsRevision += 1
+    }
+}

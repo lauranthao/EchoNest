@@ -152,6 +152,14 @@ public struct RootView: View {
     @Namespace private var playerNamespace
     public init() {}
 
+    /// CI 截图：-echonest-screenshot <home|discover|library|search|player|settings|about|eq|stats>
+    static var screenshotPage: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-echonest-screenshot"),
+              index + 1 < args.count else { return nil }
+        return args[index + 1]
+    }
+
     public var body: some View {
         ZStack {
             if horizontalSizeClass == .regular {
@@ -197,7 +205,7 @@ public struct RootView: View {
         }
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
         .tint(Color(red: model.themeAccent.rgb.red, green: model.themeAccent.rgb.green, blue: model.themeAccent.rgb.blue))
-        .sheet(isPresented: $showSettings) { SettingsView(model: model) }
+        .sheet(isPresented: $showSettings) { SettingsView(model: model, initialPage: Self.screenshotPage) }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
@@ -209,6 +217,18 @@ public struct RootView: View {
             Text(model.importNotice ?? "")
         }
         .task {
+            if let page = Self.screenshotPage {
+                model.seedScreenshotDemo()
+                switch page {
+                case "discover": selectedTab = .discover
+                case "library": selectedTab = .library
+                case "search": selectedTab = .search
+                case "player": showPlayer = true
+                case "settings", "about", "eq", "stats": showSettings = true
+                default: selectedTab = .home
+                }
+                return
+            }
             await model.restore()
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
                 showOnboarding = true
@@ -3964,11 +3984,13 @@ struct SearchView: View {
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    var initialPage: String? = nil
     @Environment(\.dismiss) private var dismiss
     @AppStorage("echonest.theme") private var theme = "system"
+    @State private var path: [String] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
                 Section("音乐来源") {
                     NavigationLink {
@@ -4072,7 +4094,18 @@ struct SettingsView: View {
                     .accessibilityLabel("关闭设置")
                 }
             }
+            .navigationDestination(for: String.self) { page in
+                switch page {
+                case "about": AboutSettingsView(model: model)
+                case "eq": EQSettingsView(model: model)
+                case "stats": StatsView(model: model)
+                default: EmptyView()
+                }
+            }
             .task {
+                if let initialPage, ["about", "eq", "stats"].contains(initialPage), path.isEmpty {
+                    path = [initialPage]
+                }
                 await model.refreshCoverCacheSize()
                 await model.refreshAudioCacheSize()
             }

@@ -1,0 +1,70 @@
+name: EchoNest Screenshots
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "ios/**"
+      - ".github/workflows/screenshots.yml"
+permissions:
+  contents: write
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  screenshots:
+    # 截图提交本身带 [skip ci]，且不触发本 workflow 的 paths，避免死循环
+    if: github.actor != 'github-actions[bot]'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build for simulator
+        run: |
+          cd ios
+          xcodegen generate
+          xcodebuild -project EchoNest.xcodeproj -scheme EchoNest \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath /tmp/echonest-dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Boot simulator and capture pages
+        run: |
+          set -euo pipefail
+          APP=/tmp/echonest-dd/Build/Products/Debug-iphonesimulator/EchoNest.app
+          test -d "$APP"
+          UDID=$(xcrun simctl list devices available | grep -Eo 'iPhone [^(]+\([0-9A-F-]{36}\)' | head -1 | grep -Eo '[0-9A-F-]{36}')
+          echo "simulator: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p docs/screenshots
+          for page in home discover library search player settings about eq stats; do
+            xcrun simctl terminate "$UDID" com.haostudio.echonest || true
+            xcrun simctl launch "$UDID" com.haostudio.echonest -echonest-screenshot "$page"
+            sleep 4
+            xcrun simctl io "$UDID" screenshot "docs/screenshots/$page.png"
+            echo "captured $page"
+          done
+          ls -lh docs/screenshots/
+      - name: Upload screenshots artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: echonest-screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - name: Commit screenshots back to main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo "screenshots unchanged"
+          else
+            git commit -m "docs: update CI screenshots [skip ci]"
+            git push
+          fi

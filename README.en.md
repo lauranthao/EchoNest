@@ -40,6 +40,10 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Online lyrics / artwork / track-info matching via the public MusicBrainz, iTunes Search, and LRCLIB APIs, strictly matched on artist + title + duration; no match means nothing is applied, and you can pick a candidate manually.
 - Chinese / English interface switch and a full iPad sidebar layout.
 
+## Screenshots
+
+<p><img src="docs/screenshots/home.png" alt="Home" width="180"> <img src="docs/screenshots/discover.png" alt="Discover" width="180"> <img src="docs/screenshots/library.png" alt="Library" width="180"> <img src="docs/screenshots/search.png" alt="Search" width="180"> <img src="docs/screenshots/player.png" alt="Player" width="180"> <img src="docs/screenshots/settings.png" alt="Settings" width="180"> <img src="docs/screenshots/about.png" alt="About" width="180"> <img src="docs/screenshots/eq.png" alt="Equalizer" width="180"> <img src="docs/screenshots/stats.png" alt="Listening stats" width="180"></p>
+
 ## Install (self-signing)
 
 EchoNest is not on the App Store. Releases are unsigned IPAs that you sign yourself:
