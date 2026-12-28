@@ -29,7 +29,7 @@ jobs:
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath /tmp/echonest-dd \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build 2>&1 | tee /tmp/build.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "error:" /tmp/build.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done; exit 65; }
       - name: Boot simulator and capture pages
         run: |
           set -euo pipefail
