@@ -102,6 +102,9 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isSearching = false
     @Published public private(set) var isLoadingLibrary = false
     @Published public private(set) var serverStatus: String = "未配置服务器"
+    /// Apple Music 授权/订阅状态文案（设置页显示）。
+    @Published public private(set) var appleMusicStatus: String =
+        AppleMusicSource.authorizationText()
     @Published public var shuffle: Bool {
         didSet { UserDefaults.standard.set(shuffle, forKey: Self.shuffleKey) }
     }
@@ -226,6 +229,8 @@ public final class AppModel: ObservableObject {
     private var playHistory: [String] = []
     private var shuffleBag: [String] = []
     private var pauseWhenReady = false
+    /// Apple Music 系统播放器进度轮询任务。
+    private var appleMusicPollTask: Task<Void, Never>?
     /// 中途失败自动续播只试一次的歌 id，防死循环。
     private var autoRetriedTrackID: String?
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
@@ -507,6 +512,11 @@ public final class AppModel: ObservableObject {
             saveServerAccounts()
         }
         for account in serverAccounts {
+            if account.kind == .appleMusic {
+                // Apple Music 靠系统授权，没有账号密码凭证。
+                serverSources[account.id] = AppleMusicSource(id: account.sourceID)
+                continue
+            }
             guard let url = account.baseURL,
                   let credentials = try? await credentialStore.load(for: account.credentialKey),
                   let source = Self.makeServerSource(
@@ -549,6 +559,25 @@ public final class AppModel: ObservableObject {
             return try? JellyfinMusicSource(
                 id: account.sourceID, baseURL: url,
                 username: credentials.username, password: credentials.password)
+        case .emby:
+            return try? JellyfinMusicSource(
+                id: account.sourceID, baseURL: url,
+                username: credentials.username, password: credentials.password,
+                isEmby: true)
+        case .feiniu:
+            return try? FeiniuMusicSource(
+                id: account.sourceID, baseURL: url,
+                username: credentials.username, password: credentials.password)
+        case .songloft:
+            return try? SongloftMusicSource(
+                id: account.sourceID, baseURL: url,
+                username: credentials.username, password: credentials.password)
+        case .audiobookshelf:
+            return try? AudiobookshelfMusicSource(
+                id: account.sourceID, baseURL: url,
+                username: credentials.username, password: credentials.password)
+        case .appleMusic:
+            return AppleMusicSource(id: account.sourceID)
         case .plex:
             // Plex 用 token：密码栏填 X-Plex-Token，用户名任意填。
             return try? PlexMusicSource(
@@ -610,7 +639,7 @@ public final class AppModel: ObservableObject {
             // Jellyfin 允许空密码（demo/无密码账号）；Subsonic 空密码 ping 会被拒。
             let credentials = try SubsonicCredentials(
                 username: user, password: password,
-                allowEmptyPassword: kind == .jellyfin)
+                allowEmptyPassword: kind == .jellyfin || kind == .emby)
             let existing = serverAccounts.first {
                 $0.kind == kind
                     && Self.normalizedAccountKey(
@@ -653,6 +682,33 @@ public final class AppModel: ObservableObject {
             errorMessage = Self.humanError(error)
             return false
         }
+    }
+
+    /// 授权 Apple Music 并作为一台服务器加入（系统授权，无密码）。
+    @discardableResult
+    public func authorizeAppleMusic() async -> Bool {
+        errorMessage = nil
+        let result = await AppleMusicSource.requestAuthorization()
+        appleMusicStatus = result.message
+        guard result.ok else {
+            errorMessage = result.message
+            return false
+        }
+        if let existing = serverAccounts.first(where: { $0.kind == .appleMusic }) {
+            serverSources[existing.id] = AppleMusicSource(id: existing.sourceID)
+        } else {
+            let account = ServerAccount(
+                id: UUID().uuidString, name: "Apple Music",
+                baseURLString: "https://music.apple.com",
+                username: "Apple Music", kind: .appleMusic)
+            serverAccounts.append(account)
+            serverSources[account.id] = AppleMusicSource(id: account.sourceID)
+            saveServerAccounts()
+        }
+        updateServerStatus()
+        await rebuildCoordinator()
+        await refreshLibrary()
+        return true
     }
 
     public func deleteServer(_ account: ServerAccount) async {
@@ -863,7 +919,13 @@ public final class AppModel: ObservableObject {
     private func addNativeCloudAccount(preset: CloudDrivePreset, name: String,
                                        username: String,
                                        credential: String) async -> CloudAccount? {
-        let secret = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        var secret = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 123 网盘账号密码登录：用户名+密码编码成一段凭证存钥匙串；
+        // 抓到的 token 是单段长串，不编码。
+        if preset.id == "pan123-direct", !username.isEmpty,
+           !secret.contains("\n"), secret.count < 100 {
+            secret = username + "\n" + secret
+        }
         guard let provider = NativeCloudProvider(presetID: preset.id),
               !secret.isEmpty else {
             errorMessage = "先填 \(preset.passwordHint)"
@@ -1075,7 +1137,9 @@ public final class AppModel: ObservableObject {
             backupCorruptData(data, forKey: cloudAccountsKey)
             return []
         }
-        return accounts
+        // 已下线云盘的旧账号直接过滤掉，不回退成通用 WebDAV 串台；
+        // 它的收藏/最近由 cleanupOrphanFavoritesAndRecent 清理。
+        return accounts.filter { $0.presetID != "cloud189-direct" }
     }
 
     /// 所有服务器并发刷新，曲库合并；某台某类拉失败保留它旧的那份，
@@ -1173,6 +1237,12 @@ public final class AppModel: ObservableObject {
         starredArtists = merged(\.starredArtists, old: starredArtists) { $0.sourceID }
         // 星标专辑/歌手与服务器对齐（拉到才对齐，失败保留本地记录）。
         for account in serverAccounts {
+            // Apple Music / Audiobookshelf 无星标接口，跳过对齐，
+            // 不把本地收藏清掉。
+            if account.kind == .appleMusic || account.kind == .audiobookshelf
+                || account.kind == .feiniu || account.kind == .songloft {
+                continue
+            }
             guard let snapshot = snapshots.first(where: { $0.sourceID == account.sourceID })
             else { continue }
             if let serverStarred = snapshot.starredAlbums {
@@ -1197,6 +1267,9 @@ public final class AppModel: ObservableObject {
         var mergedFavorites = favorites
         var favoritesChanged = false
         for account in serverAccounts {
+            if account.kind == .appleMusic || account.kind == .audiobookshelf {
+                continue
+            }
             guard let starred = snapshots.first(
                 where: { $0.sourceID == account.sourceID })?.starred,
                   (pendingStarSourceIDs[account.sourceID] ?? 0) == 0
@@ -1422,7 +1495,11 @@ public final class AppModel: ObservableObject {
             else { continue }
             for attempt in 0..<2 {
                 if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
-                guard let (data, response) = try? await SecureURLSession.shared.data(from: url),
+                var coverRequest = URLRequest(url: url)
+                for (field, value) in await source.coverHeaders(coverArtID: candidate) {
+                    coverRequest.setValue(value, forHTTPHeaderField: field)
+                }
+                guard let (data, response) = try? await SecureURLSession.shared.data(for: coverRequest),
                       let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       data.count > 100, data.count < 5_000_000,
@@ -1985,6 +2062,23 @@ public final class AppModel: ObservableObject {
         if !isPlaying, duration > 0, position >= duration - 0.5 {
             await playCurrent(currentTrack); return
         }
+        if currentTrack.sourceID.hasPrefix("appleMusic:") {
+            if isPlaying {
+                AppleMusicSource.pausePlayback()
+                isPlaying = false
+            } else {
+                do {
+                    try await AppleMusicSource.resumePlayback()
+                    isPlaying = true
+                } catch {
+                    await playCurrent(currentTrack, startAt: position)
+                    return
+                }
+            }
+            saveQueueSnapshot(force: true)
+            publishNowPlaying()
+            return
+        }
         // 以协调器实际结果回写，不假暂停/假播放；恢复不了（item 已失效）
         // 就重新播当前歌。
         if isPlaying {
@@ -2039,7 +2133,11 @@ public final class AppModel: ObservableObject {
         if duration > 0 { target = min(target, duration) }
         position = target
         if restoredPosition != nil { restoredPosition = target }
-        await coordinator?.seek(to: target)
+        if currentTrack?.sourceID.hasPrefix("appleMusic:") == true {
+            AppleMusicSource.seekPlayback(to: target)
+        } else {
+            await coordinator?.seek(to: target)
+        }
         saveQueueSnapshot(force: true)
         publishNowPlaying()
     }
@@ -2047,6 +2145,9 @@ public final class AppModel: ObservableObject {
     public func stop() async {
         endStatsSession()
         playGeneration += 1
+        appleMusicPollTask?.cancel()
+        appleMusicPollTask = nil
+        AppleMusicSource.stopPlayback()
         await coordinator?.stop()
         isPlaying = false; isPreparing = false; isBuffering = false
         currentTrack = nil; position = 0; duration = 0
@@ -2110,6 +2211,13 @@ public final class AppModel: ObservableObject {
         errorMessage = nil
         publishNowPlaying()
         Task { await loadArtworkAndLyrics(track, generation: generation) }
+        if track.sourceID.hasPrefix("appleMusic:") {
+            await playAppleMusic(track, startAt: startAt, generation: generation)
+            return
+        }
+        appleMusicPollTask?.cancel()
+        appleMusicPollTask = nil
+        AppleMusicSource.stopPlayback()
         do {
             try await coordinator.play(
                 track, token: String(generation), startAt: startAt)
@@ -2159,6 +2267,71 @@ public final class AppModel: ObservableObject {
             pauseWhenReady = false
             if startAt > 0 { restoredPosition = startAt }
             errorMessage = Self.humanError(error)
+        }
+        if generation == playGeneration { isPreparing = false }
+        publishNowPlaying()
+    }
+
+    /// Apple Music 歌曲走系统播放器：无直链，EQ/淡入淡出/倍速不生效。
+    private func playAppleMusic(_ track: Track, startAt: Double,
+                                generation: Int) async {
+        appleMusicPollTask?.cancel()
+        await coordinator?.stop()
+        guard let source = serverSource(forSourceID: track.sourceID)
+                as? AppleMusicSource else {
+            isPreparing = false
+            errorMessage = "Apple Music 未授权，先到设置里授权"
+            publishNowPlaying()
+            return
+        }
+        do {
+            try await source.playSong(
+                sourceTrackID: track.sourceTrackID, startAt: startAt)
+            guard generation == playGeneration else { return }
+            isPlaying = true
+            if pauseWhenReady {
+                pauseWhenReady = false
+                AppleMusicSource.pausePlayback()
+                isPlaying = false
+            }
+            statsSessionID = statsStore.beginSession(track: track)
+            statsLastPosition = position
+            statsRevision += 1
+            recent.removeAll { $0.id == track.id }
+            recent.insert(track, at: 0)
+            recent = Array(recent.prefix(50))
+            Self.saveTracks(recent, Self.recentKey)
+            saveQueueSnapshot(force: true)
+            // 轮询系统播放器进度，播完推进队列（与普通歌同规则）。
+            appleMusicPollTask = Task { [weak self] in
+                var sawPlaying = false
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard let self, generation == self.playGeneration,
+                          self.currentTrack?.id == track.id else { return }
+                    let snapshot = AppleMusicSource.playbackSnapshot()
+                    if snapshot.isPlaying { sawPlaying = true }
+                    if self.isPlaying {
+                        self.position = snapshot.time
+                        self.saveQueueSnapshot()
+                    }
+                    let total = self.duration
+                    if sawPlaying, !snapshot.isPlaying, total > 0,
+                       snapshot.time >= total - 1.0 {
+                        await self.handleFinished(
+                            trackID: track.id, token: String(generation))
+                        return
+                    }
+                }
+            }
+        } catch is CancellationError {
+            // 切歌取消，不报错。
+        } catch {
+            guard generation == playGeneration else { return }
+            isPlaying = false
+            pauseWhenReady = false
+            errorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
+                + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
@@ -2360,10 +2533,6 @@ public final class AppModel: ObservableObject {
             return "这首是 \(format.uppercased()) 格式，系统播放器解不了。换 mp3/m4a/flac 版本，或先下载转成 m4a 再导入"
         case let MusicSourceError.providerError(code, message):
             if code == 40 { return "账号或密码不对" }
-            // 天翼 IP 对不上已是人话文案，原样显示，不带服务器原文。
-            if code == NativeCloudMusicSource.cloud189IPMismatchCode {
-                return message
-            }
             return "服务器报错：\(message)"
         case AudioPlaybackEngineError.readinessTimedOut: return "歌曲加载超时，换一首或检查网络"
         case AudioPlaybackEngineError.itemFailed:
@@ -2973,7 +3142,10 @@ extension AppModel {
     private nonisolated static func jellyfinSession(
         account: ServerAccount, store: SubsonicCredentialStore
     ) async throws -> JellyfinSession {
-        guard let base = account.baseURL else { throw MusicSourceError.invalidServerURL }
+        guard let rawBase = account.baseURL else { throw MusicSourceError.invalidServerURL }
+        let base = account.kind == .emby
+            && rawBase.lastPathComponent.lowercased() != "emby"
+            ? rawBase.appendingPathComponent("emby") : rawBase
         let credentials = try await credentials(account: account, store: store)
         var request = URLRequest(url: base.appendingPathComponent("Users/AuthenticateByName"))
         request.httpMethod = "POST"
@@ -3071,6 +3243,20 @@ extension AppModel {
                      songCount: (value["ChildCount"] as? NSNumber)?.intValue)
     }
 
+    private nonisolated static func serverSource(
+        account: ServerAccount, store: SubsonicCredentialStore
+    ) async throws -> any ServerMusicSource {
+        guard let url = account.baseURL else {
+            throw MusicSourceError.invalidServerURL
+        }
+        let credentials = try await credentials(account: account, store: store)
+        guard let source = makeServerSource(
+            account: account, url: url, credentials: credentials) else {
+            throw MusicSourceError.invalidServerURL
+        }
+        return source
+    }
+
     nonisolated static func serverAlbumList(
         account: ServerAccount, store: SubsonicCredentialStore,
         kind: AlbumListKind, limit: Int
@@ -3087,7 +3273,7 @@ extension AppModel {
             let list = (envelope["albumList2"] as? [String: Any])?["album"]
                 as? [[String: Any]] ?? []
             return list.compactMap { albumFromSubsonic($0, sourceID: account.sourceID) }
-        case .jellyfin:
+        case .jellyfin, .emby:
             let items = try await jellyfinItems(
                 account: account, store: store, query: [
                     URLQueryItem(name: "Recursive", value: "true"),
@@ -3099,7 +3285,17 @@ extension AppModel {
                     URLQueryItem(name: "Fields", value: "ProductionYear,ChildCount")
                 ])
             return items.compactMap { albumFromJellyfin($0, sourceID: account.sourceID) }
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else { return [] }
+            return try await feiniu.historyAlbums(
+                frequent: kind == .frequent, limit: limit)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else { return [] }
+            return try await songloft.historyAlbums(
+                frequent: kind == .frequent, limit: limit)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             return []
         }
     }
@@ -3124,7 +3320,7 @@ extension AppModel {
                               coverArtID: value["coverArt"] as? String)
             }
             return (albums, artists)
-        case .jellyfin:
+        case .jellyfin, .emby:
             async let albumItems = jellyfinItems(
                 account: account, store: store, query: [
                     URLQueryItem(name: "Recursive", value: "true"),
@@ -3147,7 +3343,30 @@ extension AppModel {
                               coverArtID: id)
             }
             return (albums, artists)
-        case .plex, .smb, .nfs:
+        case .feiniu, .songloft:
+            // 无专辑/歌手星标接口：从收藏歌曲推导货架，不造假。
+            let source = try await serverSource(account: account, store: store)
+            let starred = try await source.starredTracks()
+            var seenAlbums = Set<String>()
+            var albums: [Album] = []
+            var seenArtists = Set<String>()
+            var artists: [Artist] = []
+            for track in starred {
+                if let albumID = track.albumID, seenAlbums.insert(albumID).inserted {
+                    albums.append(Album(
+                        sourceID: account.sourceID, sourceAlbumID: albumID,
+                        title: track.album ?? "未知专辑", artist: track.artist,
+                        coverArtID: track.coverArtID))
+                }
+                if seenArtists.insert(track.artist).inserted {
+                    artists.append(Artist(
+                        sourceID: account.sourceID,
+                        sourceArtistID: track.artistID ?? track.artist,
+                        name: track.artist, coverArtID: track.coverArtID))
+                }
+            }
+            return (albums, artists)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             return ([], [])
         }
     }
@@ -3163,12 +3382,15 @@ extension AppModel {
                 path: starred ? "rest/star.view" : "rest/unstar.view",
                 parameters: [URLQueryItem(name: isAlbum ? "albumId" : "artistId",
                                           value: itemID)])
-        case .jellyfin:
+        case .jellyfin, .emby:
             let session = try await jellyfinSession(account: account, store: store)
             _ = try await jellyfinRequest(
                 account: account, store: store,
                 method: starred ? "POST" : "DELETE",
                 path: "Users/\(session.userID)/FavoriteItems/\(itemID)", session: session)
+        case .feiniu, .songloft, .audiobookshelf, .appleMusic:
+            // 无专辑/歌手星标接口：只记本地，不报错回滚。
+            return
         case .plex, .smb, .nfs:
             throw MusicSourceError.unsupportedTrack
         }
@@ -3188,13 +3410,13 @@ extension AppModel {
                                       options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return biography?.isEmpty == false ? biography : nil
-        case .jellyfin:
+        case .jellyfin, .emby:
             let result = try await jellyfinRequest(
                 account: account, store: store, method: "GET",
                 path: "Artists/\(artist.sourceArtistID)")
             let overview = (result as? [String: Any])?["Overview"] as? String
             return overview?.isEmpty == false ? overview : nil
-        case .plex, .smb, .nfs:
+        case .plex, .smb, .nfs, .feiniu, .songloft, .audiobookshelf, .appleMusic:
             return nil
         }
     }
@@ -3219,7 +3441,7 @@ extension AppModel {
                             songCount: (value["songCount"] as? NSNumber)?.intValue
                                 ?? trackIDs.count,
                             coverArtID: value["coverArt"] as? String)
-        case .jellyfin:
+        case .jellyfin, .emby:
             let session = try await jellyfinSession(account: account, store: store)
             let result = try await jellyfinRequest(
                 account: account, store: store, method: "POST", path: "Playlists",
@@ -3231,7 +3453,19 @@ extension AppModel {
             }
             return Playlist(sourceID: account.sourceID, sourcePlaylistID: id,
                             name: name, songCount: trackIDs.count, coverArtID: id)
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            return try await feiniu.createPlaylist(name: name, trackIDs: trackIDs)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            return try await songloft.createPlaylist(name: name, trackIDs: trackIDs)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             throw MusicSourceError.unsupportedTrack
         }
     }
@@ -3248,7 +3482,7 @@ extension AppModel {
                     URLQueryItem(name: "playlistId", value: playlist.sourcePlaylistID),
                     URLQueryItem(name: "name", value: name)
                 ])
-        case .jellyfin:
+        case .jellyfin, .emby:
             let session = try await jellyfinSession(account: account, store: store)
             let result = try await jellyfinRequest(
                 account: account, store: store, method: "GET",
@@ -3260,7 +3494,19 @@ extension AppModel {
             _ = try await jellyfinRequest(
                 account: account, store: store, method: "POST",
                 path: "Items/\(playlist.sourcePlaylistID)", body: item, session: session)
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await feiniu.renamePlaylist(playlist, name: name)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await songloft.renamePlaylist(playlist, name: name)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             throw MusicSourceError.unsupportedTrack
         }
     }
@@ -3273,11 +3519,23 @@ extension AppModel {
             _ = try await subsonicRequest(
                 account: account, store: store, path: "rest/deletePlaylist.view",
                 parameters: [URLQueryItem(name: "id", value: playlist.sourcePlaylistID)])
-        case .jellyfin:
+        case .jellyfin, .emby:
             _ = try await jellyfinRequest(
                 account: account, store: store, method: "DELETE",
                 path: "Items/\(playlist.sourcePlaylistID)")
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await feiniu.deletePlaylist(playlist)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await songloft.deletePlaylist(playlist)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             throw MusicSourceError.unsupportedTrack
         }
     }
@@ -3295,7 +3553,7 @@ extension AppModel {
             _ = try await subsonicRequest(
                 account: account, store: store, path: "rest/updatePlaylist.view",
                 parameters: parameters)
-        case .jellyfin:
+        case .jellyfin, .emby:
             let session = try await jellyfinSession(account: account, store: store)
             _ = try await jellyfinRequest(
                 account: account, store: store, method: "POST",
@@ -3304,7 +3562,21 @@ extension AppModel {
                     URLQueryItem(name: "Ids", value: trackIDs.joined(separator: ",")),
                     URLQueryItem(name: "UserId", value: session.userID)
                 ], session: session)
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await feiniu.addToPlaylist(
+                playlistID: playlist.sourcePlaylistID, trackIDs: trackIDs)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await songloft.addToPlaylist(
+                playlistID: playlist.sourcePlaylistID, trackIDs: trackIDs)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             throw MusicSourceError.unsupportedTrack
         }
     }
@@ -3321,7 +3593,7 @@ extension AppModel {
                     URLQueryItem(name: "playlistId", value: playlist.sourcePlaylistID),
                     URLQueryItem(name: "songIndexToRemove", value: String(index))
                 ])
-        case .jellyfin:
+        case .jellyfin, .emby:
             let session = try await jellyfinSession(account: account, store: store)
             let result = try await jellyfinRequest(
                 account: account, store: store, method: "GET",
@@ -3337,7 +3609,19 @@ extension AppModel {
                 account: account, store: store, method: "DELETE",
                 path: "Playlists/\(playlist.sourcePlaylistID)/Items",
                 query: [URLQueryItem(name: "EntryIds", value: entryID)])
-        case .plex, .smb, .nfs:
+        case .feiniu:
+            let source = try await serverSource(account: account, store: store)
+            guard let feiniu = source as? FeiniuMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await feiniu.removeFromPlaylist(playlist, index: index)
+        case .songloft:
+            let source = try await serverSource(account: account, store: store)
+            guard let songloft = source as? SongloftMusicSource else {
+                throw MusicSourceError.unsupportedTrack
+            }
+            try await songloft.removeFromPlaylist(playlist, index: index)
+        case .plex, .smb, .nfs, .audiobookshelf, .appleMusic:
             throw MusicSourceError.unsupportedTrack
         }
     }

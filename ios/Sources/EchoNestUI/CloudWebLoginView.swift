@@ -15,33 +15,22 @@ import WebKit
 
 struct CloudWebLoginConfig {
     let loginURL: URL
-    /// 抓取 Cookie 的域名后缀（native 五家）。
+    /// 抓取 Cookie 的域名后缀（native 直连各家）。
     let cookieDomainSuffixes: [String]
     /// 必须出现的 Cookie 名分组：每组至少命中一个才算登录成功。
     let requiredCookieGroups: [[String]]
-    /// 当前地址包含任一片段也算登录成功（天翼）。
+    /// 当前地址包含任一片段也算登录成功。
     let successURLFragments: [String]
     /// 阿里：登录后从 localStorage 读 refresh_token 的脚本。
     let tokenScript: String?
     /// 是否自动抓取凭证（WebDAV 类为 false，只打开网页）。
     let capturesCredential: Bool
-    /// 桌面版页面（天翼/115 无移动版）按此宽度缩放整页适配屏幕。
+    /// 桌面版页面（115 无移动版）按此宽度缩放整页适配屏幕。
     var desktopViewportWidth: Int? = nil
     let note: String
-    /// 桌面 UA：天翼/阿里/115 的登录态只在桌面版成立（见各配置注释），
+    /// 桌面 UA：阿里/115 的登录态只在桌面版成立（见各配置注释），
     /// 移动 UA 会落 H5 版，抓到的凭证和桌面接口对不上。
     var usesDesktopUserAgent = false
-    /// 只抓这些名字的 Cookie（天翼只认 COOKIE_LOGIN_USER，整段拍平
-    /// 发送会带上其他子域的跟踪 Cookie，接口直接回 HTTP 400）。
-    var captureCookieNames: [String]? = nil
-    /// 手动点「登录好了，获取」也必须命中 requiredCookieGroups
-    /// （天翼没拿到桌面会话时抓了也连不上，不如等跳转完成）。
-    var manualRequiresGroups = false
-    /// 登录后先在登录网页内同通道调一次接口验证再抓取（天翼）：
-    /// 会话绑登录 IP，网页内 fetch 与登录同出口，通了说明 Cookie
-    /// 本身没问题；没通（还在跳转/会话没绑好）不抓、继续等，
-    /// 避免抓到半成品 Cookie 出去怎么试都对不上。
-    var webViewValidationURL: URL? = nil
 
     static func config(for preset: CloudDrivePreset,
                        serverText: String) -> CloudWebLoginConfig? {
@@ -107,25 +96,51 @@ struct CloudWebLoginConfig {
                 desktopViewportWidth: 1280,
                 note: "登录 115 后会自动获取 Cookie 并连接，不用手填。115 对多端登录敏感，可能挤掉其他网页登录。",
                 usesDesktopUserAgent: true)
-        case "cloud189-direct":
+        case "guangya-direct":
             return CloudWebLoginConfig(
-                // 桌面版登录入口（公开实现同款）：走统一登录后跳回
-                // cloud.189.cn 建立桌面会话 COOKIE_LOGIN_USER。
-                // 移动 UA 登录落 H5 版只种 SSON，桌面接口不认，
-                // listFiles 直接回 HTTP 400 InvalidSessionKey
-                // （cookieUserSession is null，已实测）。
-                loginURL: URL(string: "https://cloud.189.cn/api/portal/loginUrl.action?redirectURL=https%3A%2F%2Fcloud.189.cn%2Fmain.action")!,
-                cookieDomainSuffixes: ["189.cn"],
-                requiredCookieGroups: [["COOKIE_LOGIN_USER"]],
+                loginURL: URL(string: "https://www.guangyapan.com/")!,
+                cookieDomainSuffixes: ["guangyapan.com"],
+                requiredCookieGroups: [],
                 successURLFragments: [],
-                tokenScript: nil,
+                // 登录后 localStorage 里扫 access_token/refresh_token，
+                // 两段换行拼回（refresh 可空）。
+                tokenScript: "(function(){try{var access='',refresh='';"
+                    + "function find(o,d){if(!o||d>4||typeof o!=='object')return;"
+                    + "if(!access&&(o.access_token||o.accessToken))access=o.access_token||o.accessToken;"
+                    + "if(!refresh&&(o.refresh_token||o.refreshToken))refresh=o.refresh_token||o.refreshToken;"
+                    + "for(var k in o)find(o[k],d+1);}"
+                    + "var stores=[localStorage,sessionStorage];"
+                    + "for(var s=0;s<stores.length;s++){"
+                    + "for(var i=0;i<stores[s].length;i++){"
+                    + "var v=stores[s].getItem(stores[s].key(i));if(!v)continue;"
+                    + "try{find(JSON.parse(v),0);}catch(e){}}}"
+                    + "if(!access)return '';"
+                    + "return refresh?access+'\\n'+refresh:access;"
+                    + "}catch(e){return '';}})()",
                 capturesCredential: true,
                 desktopViewportWidth: 1280,
-                note: "登录天翼云盘后会自动获取 Cookie 并连接，不用手填。登录后等页面跳转完成再获取。",
-                usesDesktopUserAgent: true,
-                captureCookieNames: ["COOKIE_LOGIN_USER"],
-                manualRequiresGroups: true,
-                webViewValidationURL: URL(string: "https://cloud.189.cn/api/open/file/listFiles.action?folderId=-11&pageNum=1&pageSize=1&mediaType=0&iconOption=5&orderBy=lastOpTime&descending=true")!)
+                note: "登录光鸭云盘后会自动获取 token 并连接，不用手填。",
+                usesDesktopUserAgent: true)
+        case "pan123-direct":
+            return CloudWebLoginConfig(
+                loginURL: URL(string: "https://yun.123pan.com/")!,
+                cookieDomainSuffixes: ["123pan.com"],
+                requiredCookieGroups: [],
+                successURLFragments: [],
+                // 登录后 localStorage 里扫 token（JWT 形如三段点分）。
+                tokenScript: "(function(){try{var found='';"
+                    + "function scan(v){if(found||!v)return;"
+                    + "var m=String(v).match(/eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+/);"
+                    + "if(m)found=m[0];}"
+                    + "var stores=[localStorage,sessionStorage];"
+                    + "for(var s=0;s<stores.length;s++){"
+                    + "for(var i=0;i<stores[s].length;i++){"
+                    + "scan(stores[s].getItem(stores[s].key(i)));}}"
+                    + "return found;}catch(e){return '';}})()",
+                capturesCredential: true,
+                desktopViewportWidth: 1280,
+                note: "登录 123 网盘后会自动获取 token 并连接；也可以直接填手机号/邮箱和密码连接。",
+                usesDesktopUserAgent: true)
         case "jianguoyun":
             return CloudWebLoginConfig(
                 loginURL: URL(string: "https://www.jianguoyun.com/")!,
@@ -165,10 +180,6 @@ struct CloudWebLoginView: View {
     @StateObject private var session = CloudWebLoginSession()
     @State private var status = "在下面登录，登录成功后自动获取…"
     @State private var captured = false
-    /// 天翼 Cookie 跳转过程中会轮换，要求连续两次检测值不变才抓。
-    @State private var stableHeader = ""
-    @State private var stableCount = 0
-    @State private var validationAttempts = 0
 
     var body: some View {
         NavigationStack {
@@ -270,17 +281,13 @@ struct CloudWebLoginView: View {
             // 手动点「登录好了，获取」是用户确认已登录：只要有该域名
             // Cookie 就直接抓整段去连接验证，不再被检测条件挡住
             // （各家 Cookie 名/跳转页会变，自动检测漏了还有这条路）。
-            // 天翼例外：没拿到 COOKIE_LOGIN_USER 抓了也连不上，
-            // 手动也要等桌面会话建立。
-            let manualOK = manual && (!config.manualRequiresGroups || groupsOK)
+            let manualOK = manual
             if !relevant.isEmpty && (groupsOK || urlOK || manualOK) {
                 // 同名 Cookie 多个域名时优先更具体的域名
-                // （cloud.189.cn > 189.cn），值含非法头字符的丢弃，
+                // 值含非法头字符的丢弃，
                 // 否则整段 Cookie 头会让服务器回 HTTP 400。
                 var byName: [String: (domain: String, value: String)] = [:]
                 for cookie in relevant {
-                    if let only = config.captureCookieNames,
-                       !only.contains(cookie.name) { continue }
                     let value = cookie.value
                     if value.isEmpty || value.contains(";")
                         || value.unicodeScalars.contains(where: {
@@ -296,14 +303,6 @@ struct CloudWebLoginView: View {
                     .map { "\($0)=\(byName[$0]?.value ?? "")" }
                     .joined(separator: "; ")
                 if !header.isEmpty {
-                    if let validationURL = config.webViewValidationURL {
-                        if await validateInWebView(
-                            webView: webView, url: validationURL,
-                            header: header, manual: manual) {
-                            finish(with: header)
-                        }
-                        return
-                    }
                     finish(with: header)
                     return
                 }
@@ -312,59 +311,6 @@ struct CloudWebLoginView: View {
         if manual {
             status = "还没检测到登录成功，登录完再点获取，或等自动检测。"
         }
-    }
-
-    /// 天翼同通道验证：Cookie 值先稳定（连续两次不变、页面已跳回
-    /// cloud.189.cn），再在登录网页内 fetch 一次列表接口。网页内
-    /// 通了才抓取；回 check ip 说明会话还没绑到当前出口，继续等
-    /// 跳转/轮换，不把半成品抓出去。验证本身失败（网络等）重试
-    /// 两次后放行，出去后接口双栈还会再试。
-    private func validateInWebView(webView: WKWebView, url: URL,
-                                   header: String,
-                                   manual: Bool) async -> Bool {
-        if header == stableHeader {
-            stableCount += 1
-        } else {
-            stableHeader = header
-            stableCount = 1
-            validationAttempts = 0
-        }
-        guard webView.url?.host == url.host else {
-            status = "已登录，等页面跳转完成…"
-            return false
-        }
-        if !manual && stableCount < 2 {
-            status = "已登录，正在确认登录状态…"
-            return false
-        }
-        let script = "const r = await fetch(validationURL, "
-            + "{credentials: 'include', "
-            + "headers: {'Accept': 'application/json'}});"
-            + "return (await r.text()).slice(0, 2000);"
-        let text: String
-        do {
-            let result = try await webView.callAsyncJavaScript(
-                script, arguments: ["validationURL": url.absoluteString],
-                in: nil, contentWorld: .page)
-            text = result as? String ?? ""
-        } catch {
-            validationAttempts += 1
-            if validationAttempts >= 2 { return true }
-            status = "已登录，正在确认登录状态…"
-            return false
-        }
-        if text.lowercased().contains("check ip")
-            || text.contains("InvalidSessionKey") {
-            validationAttempts += 1
-            if validationAttempts >= 4 {
-                // 网页内都对不上：多半会话绑的是别的出口，放行
-                // 让接口层双栈+刷新再试，不在这里死等。
-                return true
-            }
-            status = "登录状态还没稳定，等几秒自动重试…"
-            return false
-        }
-        return true
     }
 
     private func finish(with credential: String) {
@@ -421,7 +367,7 @@ private func makeCloudWebView(session: CloudWebLoginSession,
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     if let width = desktopViewportWidth {
-        // 天翼/115 只有桌面版登录页：注入 viewport 按桌面宽度整页
+        // 115 只有桌面版登录页：注入 viewport 按桌面宽度整页
         // 缩放适配屏幕，不再截断右侧登录框；双指可放大。
         let script = WKUserScript(
             source: "(function(){var m=document.querySelector('meta[name=viewport]');"
@@ -432,7 +378,7 @@ private func makeCloudWebView(session: CloudWebLoginSession,
         configuration.userContentController.addUserScript(script)
     }
     let webView = WKWebView(frame: .zero, configuration: configuration)
-    // 百度走移动版登录页；天翼/阿里/夸克/115 必须桌面 UA：
+    // 百度走移动版登录页；阿里/夸克/115 必须桌面 UA：
     // 移动 UA 分别落 H5 版、引导下载 App、推广页，登录态与
     // 接口对不上。桌面版页面靠上面的 viewport 缩放适配。
     webView.customUserAgent = usesDesktopUserAgent

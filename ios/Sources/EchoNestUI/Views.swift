@@ -5392,7 +5392,23 @@ struct SourcesSettingsView: View {
                     Toggle("主页按服务器分区", isOn: $model.groupHomeByServer)
                 }
                 Text(model.serverStatus).font(.footnote).foregroundStyle(.secondary)
-                Text("可添加多台服务器同时在线（Subsonic / Navidrome / Jellyfin 原生协议），曲库和搜索合并，歌曲会标记来自哪台；资料库里每台也有单独入口。")
+                Text("可添加多台服务器同时在线（Subsonic / Navidrome / Jellyfin / Emby / 飞牛音乐 / Songloft / Audiobookshelf），曲库和搜索合并，歌曲会标记来自哪台；资料库里每台也有单独入口。飞牛音乐走 fnOS 私有接口，非官方，可能随系统更新失效。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Apple Music") {
+                HStack {
+                    Label("Apple Music", systemImage: "music.note")
+                    Spacer()
+                    Text(model.appleMusicStatus)
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+                Button {
+                    Task { await model.authorizeAppleMusic() }
+                } label: {
+                    Label("授权 Apple Music", systemImage: "checkmark.shield")
+                }
+                Text("授权后可搜订阅曲库、播资料库和订阅歌曲，进同一套曲库/搜索/队列。播放走系统播放器，均衡器、淡入淡出、倍速对 Apple Music 歌曲不生效。需要 Apple Music 订阅（无订阅只能播资料库已有歌曲）。注意：自签安装可能缺 MusicKit entitlement，授权或播放会失败，那是签名限制不是账号问题。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section("云盘") {
@@ -5433,7 +5449,7 @@ struct SourcesSettingsView: View {
                 Button { activeSheet = .addCloud } label: {
                     Label("添加云盘", systemImage: "plus.circle")
                 }
-                Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可在 App 内登录自动获取凭证私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
+                Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、光鸭云盘、123 网盘可在 App 内登录自动获取凭证私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
@@ -5480,12 +5496,28 @@ struct AddServerView: View {
     @State private var password = ""
     @State private var kind: ServerKind = .subsonic
     @State private var connecting = false
+    private var serverHint: String {
+        switch kind {
+        case .feiniu:
+            return "飞牛音乐：地址填 fnOS 地址，如 http://192.168.1.10:5666（https 5667），账号密码填 fnOS 账号。走私有接口非官方，可能随 fnOS 更新失效。FN ID 中继地址（https://xxx.fnos.net）也能填。"
+        case .emby:
+            return "Emby：地址 http://IP:8096，账号密码填 Emby 账号（无密码可留空）。"
+        case .songloft:
+            return "Songloft：地址 http://IP:58091，账号密码填 Songloft 账号（默认 admin/admin）。"
+        case .audiobookshelf:
+            return "Audiobookshelf：地址 http://IP:13378，账号密码填 Audiobookshelf 账号。有声书按专辑、音频文件按曲目进曲库。"
+        case .jellyfin:
+            return "Jellyfin：地址 http://IP:8096，账号密码填 Jellyfin 账号（无密码可留空）。"
+        default:
+            return "可添加多台同时在线。Plex：地址 http://IP:32400，密码栏填 X-Plex-Token。SMB：地址 http://IP/共享名。NFS：地址 http://IP/导出路径，用户名随便填。密码只存在钥匙串。"
+        }
+    }
     var body: some View {
         NavigationStack {
             Form {
                 Section("服务器") {
                     Picker("类型", selection: $kind) {
-                        ForEach(ServerKind.allCases, id: \.self) { item in
+                        ForEach(ServerKind.allCases.filter { $0 != .appleMusic }, id: \.self) { item in
                             Text(item.displayName).tag(item)
                         }
                     }
@@ -5504,7 +5536,7 @@ struct AddServerView: View {
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
-                    SecureField(kind == .jellyfin ? "密码（无密码账号可留空）" : "密码",
+                    SecureField(kind == .jellyfin || kind == .emby ? "密码（无密码账号可留空）" : "密码",
                                 text: $password)
                         .textContentType(.password)
                 }
@@ -5527,7 +5559,7 @@ struct AddServerView: View {
                         }
                     }
                     .disabled(connecting || urlText.isEmpty || username.isEmpty)
-                    Text("可添加多台同时在线。Plex：地址 http://IP:32400，密码栏填 X-Plex-Token。SMB：地址 http://IP/共享名。NFS：地址 http://IP/导出路径，用户名随便填。密码只存在钥匙串。")
+                    Text(serverHint)
                         .font(.footnote).foregroundStyle(.secondary)
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)
