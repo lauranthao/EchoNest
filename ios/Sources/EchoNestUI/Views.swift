@@ -1033,14 +1033,22 @@ struct LibraryView: View {
                     NavigationLink { FavoritesListView(model: model) } label: {
                         browseRow("heart", "我喜欢", count: model.favorites.count)
                     }
-                    if model.hasWebDAV {
-                        NavigationLink { WebDAVBrowserView(model: model, path: "", title: "云盘") } label: {
+                    ForEach(model.cloudAccounts) { account in
+                        NavigationLink {
+                            WebDAVBrowserView(model: model, accountID: account.id,
+                                              path: "", title: account.name)
+                        } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "cloud").foregroundStyle(.tint).frame(width: 28)
-                                Text("云盘")
+                                Text(account.name)
                                 Spacer()
-                                Text("WebDAV").foregroundStyle(.secondary)
+                                Text(account.preset.name).foregroundStyle(.secondary)
                             }
+                        }
+                    }
+                    if !model.cloudTracks.isEmpty {
+                        NavigationLink { CloudTracksView(model: model) } label: {
+                            browseRow("cloud.fill", "云盘歌曲", count: model.cloudTracks.count)
                         }
                     }
                 }
@@ -1084,8 +1092,25 @@ struct LibraryView: View {
     }
 }
 
+struct CloudTracksView: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        List {
+            ForEach(model.cloudTracks) { track in
+                TrackRow(model: model, track: track,
+                         isCurrent: track.id == model.currentTrack?.id) {
+                    Task { await model.play(track, in: model.cloudTracks) }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle("云盘歌曲")
+    }
+}
+
 struct WebDAVBrowserView: View {
     @ObservedObject var model: AppModel
+    let accountID: String
     let path: String
     let title: String
     @State private var entries: [WebDAVEntry] = []
@@ -1103,7 +1128,7 @@ struct WebDAVBrowserView: View {
             ForEach(entries) { entry in
                 if entry.isDirectory {
                     NavigationLink {
-                        WebDAVBrowserView(model: model, path: entry.path, title: entry.name)
+                        WebDAVBrowserView(model: model, accountID: accountID, path: entry.path, title: entry.name)
                     } label: {
                         Label(entry.name, systemImage: "folder")
                     }
@@ -1131,10 +1156,10 @@ struct WebDAVBrowserView: View {
         }
         .task {
             do {
-                entries = try await model.webdavList(path: path)
+                entries = try await model.cloudList(accountID: accountID, path: path)
                 for entry in entries where !entry.isDirectory
                     && WebDAVMusicSource.isAudio(entry.name) {
-                    if let track = await model.webdavTrack(for: entry) {
+                    if let track = await model.cloudTrack(accountID: accountID, entry: entry) {
                         tracks[entry.path] = track
                     }
                 }
@@ -1242,7 +1267,8 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
-    @State private var webdavPassword = ""
+    @State private var addingCloud = false
+    @State private var pickingAccount: CloudAccount?
     var body: some View {
         NavigationStack {
             Form {
@@ -1260,7 +1286,9 @@ struct SettingsView: View {
                     HStack {
                         Label("云盘", systemImage: "cloud")
                         Spacer()
-                        Text(model.hasWebDAV ? "已连接" : "未连接").foregroundStyle(.secondary)
+                        Text(model.cloudAccounts.isEmpty ? "未连接"
+                             : "\(model.cloudAccounts.count) 个 · \(model.cloudTracks.count) 首")
+                            .foregroundStyle(.secondary)
                     }
                     Text("本地和服务器共用同一套界面、搜索和播放队列。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1297,38 +1325,37 @@ struct SettingsView: View {
                     }
                     Text(model.serverStatus).font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("云盘（WebDAV）") {
-                    TextField("https://dav.example.com/dav 或 http://192.168.1.10:5005",
-                              text: $model.webdavURLText)
-                        .textContentType(.URL)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    TextField("账号", text: $model.webdavUsernameText)
-                        .textContentType(.username)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    SecureField("密码 / 应用密码", text: $webdavPassword)
-                        .textContentType(.password)
-                    Button("保存并测试连接") {
-                        Task {
-                            await model.saveAndTestWebDAV(password: webdavPassword)
-                            webdavPassword = ""
+                Section("云盘") {
+                    ForEach(model.cloudAccounts) { account in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label(account.name, systemImage: "cloud")
+                                Spacer()
+                                if model.scanningAccountID == account.id {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("\(account.lastScanCount) 首")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text("\(account.preset.name) · \(account.baseURL?.host ?? "") · 目录 \(account.selectedRoots.count) 个")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            HStack(spacing: 16) {
+                                Button("选择目录") { pickingAccount = account }
+                                Button("重新扫描") {
+                                    Task { await model.scanCloudAccount(account.id) }
+                                }
+                                Button("删除", role: .destructive) {
+                                    Task { await model.deleteCloudAccount(account) }
+                                }
+                            }
+                            .font(.footnote)
                         }
                     }
-                    .disabled(model.webdavURLText.isEmpty
-                              || model.webdavUsernameText.isEmpty || webdavPassword.isEmpty)
-                    if model.hasWebDAV {
-                        Button("删除云盘", role: .destructive) {
-                            Task { await model.deleteWebDAV() }
-                        }
+                    Button { addingCloud = true } label: {
+                        Label("添加云盘", systemImage: "plus.circle")
                     }
-                    Text(model.webdavStatus).font(.footnote).foregroundStyle(.secondary)
-                    Text("支持坚果云、Nextcloud、群晖、AList 等 WebDAV。连上后在资料库「云盘」里浏览目录，搜索也会搜云盘文件名。")
+                    Text("坚果云、Nextcloud、群晖、AList 直连；阿里云盘、百度网盘、OneDrive、Google Drive 官方没有 WebDAV，经 AList 桥接后添加。连上后选目录，只扫选的目录进曲库和搜索。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("播放") {
@@ -1347,7 +1374,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 8").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 9").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
@@ -1359,7 +1386,234 @@ struct SettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .sheet(isPresented: $addingCloud) {
+                AddCloudView(model: model)
+            }
+            .sheet(item: $pickingAccount) { account in
+                CloudDirectoryPickerView(model: model, account: account)
+            }
         }
+    }
+}
+
+
+// MARK: - 添加云盘 / 选目录
+
+struct AddCloudView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var preset = CloudDrivePreset.all[0]
+    @State private var name = ""
+    @State private var serverText = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var allowSelfSigned = false
+    @State private var connecting = false
+    @State private var createdAccount: CloudAccount?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("云盘类型") {
+                    Picker("类型", selection: $preset) {
+                        ForEach(CloudDrivePreset.all) { item in
+                            Text("\(item.name)（\(supportText(item.support))）").tag(item)
+                        }
+                    }
+                    Text(preset.hint).font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("连接") {
+                    TextField("名称（可空）", text: $name)
+                    if preset.fixedURL == nil {
+                        TextField(preset.urlPlaceholder ?? "https://dav.example.com/dav/",
+                                  text: $serverText)
+                            .textContentType(.URL)
+                            #if os(iOS)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                    } else {
+                        HStack {
+                            Text("地址")
+                            Spacer()
+                            Text(preset.fixedURL ?? "").foregroundStyle(.secondary)
+                                .font(.footnote)
+                        }
+                    }
+                    TextField(preset.usernameHint, text: $username)
+                        .textContentType(.username)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField(preset.passwordHint, text: $password)
+                        .textContentType(.password)
+                    Toggle("允许自签证书", isOn: $allowSelfSigned)
+                    if allowSelfSigned {
+                        Text("只对这个云盘的主机放行自签 https 证书。确认是自己的服务器再打开；自签云盘播放时整首下载到缓存再播。")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                }
+                if let error = model.errorMessage {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
+                Section {
+                    Button {
+                        connecting = true
+                        Task {
+                            let account = await model.addCloudAccount(
+                                preset: preset, name: name, serverText: serverText,
+                                username: username, password: password,
+                                allowSelfSigned: allowSelfSigned)
+                            connecting = false
+                            if let account { createdAccount = account }
+                        }
+                    } label: {
+                        if connecting {
+                            HStack { ProgressView(); Text("正在连接…") }
+                        } else {
+                            Text("连接并选择目录")
+                        }
+                    }
+                    .disabled(connecting || username.isEmpty || password.isEmpty
+                              || (preset.fixedURL == nil && serverText.isEmpty))
+                }
+            }
+            .navigationTitle("添加云盘")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .sheet(item: $createdAccount) { account in
+                CloudDirectoryPickerView(model: model, account: account) {
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private func supportText(_ support: CloudDriveSupport) -> String {
+        switch support {
+        case .direct: return "直连"
+        case .bridge: return "桥接"
+        case .unsupported: return "暂不支持"
+        }
+    }
+}
+
+/// 选目录：可多选，只扫选的目录。浏览子目录时选择状态不丢。
+struct CloudDirectoryPickerView: View {
+    @ObservedObject var model: AppModel
+    let account: CloudAccount
+    var onDone: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<String> = []
+    @State private var loaded = false
+
+    var body: some View {
+        NavigationStack {
+            CloudDirectoryListView(model: model, accountID: account.id,
+                                   path: "", title: account.name,
+                                   selected: $selected)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(selected.isEmpty ? "先选目录" : "完成并扫描（\(selected.count)）") {
+                            Task {
+                                await model.setCloudRoots(Array(selected), for: account.id)
+                                dismiss()
+                                onDone?()
+                            }
+                        }
+                        .disabled(selected.isEmpty)
+                    }
+                }
+        }
+        .onAppear {
+            if !loaded {
+                loaded = true
+                selected = Set(account.selectedRoots)
+            }
+        }
+    }
+}
+
+struct CloudDirectoryListView: View {
+    @ObservedObject var model: AppModel
+    let accountID: String
+    let path: String
+    let title: String
+    @Binding var selected: Set<String>
+    @State private var entries: [WebDAVEntry] = []
+    @State private var loading = true
+    @State private var errorText: String?
+
+    var body: some View {
+        List {
+            Section {
+                Button {
+                    toggle(path)
+                } label: {
+                    HStack {
+                        Image(systemName: selected.contains(path)
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected.contains(path) ? .tint : .secondary)
+                        Text(path.isEmpty ? "整个云盘" : "选此目录（\(title)）")
+                    }
+                }
+            } footer: {
+                Text("勾选要加入曲库的目录，可多选；只扫描选的目录。选了上级目录就不用再选它的子目录。")
+            }
+            Section("子目录") {
+                ForEach(entries.filter(\.isDirectory)) { entry in
+                    HStack {
+                        Button {
+                            toggle(entry.path)
+                        } label: {
+                            Image(systemName: selected.contains(entry.path)
+                                  ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected.contains(entry.path)
+                                                 ? .tint : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        NavigationLink {
+                            CloudDirectoryListView(model: model, accountID: accountID,
+                                                   path: entry.path, title: entry.name,
+                                                   selected: $selected)
+                        } label: {
+                            Label(entry.name, systemImage: "folder")
+                        }
+                    }
+                }
+                if !loading && entries.filter(\.isDirectory).isEmpty {
+                    Text("没有子目录").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle(title)
+        .overlay {
+            if loading { ProgressView("正在打开云盘…") }
+            else if let errorText {
+                EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+            }
+        }
+        .task {
+            do {
+                entries = try await model.cloudList(accountID: accountID, path: path)
+            } catch {
+                errorText = AppModel.humanError(error)
+            }
+            loading = false
+        }
+    }
+
+    private func toggle(_ path: String) {
+        if selected.contains(path) { selected.remove(path) }
+        else { selected.insert(path) }
     }
 }
 

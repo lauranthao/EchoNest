@@ -18,21 +18,36 @@ public struct WebDAVEntry: Equatable, Sendable, Identifiable {
 }
 
 public actor WebDAVMusicSource: MusicSource {
-    public nonisolated let id = "webdav"
+    public nonisolated let id: String
     private let baseURL: URL
     private let username: String
     private let password: String
+    private let allowSelfSigned: Bool
     private var digestChallenge: [String: String]?
     private var listingCache: [String: [WebDAVEntry]] = [:]
+    /// 选定目录扫描出的本地索引；搜索只查索引，不实时全盘爬。
+    private var indexTracks: [Track] = []
+    private let session: URLSession
 
     public static let audioExtensions: Set<String> = [
         "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "m4b", "caf"
     ]
 
-    public init(baseURL: URL, username: String, password: String) {
+    public init(baseURL: URL, username: String, password: String,
+                sourceID: String = "webdav", allowSelfSigned: Bool = false) {
+        self.id = sourceID
         self.baseURL = baseURL
         self.username = username
         self.password = password
+        self.allowSelfSigned = allowSelfSigned
+        if allowSelfSigned, let host = baseURL.host {
+            // 用户显式开启才接受该主机的自签证书，其他主机照常校验。
+            session = URLSession(configuration: .default,
+                                 delegate: SelfSignedDelegate(host: host),
+                                 delegateQueue: nil)
+        } else {
+            session = .shared
+        }
     }
 
     // MARK: - MusicSource
@@ -40,29 +55,78 @@ public actor WebDAVMusicSource: MusicSource {
     public func ping() async throws { _ = try await list(path: "") }
 
     public func search(_ query: String) async throws -> [Track] {
+        Self.filterIndex(indexTracks, query: query)
+    }
+
+    static func filterIndex(_ tracks: [Track], query: String) -> [Track] {
         let needle = query.lowercased()
+        guard !needle.isEmpty else { return [] }
+        return tracks.filter {
+            $0.title.lowercased().contains(needle)
+                || $0.artist.lowercased().contains(needle)
+                || ($0.album?.lowercased().contains(needle) ?? false)
+        }
+    }
+
+    public func setIndex(_ tracks: [Track]) { indexTracks = tracks }
+    public var indexedTracks: [Track] { indexTracks }
+
+    /// 递归扫描选定目录建索引。只扫选的目录；目录/歌曲数有上限防爆，
+    /// 单个目录失败跳过不拖垮整批。
+    @discardableResult
+    public func scan(roots: [String]) async -> [Track] {
+        let normalized = CloudAccount.normalizedRoots(roots)
         var found: [Track] = []
-        var queue: [(path: String, depth: Int)] = [("", 0)]
+        var seenPaths = Set<String>()
+        var queue: [(path: String, depth: Int)] = normalized.map { ($0, 0) }
         var visited = 0
-        while !queue.isEmpty && visited < 300 && found.count < 200 {
+        while !queue.isEmpty && visited < 2000 && found.count < 10000 {
             let (path, depth) = queue.removeFirst()
             visited += 1
-            guard let entries = try? await list(path: path) else { continue }
+            guard let entries = try? await refresh(path: path) else { continue }
             for entry in entries {
                 if entry.isDirectory {
-                    if depth < 4 { queue.append((entry.path, depth + 1)) }
-                } else if Self.isAudio(entry.name),
-                          entry.name.lowercased().contains(needle) {
+                    if depth < 8 { queue.append((entry.path, depth + 1)) }
+                } else if Self.isAudio(entry.name), seenPaths.insert(entry.path).inserted {
                     found.append(track(for: entry))
                 }
             }
         }
+        found.sort {
+            ($0.artist.lowercased(), $0.album ?? "", $0.title.lowercased())
+                < ($1.artist.lowercased(), $1.album ?? "", $1.title.lowercased())
+        }
+        indexTracks = found
         return found
     }
 
     public func streamURL(for track: Track) async throws -> URL {
         guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
+        if allowSelfSigned {
+            // AVPlayer 不接受自签证书：整首下到缓存再播本地文件。
+            return try await cachedDownload(for: track)
+        }
         return url(forPath: track.sourceTrackID)
+    }
+
+    public func downloadData(for track: Track) async throws -> Data {
+        guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
+        return try await get(path: track.sourceTrackID)
+    }
+
+    private func cachedDownload(for track: Track) async throws -> URL {
+        let ext = (track.sourceTrackID as NSString).pathExtension
+        var hash: UInt64 = 1469598103934665603
+        for byte in track.id.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        let name = String(hash, radix: 16) + (ext.isEmpty ? "" : ".\(ext)")
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("echonest-cloud", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: file.path) { return file }
+        let data = try await downloadData(for: track)
+        try data.write(to: file, options: .atomic)
+        return file
     }
 
     public func streamHeaders(for track: Track) async -> [String: String] {
@@ -75,7 +139,7 @@ public actor WebDAVMusicSource: MusicSource {
         guard let data = try? await get(path: lrcPath),
               let text = String(data: data, encoding: .utf8)
                 ?? String(data: data, encoding: .utf16) else { return nil }
-        let lyrics = Lyrics.parse(text)
+        let lyrics = LyricsParser.parse(text)
         return lyrics.lines.isEmpty ? nil : lyrics
     }
 
@@ -150,33 +214,47 @@ public actor WebDAVMusicSource: MusicSource {
     private func request(method: String, path: String,
                          headers: [String: String] = [:],
                          body: Data? = nil) async throws -> (Data, HTTPURLResponse) {
-        let url = url(forPath: path)
-        for attempt in 0..<2 {
-            var req = URLRequest(url: url)
-            req.httpMethod = method
-            req.timeoutInterval = 20
-            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-            if let auth = await authorizationHeader(method: method, uri: url.path) {
-                req.setValue(auth, forHTTPHeaderField: "Authorization")
-            }
-            req.httpBody = body
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                throw MusicSourceError.serverUnavailable
-            }
-            if http.statusCode == 401 {
-                // 服务器要 Digest：记下挑战，重试一次
-                if attempt == 0,
-                   let header = http.value(forHTTPHeaderField: "WWW-Authenticate"),
-                   let challenge = Self.parseDigestChallenge(header) {
-                    digestChallenge = challenge
-                    continue
+        var url = url(forPath: path)
+        var redirects = 0
+        while true {
+            var digestRetried = false
+            while true {
+                var req = URLRequest(url: url)
+                req.httpMethod = method
+                req.timeoutInterval = 20
+                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                if let auth = await authorizationHeader(method: method, uri: url.path) {
+                    req.setValue(auth, forHTTPHeaderField: "Authorization")
                 }
-                throw MusicSourceError.unauthorized
+                req.httpBody = body
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw MusicSourceError.serverUnavailable
+                }
+                if http.statusCode == 401 {
+                    // 服务器要 Digest：记下挑战，重试一次
+                    if !digestRetried,
+                       let header = http.value(forHTTPHeaderField: "WWW-Authenticate"),
+                       let challenge = Self.parseDigestChallenge(header) {
+                        digestChallenge = challenge
+                        digestRetried = true
+                        continue
+                    }
+                    throw MusicSourceError.unauthorized
+                }
+                // PROPFIND 等方法的重定向 URLSession 不自动跟（会改方法/丢 body），
+                // 手动跟：保留方法与 body，鉴权头按新地址重算。
+                if [301, 302, 307, 308].contains(http.statusCode),
+                   let location = http.value(forHTTPHeaderField: "Location"),
+                   let next = URL(string: location, relativeTo: url)?.absoluteURL,
+                   redirects < 3 {
+                    url = next
+                    redirects += 1
+                    break
+                }
+                return (data, http)
             }
-            return (data, http)
         }
-        throw MusicSourceError.unauthorized
     }
 
     private func get(path: String) async throws -> Data {
@@ -335,5 +413,24 @@ private final class MultistatusParser: NSObject, XMLParserDelegate {
         default: break
         }
         text = ""
+    }
+}
+
+/// 只接受指定主机的自签证书（用户在添加云盘时显式开启）。
+private final class SelfSignedDelegate: NSObject, URLSessionDelegate {
+    private let host: String
+    init(host: String) { self.host = host }
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition,
+                                                  URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod
+                == NSURLAuthenticationMethodServerTrust,
+              challenge.protectionSpace.host == host,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
     }
 }

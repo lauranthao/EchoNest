@@ -43,6 +43,49 @@ final class WebDAVTests: XCTestCase {
         XCTAssertTrue(auth?.contains("response=") == true)
     }
 
+    func testPresetURLs() {
+        let nut = CloudDrivePreset.preset(id: "jianguoyun")
+        XCTAssertEqual(nut.resolvedURL(serverText: "", username: "a@b.com")?.absoluteString,
+                       "https://dav.jianguoyun.com/dav/")
+        let nc = CloudDrivePreset.preset(id: "nextcloud")
+        XCTAssertEqual(nc.resolvedURL(serverText: "cloud.example.com", username: "chen hao")?.absoluteString,
+                       "https://cloud.example.com/remote.php/dav/files/chen%20hao/")
+        let alist = CloudDrivePreset.preset(id: "alist")
+        XCTAssertEqual(alist.resolvedURL(serverText: "https://a.example.com/", username: "u")?.absoluteString,
+                       "https://a.example.com/dav/")
+        XCTAssertEqual(CloudDrivePreset.preset(id: "aliyundrive").support, .bridge)
+        XCTAssertEqual(CloudDrivePreset.preset(id: "onedrive").support, .bridge)
+    }
+
+    func testNormalizedRoots() {
+        XCTAssertEqual(CloudAccount.normalizedRoots(["music", "music/rock/", "podcast/"]),
+                       ["music/", "podcast/"])
+        XCTAssertEqual(CloudAccount.normalizedRoots(["", "music/"]), [""])
+        XCTAssertEqual(CloudAccount.normalizedRoots(["/a/", "a/"]), ["a/"])
+    }
+
+    func testLegacySourceID() {
+        let legacy = CloudAccount(id: "primary", presetID: "generic", name: "云盘",
+                                  baseURLString: "https://dav.example.com/", username: "u")
+        XCTAssertEqual(legacy.sourceID, "webdav")
+        XCTAssertEqual(legacy.credentialKey, "primary-webdav")
+        let other = CloudAccount(id: "abc", presetID: "alist", name: "AList",
+                                 baseURLString: "https://a.example.com/dav/", username: "u")
+        XCTAssertEqual(other.sourceID, "webdav:abc")
+    }
+
+    func testIndexFilter() {
+        let tracks = [
+            Track(sourceID: "webdav:x", sourceTrackID: "a.mp3", title: "晴天",
+                  artist: "周杰伦", album: "叶惠美"),
+            Track(sourceID: "webdav:x", sourceTrackID: "b.mp3", title: "夜曲",
+                  artist: "周杰伦", album: "十一月的萧邦"),
+        ]
+        XCTAssertEqual(WebDAVMusicSource.filterIndex(tracks, query: "晴天").count, 1)
+        XCTAssertEqual(WebDAVMusicSource.filterIndex(tracks, query: "周杰伦").count, 2)
+        XCTAssertEqual(WebDAVMusicSource.filterIndex(tracks, query: "萧邦").count, 1)
+    }
+
     func testAudioExtensions() {
         XCTAssertTrue(WebDAVMusicSource.isAudio("a.FLAC"))
         XCTAssertFalse(WebDAVMusicSource.isAudio("cover.jpg"))
