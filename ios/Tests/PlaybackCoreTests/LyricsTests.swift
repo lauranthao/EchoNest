@@ -76,4 +76,26 @@ final class LyricsTests: XCTestCase {
         )
         XCTAssertEqual(LyricsLoader.loadSidecar(forAudioURL: audioURL)?.lines.first?.text, "hello")
     }
+
+    func testRawTextRetainedForWordTimedFormats() {
+        let yrc = "[1000,2000](1000,500,0)你(1500,500,0)好"
+        let parsed = Lyrics.parseSyncedOrPlain(yrc)
+        XCTAssertEqual(parsed?.rawText, yrc)
+        let lrc = "[00:01.00]hello"
+        XCTAssertEqual(Lyrics.parseSyncedOrPlain(lrc)?.rawText, lrc)
+        XCTAssertEqual(Lyrics.plainText("hello")?.rawText, "hello")
+    }
+
+    func testWordTimedSidecarExtensions() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let audioURL = directory.appendingPathComponent("song.flac")
+        let yrc = "[1000,2000](1000,500,0)你(1500,500,0)好"
+        try yrc.write(
+            to: directory.appendingPathComponent("song.yrc"),
+            atomically: true, encoding: .utf8)
+        XCTAssertEqual(LyricsLoader.loadSidecar(forAudioURL: audioURL)?.rawText, yrc)
+    }
 }
