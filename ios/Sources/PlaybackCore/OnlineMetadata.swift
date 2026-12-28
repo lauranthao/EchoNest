@@ -1,19 +1,22 @@
 import Foundation
 
-/// 在线公开元数据候选：来自 iTunes Search、MusicBrainz 或 LRCLIB。
+/// 在线公开元数据候选：来自 iTunes Search、Deezer、MusicBrainz 或 LRCLIB。
 ///
 /// 候选只是「可供选择的结果」，不代表已确认与本地歌曲是同一版本。
-/// 自动采用前必须过 `OnlineMetadataService.strictMatch`；不严格匹配的
-/// 候选只留在列表里供用户手动选，绝不自动套用（防串版/串歌）。
+/// 自动采用前必须过 `OnlineMetadataService.autoMatchCandidate` 的分级
+/// 判定；判定不过的候选只留在列表里供用户手动选，绝不自动套用
+/// （防串版/串歌）。
 public struct MetadataCandidate: Codable, Equatable, Hashable, Identifiable, Sendable {
     public enum Source: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
         case iTunes
+        case deezer
         case musicBrainz
         case lrclib
 
         public var displayName: String {
             switch self {
             case .iTunes: return "iTunes"
+            case .deezer: return "Deezer"
             case .musicBrainz: return "MusicBrainz"
             case .lrclib: return "LRCLIB"
             }
@@ -125,15 +128,22 @@ public enum OnlineMetadataError: Error, Equatable, Sendable {
     case allSourcesFailed
 }
 
-/// 公开元数据服务：iTunes Search API（封面/专辑/时长）、
-/// MusicBrainz recording 搜索、LRCLIB 歌词。全部免密钥、只读。
+/// 公开元数据服务：iTunes Search（台区+美区，封面/专辑/时长）、
+/// Deezer 公开搜索（封面/专辑/时长）、MusicBrainz recording 搜索
+/// （封面走 Cover Art Archive）、LRCLIB 歌词。全部免密钥、只读。
+/// 只查 iTunes 默认区会漏掉大量华语歌（默认区曲库不全），所以双区并查。
 ///
-/// 严格匹配规则（自动采用的唯一标准）：
-/// - 歌手与歌名规范化后完全相等（大小写/重音/全半角/标点/空白差异不算，
-///   但 Live/Remix/feat. 等版本信息保留在比较里，不同版本不相等）；
-/// - 查询带时长时，候选也必须有时长且差 ≤ 3 秒；候选没时长无法核实，
-///   不算严格匹配。查询没时长时只比歌手+歌名。
-/// 不满足的候选只出现在 `searchCandidates` 列表里供手动选。
+/// 自动采用分级判定（`autoMatchTier`，越小越可信）：
+/// - 0 严格：歌手+歌名规范化完全相等（繁简/大小写/重音/全半角/标点/
+///   空白差异不算），时长差 ≤3 秒或任一未知；
+/// - 1：完全相等但时长差 ≤8 秒（不同压制/淡入淡出差异）；
+/// - 2：歌名核心（去括号注记/feat 尾巴）相等 + 主歌手相等，
+///   时长差 ≤5 秒或任一未知；
+/// - 3：歌名核心相等 + 歌手互为子集（一边多写了合作歌手），
+///   时长差 ≤5 秒或任一未知。
+/// 版本词守卫：查询或候选带 Live/伴奏/Remix/现场等版本词时，
+/// 两边版本词必须一致，否则任何一级都不成立，防串版。
+/// 判定不过的候选只出现在 `searchCandidates` 列表里供手动选。
 public struct OnlineMetadataService {
     private let session: URLSession
     /// iTunes 商店地区码（如 "TW"/"HK"/"US"），nil 用接口默认地区。
@@ -155,10 +165,13 @@ public struct OnlineMetadataService {
 
     // MARK: - 搜索候选
 
-    /// 并行查 iTunes / MusicBrainz / LRCLIB，合并成候选列表供手动选。
-    /// 排序：严格匹配的在前，其次时长差小的、来源优先级
-    /// （iTunes > LRCLIB > MusicBrainz）、MusicBrainz 相关度高的。
-    /// 单个来源失败不影响其余来源；三个全失败才抛
+    /// 并行查 iTunes（台区+美区）/ Deezer / MusicBrainz / LRCLIB，
+    /// 合并成候选列表供手动选。搜索词先清洗（去音轨号/括号注记/
+    /// 扩展名等文件名噪音），判定仍用原始歌名歌手。
+    /// 排序：自动匹配等级高的在前，其次时长差小的、有封面的、
+    /// 来源优先级（iTunes > Deezer > LRCLIB > MusicBrainz）、
+    /// MusicBrainz 相关度高的。
+    /// 单个来源失败不影响其余来源；全部失败才抛
     /// `OnlineMetadataError.allSourcesFailed`。取消原样抛 CancellationError。
     public func searchCandidates(
         title: String,
@@ -170,13 +183,28 @@ public struct OnlineMetadataService {
         guard !title.isEmpty, !artist.isEmpty else {
             throw OnlineMetadataError.invalidQuery
         }
+        let searchTitle = Self.cleanedSearchTitle(title)
+        let searchArtist = Self.mainArtistName(artist)
 
-        async let iTunes = capture { try await self.searchITunes(title: title, artist: artist) }
-        async let musicBrainz = capture {
-            try await self.searchMusicBrainz(title: title, artist: artist)
+        async let iTunesTW = capture {
+            try await self.searchITunes(title: searchTitle, artist: searchArtist,
+                                        country: self.countryCode ?? "TW")
         }
-        async let lrclib = capture { try await self.searchLRCLIB(title: title, artist: artist) }
-        let results = [await iTunes, await musicBrainz, await lrclib]
+        async let iTunesUS = capture {
+            try await self.searchITunes(title: searchTitle, artist: searchArtist,
+                                        country: "US")
+        }
+        async let deezer = capture {
+            try await self.searchDeezer(title: searchTitle, artist: searchArtist)
+        }
+        async let musicBrainz = capture {
+            try await self.searchMusicBrainz(title: searchTitle, artist: searchArtist)
+        }
+        async let lrclib = capture {
+            try await self.searchLRCLIB(title: searchTitle, artist: searchArtist)
+        }
+        let results = [await iTunesTW, await iTunesUS, await deezer,
+                       await musicBrainz, await lrclib]
 
         if Task.isCancelled { throw CancellationError() }
 
@@ -198,12 +226,17 @@ public struct OnlineMetadataService {
         }
 
         return candidates.sorted { lhs, rhs in
-            let lhsStrict = Self.isStrictMatch(lhs, title: title, artist: artist, duration: duration)
-            let rhsStrict = Self.isStrictMatch(rhs, title: title, artist: artist, duration: duration)
-            if lhsStrict != rhsStrict { return lhsStrict }
+            let lhsTier = Self.autoMatchTier(lhs, title: title, artist: artist,
+                                             duration: duration) ?? 99
+            let rhsTier = Self.autoMatchTier(rhs, title: title, artist: artist,
+                                             duration: duration) ?? 99
+            if lhsTier != rhsTier { return lhsTier < rhsTier }
             let lhsDiff = Self.durationDifference(lhs, duration)
             let rhsDiff = Self.durationDifference(rhs, duration)
             if lhsDiff != rhsDiff { return lhsDiff < rhsDiff }
+            let lhsArt = lhs.artworkURL != nil
+            let rhsArt = rhs.artworkURL != nil
+            if lhsArt != rhsArt { return lhsArt }
             let lhsPriority = Self.sourcePriority(lhs.source)
             let rhsPriority = Self.sourcePriority(rhs.source)
             if lhsPriority != rhsPriority { return lhsPriority < rhsPriority }
@@ -221,11 +254,8 @@ public struct OnlineMetadataService {
         artist: String,
         duration: TimeInterval?
     ) -> Bool {
-        let wantedTitle = normalizedForMatching(title)
-        let wantedArtist = normalizedForMatching(artist)
-        guard !wantedTitle.isEmpty, !wantedArtist.isEmpty else { return false }
-        guard normalizedForMatching(candidate.title) == wantedTitle,
-              normalizedForMatching(candidate.artist) == wantedArtist else {
+        guard equalNormalized(candidate.title, title),
+              equalNormalized(candidate.artist, artist) else {
             return false
         }
         if let duration {
@@ -238,7 +268,6 @@ public struct OnlineMetadataService {
     }
 
     /// 从已有候选里挑严格匹配的第一个（保持列表顺序），没有返回 nil。
-    /// 自动套用元数据/歌词只能用这个结果；nil 就不自动套，留给手动选。
     public static func strictMatch(
         title: String,
         artist: String,
@@ -262,11 +291,218 @@ public struct OnlineMetadataService {
             title: title, artist: artist, duration: duration, from: candidates)
     }
 
-    /// 匹配用规范化：折叠大小写/重音/全半角，`&` 按 and，
+    // MARK: - 分级自动匹配
+
+    /// 候选的自动匹配等级（0 最可信，见类注释），判定不过返回 nil。
+    public static func autoMatchTier(
+        _ candidate: MetadataCandidate,
+        title: String,
+        artist: String,
+        duration: TimeInterval?
+    ) -> Int? {
+        guard versionWords(in: title) == versionWords(in: candidate.title) else {
+            return nil
+        }
+        let diff: Double? = if let duration, let candidateDuration = candidate.durationSeconds {
+            abs(candidateDuration - duration)
+        } else { nil }
+        let exactTitle = equalNormalized(candidate.title, title)
+        let exactArtist = equalNormalized(candidate.artist, artist)
+        if exactTitle, exactArtist {
+            if diff == nil || diff! <= strictDurationTolerance { return 0 }
+            if diff! <= 8 { return 1 }
+            return nil
+        }
+        guard coreTitle(candidate.title) == coreTitle(title),
+              !coreTitle(title).isEmpty,
+              diff == nil || diff! <= 5 else { return nil }
+        let candidateMain = mainArtistNormalized(candidate.artist)
+        let wantedMain = mainArtistNormalized(artist)
+        guard !candidateMain.isEmpty, !wantedMain.isEmpty else { return nil }
+        if candidateMain == wantedMain { return 2 }
+        let candidateFull = normalizedForMatching(candidate.artist)
+            .replacingOccurrences(of: " ", with: "")
+        let wantedFull = normalizedForMatching(artist)
+            .replacingOccurrences(of: " ", with: "")
+        if candidateFull.contains(wantedMain) || wantedFull.contains(candidateMain) {
+            return 3
+        }
+        return nil
+    }
+
+    public static func isAutoMatch(
+        _ candidate: MetadataCandidate,
+        title: String,
+        artist: String,
+        duration: TimeInterval?
+    ) -> Bool {
+        autoMatchTier(candidate, title: title, artist: artist, duration: duration) != nil
+    }
+
+    /// 从候选里挑自动采用的那个：等级最高；同级优先有封面、有歌词
+    /// （LRCLIB）、时长差小的。没有过判定的返回 nil。
+    public static func autoMatchCandidate(
+        title: String,
+        artist: String,
+        duration: TimeInterval? = nil,
+        from candidates: [MetadataCandidate]
+    ) -> MetadataCandidate? {
+        candidates
+            .compactMap { candidate -> (MetadataCandidate, Int)? in
+                guard let tier = autoMatchTier(
+                    candidate, title: title, artist: artist, duration: duration)
+                else { return nil }
+                return (candidate, tier)
+            }
+            .sorted { lhs, rhs in
+                if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
+                let lhsArt = lhs.0.artworkURL != nil
+                let rhsArt = rhs.0.artworkURL != nil
+                if lhsArt != rhsArt { return lhsArt }
+                let lhsLyrics = lhs.0.hasSyncedLyrics == true
+                    || lhs.0.hasPlainLyrics == true
+                let rhsLyrics = rhs.0.hasSyncedLyrics == true
+                    || rhs.0.hasPlainLyrics == true
+                if lhsLyrics != rhsLyrics { return lhsLyrics }
+                return durationDifference(lhs.0, duration)
+                    < durationDifference(rhs.0, duration)
+            }
+            .first?.0
+    }
+
+    /// 搜索并返回可自动采用的候选（分级判定），没有返回 nil。
+    public func autoMatch(
+        title: String,
+        artist: String,
+        duration: TimeInterval? = nil
+    ) async throws -> MetadataCandidate? {
+        let candidates = try await searchCandidates(
+            title: title, artist: artist, duration: duration)
+        return Self.autoMatchCandidate(
+            title: title, artist: artist, duration: duration, from: candidates)
+    }
+
+    /// 只找封面：候选歌名核心+主歌手对上且带封面图即可
+    /// （时长差 ≤10 秒或未知），给没匹配上整首的歌补封面兜底。
+    public static func coverCandidate(
+        title: String,
+        artist: String,
+        duration: TimeInterval? = nil,
+        from candidates: [MetadataCandidate]
+    ) -> MetadataCandidate? {
+        candidates.first { candidate in
+            guard candidate.artworkURL != nil,
+                  versionWords(in: title) == versionWords(in: candidate.title),
+                  coreTitle(candidate.title) == coreTitle(title),
+                  !coreTitle(title).isEmpty,
+                  mainArtistNormalized(candidate.artist)
+                    == mainArtistNormalized(artist),
+                  !mainArtistNormalized(artist).isEmpty else { return false }
+            if let duration, let candidateDuration = candidate.durationSeconds {
+                return abs(candidateDuration - duration) <= 10
+            }
+            return true
+        }
+    }
+
+    /// 规范化相等（空格不敏感：中文名带不带空格视为同名）。
+    static func equalNormalized(_ lhs: String, _ rhs: String) -> Bool {
+        let a = normalizedForMatching(lhs)
+        let b = normalizedForMatching(rhs)
+        if a.isEmpty || b.isEmpty { return false }
+        return a == b
+            || a.replacingOccurrences(of: " ", with: "")
+                == b.replacingOccurrences(of: " ", with: "")
+    }
+
+    /// 歌名核心：去括号注记、feat 尾巴后规范化。
+    /// 「晴天 (Live)」核心是「晴天」，但版本词守卫会单独拦串版。
+    public static func coreTitle(_ title: String) -> String {
+        var text = cleanedSearchTitle(title)
+        // 去 feat/ft/featuring 及其后内容
+        let lowered = text.lowercased()
+        for marker in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
+            if let range = lowered.range(of: marker) {
+                text = String(text[..<range.lowerBound])
+                break
+            }
+        }
+        return normalizedForMatching(text)
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    /// 主歌手名（原文）：合作歌手分隔符前第一段。
+    public static func mainArtistName(_ artist: String) -> String {
+        var text = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        for separator in [" feat.", " feat ", " ft.", " ft ", " featuring ",
+                          " & ", "、", "，", ",", " / ", " x ", " X ",
+                          " with ", " duet "] {
+            if let range = text.range(of: separator, options: .caseInsensitive) {
+                text = String(text[..<range.lowerBound])
+            }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? artist : trimmed
+    }
+
+    static func mainArtistNormalized(_ artist: String) -> String {
+        normalizedForMatching(mainArtistName(artist))
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    /// 版本词集合：两边不一致就不自动套（原版 vs Live/伴奏/Remix…）。
+    static func versionWords(in title: String) -> Set<String> {
+        let normalized = " " + normalizedForMatching(title) + " "
+        let words = ["live", "remix", "instrumental", "acoustic", "demo",
+                     "karaoke", "伴奏", "现场", "演唱会", "翻唱", "加速",
+                     "慢速", "变速", "dj", "钢琴版", "吉他版", "纯音乐",
+                     "remaster", "remastered", "重录", "新版", "旧版"]
+        return Set(words.filter { word in
+            word.allSatisfy(\.isASCII)
+                ? normalized.contains(" \(word) ")
+                : normalized.contains(word)
+        })
+    }
+
+    /// 搜索词清洗：去扩展名、音轨号前缀、括号注记、书名号，
+    /// 保留原文大小写。判定不用这个，只用来发搜索请求。
+    public static func cleanedSearchTitle(_ title: String) -> String {
+        var text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        for ext in [".mp3", ".flac", ".m4a", ".wav", ".ape", ".ogg", ".opus",
+                    ".wma", ".aac", ".aiff", ".alac", ".dsf", ".dff"] {
+            if text.lowercased().hasSuffix(ext) {
+                text = String(text.dropLast(ext.count))
+                break
+            }
+        }
+        // 音轨号前缀：「01. 」「01 - 」「01_」「【01】」
+        if let range = text.range(
+            of: "^[【\\[(]?\\d{1,3}[】\\])]?[\\.\\-_、 ]+",
+            options: .regularExpression) {
+            text = String(text[range.upperBound...])
+        }
+        // 去括号注记段（中英文括号）
+        for pair in [("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")] {
+            while let open = text.range(of: pair.0),
+                  let close = text.range(of: pair.1, range: open.upperBound..<text.endIndex) {
+                text.removeSubrange(open.lowerBound..<close.upperBound)
+            }
+        }
+        text = text.replacingOccurrences(of: "《", with: "")
+            .replacingOccurrences(of: "》", with: "")
+        let cleaned = text.trimmingCharacters(
+            in: CharacterSet.whitespacesAndNewlines.union(
+                CharacterSet(charactersIn: "-–—_·")))
+        return cleaned.isEmpty ? title : cleaned
+    }
+
+    /// 匹配用规范化：繁体转简体，折叠大小写/重音/全半角，`&` 按 and，
     /// featuring/ft 按 feat.，其余标点符号变空格并压缩空白。
     /// 版本词（live/remix/deluxe 等）保留，不同版本规范化后仍不相等。
     public static func normalizedForMatching(_ value: String) -> String {
-        let folded = value.folding(
+        let simplified = value.applyingTransform(
+            StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? value
+        let folded = simplified.folding(
             options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
             locale: nil)
         var scalars: [UnicodeScalar] = []
@@ -313,7 +549,7 @@ public struct OnlineMetadataService {
         // LRCLIB 记录已不存在（404）时落到下面的 get/search 严格查找。
 
         if let record = try await lrclibGet(candidate: candidate),
-           Self.isStrictMatch(
+           Self.isAutoMatch(
                record.asCandidate, title: candidate.title,
                artist: candidate.artist, duration: candidate.durationSeconds),
            let result = onlineLyrics(from: record, candidate: candidate) {
@@ -322,14 +558,35 @@ public struct OnlineMetadataService {
 
         let records = try await lrclibSearchRecords(
             title: candidate.title, artist: candidate.artist)
-        guard let record = records.first(where: {
-            Self.isStrictMatch(
+        if let record = records.first(where: {
+            Self.isAutoMatch(
                 $0.asCandidate, title: candidate.title,
                 artist: candidate.artist, duration: candidate.durationSeconds)
-        }) else {
-            return nil
+        }), let result = onlineLyrics(from: record, candidate: candidate) {
+            return result
         }
-        return onlineLyrics(from: record, candidate: candidate)
+        // LRCLIB 没有：退 lyrics.ovh 纯文本歌词（无时间轴，静态展示，
+        // 不伪造同步）。它按歌手/歌名精确查，查不到就是没有。
+        if let plain = try? await lyricsOVH(
+            title: Self.cleanedSearchTitle(candidate.title),
+            artist: Self.mainArtistName(candidate.artist)),
+           !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return OnlineLyrics(
+                candidate: candidate, lrclibID: 0,
+                syncedLyrics: nil, plainLyrics: plain, instrumental: false)
+        }
+        return nil
+    }
+
+    private func lyricsOVH(title: String, artist: String) async throws -> String? {
+        let path = "/v1/\(artist)/\(title)"
+        guard let encoded = path.addingPercentEncoding(
+                withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://api.lyrics.ovh" + encoded)
+        else { return nil }
+        struct Response: Decodable { let lyrics: String? }
+        let response: Response? = try await getJSONOptional(url)
+        return response?.lyrics
     }
 
     private func onlineLyrics(
@@ -351,16 +608,16 @@ public struct OnlineMetadataService {
 
     // MARK: - iTunes Search API
 
-    private func searchITunes(title: String, artist: String) async throws -> [MetadataCandidate] {
-        var queryItems = [
+    private func searchITunes(
+        title: String, artist: String, country: String
+    ) async throws -> [MetadataCandidate] {
+        let queryItems = [
             URLQueryItem(name: "term", value: "\(artist) \(title)"),
             URLQueryItem(name: "media", value: "music"),
             URLQueryItem(name: "entity", value: "song"),
             URLQueryItem(name: "limit", value: "25"),
+            URLQueryItem(name: "country", value: country),
         ]
-        if let countryCode, !countryCode.isEmpty {
-            queryItems.append(URLQueryItem(name: "country", value: countryCode))
-        }
         let url = try makeURL(
             base: "https://itunes.apple.com/search", queryItems: queryItems)
         let response: ITunesSearchResponse = try await getJSON(url)
@@ -393,6 +650,32 @@ public struct OnlineMetadataService {
             upgraded.replaceSubrange(range, with: "600x600bb")
         }
         return URL(string: upgraded)
+    }
+
+    // MARK: - Deezer 公开搜索（免密钥，封面 cover_xl 1000x1000）
+
+    private func searchDeezer(
+        title: String, artist: String
+    ) async throws -> [MetadataCandidate] {
+        let url = try makeURL(
+            base: "https://api.deezer.com/search",
+            queryItems: [
+                URLQueryItem(name: "q", value: "artist:\"\(artist)\" track:\"\(title)\""),
+                URLQueryItem(name: "limit", value: "25"),
+            ])
+        let response: DeezerSearchResponse = try await getJSON(url)
+        return response.data.compactMap { item in
+            guard !item.title.isEmpty, !item.artist.name.isEmpty else { return nil }
+            return MetadataCandidate(
+                source: .deezer,
+                externalID: String(item.id),
+                title: item.title,
+                artist: item.artist.name,
+                album: item.album?.title,
+                durationSeconds: item.duration.map(Double.init),
+                artworkURL: (item.album?.coverXL ?? item.album?.coverBig)
+                    .flatMap { URL(string: $0) })
+        }
     }
 
     // MARK: - MusicBrainz
@@ -429,6 +712,11 @@ public struct OnlineMetadataService {
                 artist: artistName,
                 album: release?.title,
                 durationSeconds: recording.length.map { Double($0) / 1000 },
+                // 封面走 Cover Art Archive（按发行 MBID 取正面图；
+                // 该发行没封面时下载 404，套用层会再找别的源补）。
+                artworkURL: release?.id.flatMap {
+                    URL(string: "https://coverartarchive.org/release/\($0)/front-500")
+                },
                 releaseYear: release?.date.flatMap(Self.releaseYear),
                 isrc: recording.isrcs?.first,
                 score: recording.score)
@@ -438,7 +726,15 @@ public struct OnlineMetadataService {
     // MARK: - LRCLIB
 
     private func searchLRCLIB(title: String, artist: String) async throws -> [MetadataCandidate] {
-        try await lrclibSearchRecords(title: title, artist: artist).map(\.asCandidate)
+        let records = try await lrclibSearchRecords(title: title, artist: artist)
+        if !records.isEmpty { return records.map(\.asCandidate) }
+        // 精确字段查不到时退自由文本 q（歌手写法不同也能捞回来，
+        // 判定层照样把关，不会因此串歌）。
+        let url = try makeURL(
+            base: "https://lrclib.net/api/search",
+            queryItems: [URLQueryItem(name: "q", value: "\(artist) \(title)")])
+        let fallback: [LRCLIBRecord] = try await getJSON(url)
+        return fallback.map(\.asCandidate)
     }
 
     private func lrclibSearchRecords(
@@ -542,8 +838,9 @@ public struct OnlineMetadataService {
     private static func sourcePriority(_ source: MetadataCandidate.Source) -> Int {
         switch source {
         case .iTunes: return 0
-        case .lrclib: return 1
-        case .musicBrainz: return 2
+        case .deezer: return 1
+        case .lrclib: return 2
+        case .musicBrainz: return 3
         }
     }
 
@@ -573,12 +870,36 @@ private struct ITunesSearchResponse: Decodable {
     let results: [Item]
 }
 
+private struct DeezerSearchResponse: Decodable {
+    struct Artist: Decodable { let name: String }
+    struct Album: Decodable {
+        let title: String?
+        let coverXL: String?
+        let coverBig: String?
+        private enum CodingKeys: String, CodingKey {
+            case title
+            case coverXL = "cover_xl"
+            case coverBig = "cover_big"
+        }
+    }
+    struct Item: Decodable {
+        let id: Int
+        let title: String
+        /// 秒。
+        let duration: Int?
+        let artist: Artist
+        let album: Album?
+    }
+    let data: [Item]
+}
+
 private struct MusicBrainzSearchResponse: Decodable {
     struct ArtistCredit: Decodable {
         let name: String?
         let joinphrase: String?
     }
     struct Release: Decodable {
+        let id: String?
         let title: String?
         let date: String?
     }
