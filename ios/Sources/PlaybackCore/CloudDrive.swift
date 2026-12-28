@@ -76,23 +76,23 @@ public struct CloudDrivePreset: Identifiable, Equatable, Hashable, Sendable {
 
         CloudDrivePreset(
             id: "aliyun-direct", name: "阿里云盘（直连）", support: .native,
-            hint: "私有接口直连，用你自己的 refresh_token。获取：浏览器登录 aliyundrive.com 后按 F12 打开开发者工具，在控制台执行 JSON.parse(localStorage.getItem('token')).refresh_token，复制结果填这里。风险：非官方接口，可能随时失效；token 会轮换，App 会自动保存新 token；频繁调用可能触发账号风控。只存本机钥匙串。",
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录阿里云盘即可自动拿到 refresh_token 并连接；也可手动填 refresh_token。风险：非官方接口，可能随时失效；token 会轮换，App 会自动保存新 token；频繁调用可能触发账号风控。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "refresh_token"),
         CloudDrivePreset(
             id: "baidu-direct", name: "百度网盘（直连）", support: .native,
-            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 pan.baidu.com，按 F12 → 网络，点任意请求复制请求头里整段 Cookie 填这里（至少含 BDUSS）。风险：非官方接口，可能随时失效或触发风控/限速；非超级会员下载限速，播放可能卡。只存本机钥匙串。",
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录百度网盘即可自动拿到 Cookie 并连接；也可手动填整段 Cookie（至少含 BDUSS）。风险：非官方接口，可能随时失效或触发风控/限速；非超级会员下载限速，播放可能卡。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
             id: "quark-direct", name: "夸克网盘（直连）", support: .native,
-            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 pan.quark.cn，按 F12 → 网络，找 sort 开头的请求，复制请求头里整段 Cookie 填这里。风险：非官方接口，可能随时失效；Cookie 有效期不明，失效要重新复制；可能触发账号风控。只存本机钥匙串。",
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录夸克网盘即可自动拿到 Cookie 并连接；也可手动填整段 Cookie。风险：非官方接口，可能随时失效；Cookie 有效期不明，失效要重新复制；可能触发账号风控。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
             id: "pan115-direct", name: "115 网盘（直连）", support: .native,
-            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 115.com，按 F12 → 网络，复制请求头里整段 Cookie 填这里（至少含 UID、CID、SEID）。风险：非官方接口，可能随时失效；115 对异地/多端登录敏感，可能挤掉网页登录或触发风控。只存本机钥匙串。",
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录 115 即可自动拿到 Cookie 并连接；也可手动填整段 Cookie（至少含 UID、CID、SEID）。风险：非官方接口，可能随时失效；115 对异地/多端登录敏感，可能挤掉网页登录或触发风控。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
             id: "cloud189-direct", name: "天翼云盘（直连）", support: .native,
-            hint: "私有接口直连，用你自己的 Cookie。获取：浏览器登录 cloud.189.cn，按 F12 → 网络，复制请求头里整段 Cookie 填这里。风险：非官方接口，天翼网页接口变动频繁，可能随时失效；Cookie 失效要重新复制。只存本机钥匙串。",
+            hint: "私有接口直连。点「在 App 内登录，自动获取」登录天翼云盘即可自动拿到 Cookie 并连接；也可手动填整段 Cookie。风险：非官方接口，天翼网页接口变动频繁，可能随时失效；Cookie 失效要重新复制。只存本机钥匙串。",
             usernameHint: "备注（可空）", passwordHint: "Cookie（整段）"),
         CloudDrivePreset(
             id: "generic", name: "通用 WebDAV", support: .direct,
