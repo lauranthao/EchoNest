@@ -55,11 +55,38 @@ final class Features21Tests: XCTestCase {
     }
     func testStrictMatch() {
         let candidate = MetadataCandidate(
-            source: .itunes, externalID: "1", title: "晴天",
+            source: .iTunes, externalID: "1", title: "晴天",
             artist: "周杰伦", durationSeconds: 270)
         XCTAssertTrue(OnlineMetadataService.isStrictMatch(
             candidate, title: "晴天", artist: "周杰伦", duration: 269))
         XCTAssertFalse(OnlineMetadataService.isStrictMatch(
             candidate, title: "晴天", artist: "别人", duration: 269))
+    }
+    func testAutoMatchTiers() {
+        // 繁简 + 无时长也判过
+        let trad = MetadataCandidate(
+            source: .deezer, externalID: "2", title: "晴天",
+            artist: "周杰倫", durationSeconds: 270)
+        XCTAssertEqual(OnlineMetadataService.autoMatchTier(
+            trad, title: "晴天", artist: "周杰伦", duration: nil), 0)
+        // 括号注记 + 主歌手
+        let bracket = MetadataCandidate(
+            source: .iTunes, externalID: "3", title: "晴天",
+            artist: "周杰伦", durationSeconds: 272)
+        XCTAssertEqual(OnlineMetadataService.autoMatchTier(
+            bracket, title: "晴天 (Official Audio)", artist: "周杰伦",
+            duration: 270), 2)
+        // 版本词不一致不套（原版 vs 伴奏）
+        let karaoke = MetadataCandidate(
+            source: .iTunes, externalID: "4", title: "晴天 (伴奏)",
+            artist: "周杰伦", durationSeconds: 270)
+        XCTAssertNil(OnlineMetadataService.autoMatchTier(
+            karaoke, title: "晴天", artist: "周杰伦", duration: 270))
+        // 时长差太大不套
+        XCTAssertNil(OnlineMetadataService.autoMatchTier(
+            bracket, title: "晴天", artist: "周杰伦", duration: 200))
+        // 搜索词清洗
+        XCTAssertEqual(OnlineMetadataService.cleanedSearchTitle(
+            "01. 晴天【320K】.mp3"), "晴天")
     }
 }
