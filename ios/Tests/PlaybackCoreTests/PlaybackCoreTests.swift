@@ -176,6 +176,13 @@ final class PlaybackCoreTests: XCTestCase {
         let lyrics = SubsonicMusicSource.decodeStructuredLyrics(lyricsJSON)
         XCTAssertEqual(lyrics?.lines.map(\.text), ["first", "second"])
         XCTAssertEqual(lyrics?.lines.last?.time, 2.5)
+
+        // 逐字 cue 保留成增强 LRC 原文，不降行级。
+        let cueJSON = Data(#"{"subsonic-response":{"status":"ok","lyricsList":{"structuredLyrics":[{"line":[{"start":1000,"value":"你好世界","cueLine":[{"start":1000,"end":1400,"value":"你"},{"start":1400,"end":1800,"value":"好"},{"start":1800,"end":2200,"value":"世界"}]}]}]}}}"#.utf8)
+        let cueLyrics = SubsonicMusicSource.decodeStructuredLyrics(cueJSON)
+        XCTAssertEqual(cueLyrics?.rawText,
+                       "[00:01.000]你[00:01.400]好[00:01.800]世界[00:02.200]")
+        XCTAssertEqual(cueLyrics?.lines.first?.text, "你好世界")
     }
 
     func testSubsonicAllowsLANButNotPublicHTTP() throws {
