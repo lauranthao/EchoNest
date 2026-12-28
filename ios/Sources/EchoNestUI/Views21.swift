@@ -135,8 +135,11 @@ struct FolderBrowseView: View {
                 }
             }
     }
+    private func folderRows(_ node: AppModel.FolderNode, depth: Int) -> AnyView {
+        AnyView(folderRowsContent(node, depth: depth))
+    }
     @ViewBuilder
-    private func folderRows(_ node: AppModel.FolderNode, depth: Int) -> some View {
+    private func folderRowsContent(_ node: AppModel.FolderNode, depth: Int) -> some View {
         ForEach(node.folders) { folder in
             DisclosureGroup {
                 folderRows(folder, depth: depth + 1)
