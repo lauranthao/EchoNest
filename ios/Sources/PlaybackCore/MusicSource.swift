@@ -154,9 +154,9 @@ public protocol MusicSource: Sendable {
 
 public extension MusicSource {
     func streamHeaders(for track: Track) async -> [String: String] { [:] }
-    func coverURL(coverArtID: String, size: Int) async -> URL?
+    func coverURL(coverArtID: String, size: Int) async -> URL? { nil }
     /// 封面下载要带的鉴权头（飞牛音乐封面接口要 authorization 头），默认无。
-    func coverHeaders(coverArtID: String) async -> [String: String] { nil }
+    func coverHeaders(coverArtID: String) async -> [String: String] { [:] }
     func lyrics(for track: Track) async -> Lyrics? { nil }
     func ping() async throws {}
     func recentAlbums(limit: Int) async throws -> [Album] { [] }
