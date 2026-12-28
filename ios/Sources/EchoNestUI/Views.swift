@@ -5295,11 +5295,43 @@ struct AboutSettingsView: View {
 /// 音乐来源子页：服务器与云盘的添加/删除/扫描（原设置页内容下沉）。
 struct SourcesSettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var addingServer = false
-    @State private var addingCloud = false
-    @State private var pickingAccount: CloudAccount?
-    @State private var pendingDeleteServer: ServerAccount?
-    @State private var pendingDeleteCloud: CloudAccount?
+    // 单个 sheet + 单个确认框：多个呈现修饰符叠同一视图会互相吞掉，
+    // 表现为点删除没反应。
+    private enum SourceSheet: Identifiable {
+        case addServer, addCloud, pickRoots(CloudAccount)
+        var id: String {
+            switch self {
+            case .addServer: return "addServer"
+            case .addCloud: return "addCloud"
+            case .pickRoots(let account): return "pickRoots-\(account.id)"
+            }
+        }
+    }
+    private enum PendingDelete: Identifiable {
+        case server(ServerAccount), cloud(CloudAccount)
+        var id: String {
+            switch self {
+            case .server(let account): return "server-\(account.id)"
+            case .cloud(let account): return "cloud-\(account.id)"
+            }
+        }
+        var title: String {
+            switch self {
+            case .server: return "删除这台服务器？"
+            case .cloud: return "删除这个云盘？"
+            }
+        }
+        var message: String {
+            switch self {
+            case .server:
+                return "会同步清掉这台服务器的曲库内容、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。"
+            case .cloud:
+                return "会同步清掉这个云盘的曲库索引、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。"
+            }
+        }
+    }
+    @State private var activeSheet: SourceSheet?
+    @State private var pendingDelete: PendingDelete?
 
     var body: some View {
         Form {
@@ -5341,13 +5373,19 @@ struct SourcesSettingsView: View {
                                 Task { await model.refreshLibrary() }
                             }
                             Button("删除", role: .destructive) {
-                                pendingDeleteServer = account
+                                pendingDelete = .server(account)
                             }
                         }
+                        .buttonStyle(.borderless)
                         .font(.footnote)
                     }
                 }
-                Button { addingServer = true } label: {
+                .onDelete { offsets in
+                    if let index = offsets.first, model.serverAccounts.indices.contains(index) {
+                        pendingDelete = .server(model.serverAccounts[index])
+                    }
+                }
+                Button { activeSheet = .addServer } label: {
                     Label("添加服务器", systemImage: "plus.circle")
                 }
                 if model.serverAccounts.count > 1 {
@@ -5375,18 +5413,24 @@ struct SourcesSettingsView: View {
                              : "\(account.preset.name) · \(account.baseURL?.host ?? "") · 目录 \(account.selectedRoots.count) 个")
                             .font(.footnote).foregroundStyle(.secondary)
                         HStack(spacing: 16) {
-                            Button("选择目录") { pickingAccount = account }
+                            Button("选择目录") { activeSheet = .pickRoots(account) }
                             Button("重新扫描") {
                                 Task { await model.scanCloudAccount(account.id) }
                             }
                             Button("删除", role: .destructive) {
-                                pendingDeleteCloud = account
+                                pendingDelete = .cloud(account)
                             }
                         }
+                        .buttonStyle(.borderless)
                         .font(.footnote)
                     }
                 }
-                Button { addingCloud = true } label: {
+                .onDelete { offsets in
+                    if let index = offsets.first, model.cloudAccounts.indices.contains(index) {
+                        pendingDelete = .cloud(model.cloudAccounts[index])
+                    }
+                }
+                Button { activeSheet = .addCloud } label: {
                     Label("添加云盘", systemImage: "plus.circle")
                 }
                 Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可在 App 内登录自动获取凭证私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
@@ -5399,48 +5443,29 @@ struct SourcesSettingsView: View {
         }
         .navigationTitle("服务器与云盘")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(
-            "删除这台服务器？",
-            isPresented: Binding(
-                get: { pendingDeleteServer != nil },
-                set: { if !$0 { pendingDeleteServer = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除并清数据", role: .destructive) {
-                if let account = pendingDeleteServer {
-                    pendingDeleteServer = nil
-                    Task { await model.deleteServer(account) }
-                }
+        .alert(item: $pendingDelete) { pending in
+            Alert(
+                title: Text(pending.title),
+                message: Text(pending.message),
+                primaryButton: .destructive(Text("删除并清数据")) {
+                    switch pending {
+                    case .server(let account):
+                        Task { await model.deleteServer(account) }
+                    case .cloud(let account):
+                        Task { await model.deleteCloudAccount(account) }
+                    }
+                },
+                secondaryButton: .cancel(Text("取消")))
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .addServer:
+                AddServerView(model: model)
+            case .addCloud:
+                AddCloudView(model: model)
+            case .pickRoots(let account):
+                CloudDirectoryPickerView(model: model, account: account)
             }
-            Button("取消", role: .cancel) { pendingDeleteServer = nil }
-        } message: {
-            Text("会同步清掉这台服务器的曲库内容、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。")
-        }
-        .confirmationDialog(
-            "删除这个云盘？",
-            isPresented: Binding(
-                get: { pendingDeleteCloud != nil },
-                set: { if !$0 { pendingDeleteCloud = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("删除并清数据", role: .destructive) {
-                if let account = pendingDeleteCloud {
-                    pendingDeleteCloud = nil
-                    Task { await model.deleteCloudAccount(account) }
-                }
-            }
-            Button("取消", role: .cancel) { pendingDeleteCloud = nil }
-        } message: {
-            Text("会同步清掉这个云盘的曲库索引、我喜欢和最近播放里它的歌、队列里它的歌、封面与音频缓存、钥匙串凭证。本地歌曲和已下载到本地的歌不受影响。")
-        }
-        .sheet(isPresented: $addingServer) {
-            AddServerView(model: model)
-        }
-        .sheet(isPresented: $addingCloud) {
-            AddCloudView(model: model)
-        }
-        .sheet(item: $pickingAccount) { account in
-            CloudDirectoryPickerView(model: model, account: account)
         }
     }
 }
