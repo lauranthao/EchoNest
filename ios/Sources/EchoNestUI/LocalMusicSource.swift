@@ -127,7 +127,7 @@ public actor LocalMusicSource: MusicSource {
                         try Self.copyCoordinated(file, to: dest)
                         if ext != "lrc" {
                             if await Self.ensurePlayable(dest) { imported += 1 }
-                            else { failures.append("\(file.lastPathComponent)：.\(ext) 格式系统解不了，没导入") }
+                            else { failures.append("\(file.lastPathComponent)：.\(ext) 格式不支持，没导入") }
                         }
                     } catch {
                         failures.append("\(file.lastPathComponent)：\(error.localizedDescription)")
@@ -147,7 +147,7 @@ public actor LocalMusicSource: MusicSource {
                     try Self.copyCoordinated(url, to: dest)
                     if ext != "lrc" {
                         if await Self.ensurePlayable(dest) { imported += 1 }
-                        else { failures.append("\(url.lastPathComponent)：.\(ext) 格式系统解不了，没导入") }
+                        else { failures.append("\(url.lastPathComponent)：.\(ext) 格式不支持，没导入") }
                     }
                 } catch {
                     failures.append("\(url.lastPathComponent)：\(error.localizedDescription)")
@@ -161,7 +161,7 @@ public actor LocalMusicSource: MusicSource {
             let reasons = failures + skipped
             throw NSError(domain: "EchoNestImport", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: reasons.isEmpty
-                    ? "没有可导入的歌曲（支持 mp3/m4a/aac/flac/wav/aiff/alac/m4b/caf）"
+                    ? "没有可导入的歌曲（常见音频格式都支持）"
                     : reasons.prefix(3).joined(separator: "；")])
         }
         return await reload()
@@ -170,36 +170,10 @@ public actor LocalMusicSource: MusicSource {
     public private(set) var lastImportCount = 0
     public private(set) var lastImportFailures: [String] = []
 
-    /// 探活：系统解不了的格式（如 ogg/opus）先试转 m4a，转不了删掉并由调用方报格式，
-    /// 不让一首点开才失败的歌进曲库。照 Soda 导入探活做法。
+    /// 探活：认得的音频格式全收（系统解不了的播放时转码兜底），
+    /// 不再导入时删歌。文件损坏的点开会报人话。
     private static func ensurePlayable(_ dest: URL) async -> Bool {
-        #if canImport(AVFoundation)
-        let probe = AVURLAsset(url: dest)
-        let playable = (try? await probe.load(.isPlayable)) ?? false
-        let hasAudio = ((try? await probe.loadTracks(withMediaType: .audio)) ?? []).isEmpty == false
-        if playable && hasAudio { return true }
-        let converted = dest.deletingLastPathComponent().appendingPathComponent(
-            dest.deletingPathExtension().lastPathComponent
-                + "-" + String(UUID().uuidString.prefix(8)) + ".m4a")
-        var convertedOK = false
-        if let session = AVAssetExportSession(asset: probe, presetName: AVAssetExportPresetAppleM4A) {
-            session.outputURL = converted
-            session.outputFileType = .m4a
-            convertedOK = await withCheckedContinuation { cont in
-                session.exportAsynchronously {
-                    cont.resume(returning: session.status == .completed)
-                }
-            }
-        }
-        try? FileManager.default.removeItem(at: dest)
-        if convertedOK, FileManager.default.fileExists(atPath: converted.path) {
-            return true
-        }
-        try? FileManager.default.removeItem(at: converted)
-        return false
-        #else
-        return true
-        #endif
+        audioExtensions.contains(dest.pathExtension.lowercased())
     }
 
     /// iCloud 文件先协调下载再复制，直接 copyItem 会因未下载失败。
@@ -447,8 +421,8 @@ public actor LocalMusicSource: MusicSource {
         return await reload()
     }
 
-    /// picker 可选格式与这里必须一致；ogg/opus 系统解不了，导入时探活失败会明确报格式。
-    static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "alac", "m4b", "caf", "mp4"]
+    /// picker 可选格式与这里必须一致；系统解不了的播放时转码。
+    static let audioExtensions: Set<String> = AudioTranscoder.supportedExtensions
 
     static func makeTrack(url: URL, sourceTrackID: String? = nil) async -> Track {
         var title = url.deletingPathExtension().lastPathComponent

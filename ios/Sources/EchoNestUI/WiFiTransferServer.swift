@@ -742,12 +742,12 @@ private enum UploadPage {
     <div class="card">
       <h1>Wi-Fi 传歌到 EchoNest</h1>
       <p class="hint">把歌曲文件拖到下面，或者点一下选择文件，可以一次选多首。
-      支持 mp3、m4a、aac、flac、wav、aiff、alac 等音频和 .lrc 歌词文件。
+      支持 mp3、flac、ogg、opus、ape、wma、dsf 等全部常见音频格式和 .lrc 歌词文件。
       上传时请保持手机停留在这个页面，电脑和手机要在同一个 Wi-Fi 下。</p>
       <form id="form" action="/upload" method="post" enctype="multipart/form-data">
         <div id="drop">拖放歌曲到这里，或点这里选择文件</div>
         <input id="picker" type="file" name="files" multiple
-               accept=".mp3,.m4a,.aac,.flac,.wav,.aiff,.aif,.ogg,.opus,.alac,.m4b,.caf,.mp4,.lrc,audio/*"
+               accept="audio/*,.ogg,.opus,.ape,.wma,.dsf,.dff,.wv,.tta,.mpc,.ac3,.dts,.amr,.mka,.lrc"
                style="display:none">
         <ul id="files"></ul>
         <div id="barWrap"><div id="bar"></div></div>

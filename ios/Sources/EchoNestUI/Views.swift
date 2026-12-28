@@ -463,8 +463,7 @@ final class LocalAudioPicker: NSObject, UIDocumentPickerDelegate {
 
     static var audioTypes: [UTType] {
         var types: [UTType] = [.audio, .folder, .mp3, .mpeg4Audio, .wav, .aiff, .plainText]
-        for ext in ["mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus",
-                    "alac", "m4b", "caf", "mp4", "lrc"] {
+        for ext in Array(AudioTranscoder.supportedExtensions) + ["lrc"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
         }
         return types
