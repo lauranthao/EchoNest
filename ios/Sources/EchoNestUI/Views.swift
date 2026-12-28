@@ -60,7 +60,7 @@ public struct RootView: View {
         if #available(iOS 26.1, *) {
             tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil) {
                 if let track = model.currentTrack {
-                    MiniPlayerBar(model: model, track: track) { showPlayer = true }
+                    MiniPlayerBar(model: model, track: track, embedded: true) { showPlayer = true }
                 }
             }
         } else {
@@ -1391,7 +1391,7 @@ struct SettingsView: View {
                 Section {
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 11").font(.footnote).foregroundStyle(.tertiary)
+                    Text("EchoNest 0.1.0 build 12").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }

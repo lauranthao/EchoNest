@@ -20,6 +20,9 @@ import MediaPlayer
 struct MiniPlayerBar: View {
     @ObservedObject var model: AppModel
     let track: Track
+    /// iOS 26.1 tab accessory 自带玻璃容器，embedded 时不再叠自绘背景，
+    /// 否则迷你条里多一层。旧系统 safeAreaInset 无容器，保留材质背景。
+    var embedded = false
     let open: () -> Void
     @State private var drag: CGFloat = 0
 
@@ -27,10 +30,10 @@ struct MiniPlayerBar: View {
         HStack(spacing: 8) {
             HStack(spacing: 12) {
                 CoverView(model: model, track: track, cornerRadius: 6)
-                    .frame(width: 42, height: 42)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: 38, height: 38)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track.title).font(.footnote.weight(.semibold)).lineLimit(1)
+                    Text(track.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -66,10 +69,15 @@ struct MiniPlayerBar: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 4)
+        .background {
+            if !embedded {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+            }
+        }
+        .padding(.horizontal, embedded ? 0 : 10)
+        .padding(.bottom, embedded ? 0 : 4)
     }
 }
 

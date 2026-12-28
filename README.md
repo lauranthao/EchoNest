@@ -19,7 +19,7 @@ Cloud sync, subscriptions, account management, persistent telemetry storage, and
 
 ## Packaging
 
-On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build11.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 11).
+On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-0.1.0-build12.ipa` for self-signing (bundle `com.haostudio.echonest`, version 0.1.0 build 12).
 
 ## Unified library milestone
 
