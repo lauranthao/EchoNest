@@ -1,0 +1,35 @@
+EchoNest
+Copyright HAo Studio
+
+EchoNest is licensed under the Mozilla Public License, v. 2.0.
+See the LICENSE file for the full license text. A copy of the MPL
+is also available at http://mozilla.org/MPL/2.0/.
+
+Third-party protocols and trademarks
+-------------------------------------
+
+EchoNest is an independent client. It interoperates with public
+protocols and with servers and services operated by the user.
+The following names are trademarks or product names of their
+respective owners. EchoNest is not affiliated with, endorsed by,
+or sponsored by any of them, and no affiliation is implied:
+
+- Subsonic and OpenSubsonic: public music-server API specifications.
+- Navidrome: open-source music server (GPL-3.0).
+- Jellyfin: open-source media server (GPL-2.0).
+- WebDAV: IETF RFC 4918 protocol.
+- Nextcloud and ownCloud: file sync and share platforms.
+- Synology (群晖): NAS products.
+- AList: file-listing and WebDAV bridge software (AGPL-3.0).
+- 坚果云 (Nutstore), 阿里云盘 (Aliyun Drive), 百度网盘 (Baidu Netdisk),
+  夸克 (Quark), 115, 天翼云盘 (189 Cloud): cloud storage services of
+  their respective operators. Direct connections to these services
+  use the user's own credentials; those interfaces are not official
+  public APIs and may change or stop working at any time.
+- Apple, iOS, iPad, AirPlay, and Keychain are trademarks of Apple Inc.
+
+EchoNest contains no third-party open-source libraries: the iOS app
+uses only Apple system frameworks, and the server component is
+dependency-free Node.js. Interface and interaction design were
+informed by studying open-source local music players; no third-party
+source code, artwork, branding, or screenshots are included.

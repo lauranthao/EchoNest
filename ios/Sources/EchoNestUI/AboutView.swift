@@ -127,7 +127,7 @@ struct AboutView: View {
                     .font(.footnote)
             }
             Section("开源许可") {
-                Text("本应用未使用第三方开源库：iOS 端只用 Apple 系统框架（SwiftUI、AVFoundation、AVKit、MediaPlayer、CryptoKit、Security、CoreImage、UniformTypeIdentifiers），服务端为无依赖 Node.js。Subsonic / OpenSubsonic、WebDAV 为公开协议，Navidrome、Jellyfin、Nextcloud 等为各自项目的商标，EchoNest 与其无隶属关系。")
+                Text("EchoNest 以 Mozilla Public License 2.0（MPL-2.0）开源。本应用未使用第三方开源库：iOS 端只用 Apple 系统框架（SwiftUI、AVFoundation、AVKit、MediaPlayer、CryptoKit、Security、CoreImage、UniformTypeIdentifiers），服务端为无依赖 Node.js。Subsonic / OpenSubsonic、WebDAV 为公开协议，Navidrome、Jellyfin、Nextcloud 等为各自项目的商标，EchoNest 与其无隶属关系。")
                     .font(.footnote)
             }
         }

@@ -1,26 +1,74 @@
-# EchoNest
+# EchoNest（回声巢）
 
-A clean-room commercial music application foundation, developed independently from the legacy Soda app.
+EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的本地歌曲、你自己架的音乐服务器、你自己的云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪，也不提供任何在线曲库——能听什么，取决于你自己的文件、服务器和云盘里有什么。
 
-## Repository layout
+- 系统要求：iOS 16 或更高版本（iPhone / iPad，大屏与折叠形态自适应布局）
+- Bundle ID：`com.haostudio.echonest`
+- 发行人：HAo Studio
 
-- `ios/`: Swift package (PlaybackCore + EchoNestUI) and the iOS app target. Generate the Xcode project with `xcodegen` in `ios/` (see `project.yml`). App: Subsonic/Navidrome and Jellyfin servers, WebDAV and cloud-drive sources, and local files/folders in one unified library (HTTPS, or HTTP for a user-entered server on a private LAN), with Keychain credentials: first-launch source setup, Home / Discover / Library / Search, browse artists/albums/playlists/favorites across both sources, unified search, download server tracks for offline playback, server star sync and scrobbling, queue restoration, full player with cover art, synced lyrics, seek, queue, shuffle/repeat/rate, AirPlay, lock-screen Now Playing with artwork and remote seek, background audio (iOS 16+). No account, no subscription, no tracking; credentials stay in Keychain and playback goes directly between the device and the user server.
-- `server/`: dependency-free Node.js API foundation and endpoint tests.
-- `docs/`: architecture, API contract, privacy, deployment, and development notes.
-- `.github/workflows/ci.yml`: automated Swift and Node test jobs.
+## 功能
 
-## Current milestone
+### 曲库来源（可同时连多个）
 
-The iOS core implements playback queue invariants, explicit playback state transitions, quality-specific cache identity, cancellation-safe stream resolution, AVPlayer item-readiness gating, and audio-session interruption handling. The Subsonic, Jellyfin, WebDAV and cloud adapters connect directly from the device to user-configured servers; credentials are stored locally in Keychain.
+- **本地音乐**：导入单个文件或整个文件夹（mp3 / m4a / aac / flac / wav / aiff / alac / m4b / caf 等），同名 `.lrc` 歌词自动关联；可编辑歌名 / 歌手 / 专辑、导入歌词、自定义封面。文件名是「歌手-歌名」时自动解析歌手。
+- **音乐服务器（多台同时在线）**：Navidrome / Subsonic / OpenSubsonic、Jellyfin 原生协议。每台服务器单独保存账号，曲库、搜索并发合并，歌曲按所属服务器播放、取封面、取歌词、同步星标；删掉一台服务器，它的数据（索引、收藏、最近、队列、缓存、凭证）一并删除。
+- **WebDAV 云盘（多个账号同时在线）**：坚果云、Nextcloud / ownCloud、群晖 NAS、AList 桥接、通用 WebDAV 预设；连接后可多选要扫描的目录，只索引选中的目录。
+- **国内云盘直连**：阿里云盘、百度网盘、夸克、115、天翼云盘，用你自己的 token / Cookie 连接，目录可选。注意：这几家没有面向第三方的公开音乐接口，直连走的是非官方接口，可能随对方改版失效，也可能触发账号风控；凭证只存在本机钥匙串，不上传、不进日志。介意的话请改用 WebDAV 或 AList 桥接。
 
-The server provides health, revisioned non-secret configuration, and allowlisted playback telemetry acknowledgement. It is stateless and does not persist telemetry, credentials, or media URLs.
+### 播放与界面
 
-Cloud library sync, subscriptions, account management, and persistent telemetry storage are not implemented. Future integrations must use documented and authorized interfaces.
+- 主页 / 发现 / 资料库 / 搜索四页，歌手页、专辑页、歌单页，统一搜索（本地 + 全部服务器 + 全部云盘）。
+- 全屏播放页：封面 / 歌词 / 队列三面、点歌手或专辑跳转、横滑切歌、下滑关闭、系统音量滑杆、AirPlay。
+- 迷你播放器、锁屏与控制中心 Now Playing（封面、进度、远程控制）、后台播放、耳机拔出暂停、音频中断处理。
+- 队列：下一首播放、加入队列、拖拽排序、随机 / 单曲循环 / 列表循环、倍速，队列与进度重启恢复。
+- 歌词：服务器结构化歌词、经典 LRC、同目录同名 `.lrc`，同步高亮、点行跳转；没有时间轴的纯文本歌词静态显示，不伪造时间。
+- 收藏与服务器星标同步、最近播放、随便听听、下载到本地离线听。
+- 缓存：封面两级缓存（内存 + 磁盘），歌曲音频缓存（播过的歌缓存到磁盘，下次直接播，不重新拉流）；占用大小、开关、清除都在设置里。
+- 设置里有关于页（版本、发行人、隐私说明、开源许可）和检测更新。
 
-## Packaging
+## 安装（自签）
 
-On macOS with Xcode and XcodeGen, run `scripts/build-ipa.sh` to produce an unsigned `ios/EchoNest-<version>-build<build>.ipa` for self-signing (bundle `com.haostudio.echonest`; version/build are read from `ios/project.yml`).
+EchoNest 不上架 App Store，发布的是未签名 IPA，需要自签安装：
 
-## Unified library milestone
+1. 下载 Release 里的 `EchoNest-<版本>-build<构建号>.ipa`。
+2. 用你自己的 Apple ID / 开发者证书，通过任意自签工具（如 AltStore、SideStore、Feather、KSign 等）签名后安装。
+3. 免费 Apple ID 自签有 7 天有效期和同时安装数量限制，到期需重新签名；付费开发者账号有效期更长。具体以 Apple 与自签工具的规则为准。
 
-EchoNest core includes concurrent multi-source search, cross-source recording grouping with retained playable variants, partial-source failure diagnostics, and queue append/play-next/reorder/previous/next/repeat-all operations. See [library, search, and queue contract](docs/library-search-queue.md).
+## 构建
+
+需要 macOS、Xcode 和 [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`）。
+
+```bash
+# 打未签名 IPA（版本/构建号从 ios/project.yml 读取，产物 ios/EchoNest-<版本>-build<构建号>.ipa）
+bash scripts/build-ipa.sh
+
+# 只生成 Xcode 工程
+cd ios && xcodegen generate && open EchoNest.xcodeproj
+
+# 跑测试
+swift test --package-path ios
+cd server && npm test
+```
+
+仓库结构：
+
+- `ios/`：Swift Package（`PlaybackCore` 播放与各来源适配 + `EchoNestUI` 界面）和 App 目标，`project.yml` 为 XcodeGen 配置。
+- `server/`：无依赖 Node.js API（健康检查、远程配置、播放事件确认），不保存凭证、媒体地址或遥测内容。
+- `docs/`：架构、接口、隐私与部署说明。
+- `scripts/build-ipa.sh`：打包脚本，含包内版本、图标、启动屏、后台音频等自检，检查不过不产出 IPA。
+
+## 隐私
+
+- 没有 EchoNest 账号，没有订阅，不做行为跟踪，不内置第三方统计 SDK。
+- 服务器与云盘的账号、密码、token、Cookie 只存在这台设备的钥匙串（Keychain）里，不上传到任何 EchoNest 服务器。
+- 播放、封面、歌词请求直接在你的设备与你自己的服务器 / 云盘之间进行。
+- 检测更新时只向公开更新源查询最新版本号，不发送个人信息。
+- EchoNest 只播放你有权访问的内容：本地文件、你自己服务器和你自己云盘里的音乐。它不绕过任何会员、DRM 或访问控制。
+
+## 许可
+
+EchoNest 以 [Mozilla Public License 2.0（MPL-2.0）](LICENSE) 开源。
+
+选 MPL-2.0 的原因：商用可用；文件级 copyleft——改过本项目的文件再分发时，那些文件须继续以 MPL-2.0 开源；你自己新写的文件可以闭源，整个产品不必全部开源。比 GPL 更适合「开源 + 商业版并行」，比 MIT 更能保证回馈的修改不被直接闭源拿走。
+
+协议与商标归属见 [NOTICE](NOTICE)。EchoNest 未使用第三方开源库：iOS 端只用 Apple 系统框架，服务端为无依赖 Node.js。
