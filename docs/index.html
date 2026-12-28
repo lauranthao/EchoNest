@@ -30,9 +30,9 @@ footer{margin-top:64px;color:var(--muted);font-size:14px;text-align:center}foote
 <img src="logo.png" alt="EchoNest 图标">
 <h1>EchoNest（回声巢）</h1>
 <p class="tagline">EchoNest（回声巢）——本地 + 服务器 + 云盘音乐播放器。把你自己的本地歌曲、音乐服务器和云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪。</p>
-<a class="btn" id="download" href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build44">下载最新 IPA（build44）</a>
+<a class="btn" id="download" href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build27">下载最新 IPA（build27）</a>
 <a class="btn secondary" href="https://github.com/lauranthao/EchoNest">GitHub 开源仓库</a>
-<p class="note" id="version">最新版本 v0.1.0-build44 · iOS 16+ · 未签名 IPA，需自签安装 · MPL-2.0 开源</p>
+<p class="note" id="version">最新版本 v0.1.0-build27 · iOS 18+ · 未签名 IPA，需自签安装 · MPL-2.0 开源</p>
 </section>
 
 <h2>曲库来源，可同时连多个</h2>
@@ -44,7 +44,7 @@ footer{margin-top:64px;color:var(--muted);font-size:14px;text-align:center}foote
 
 <h2>播放体验</h2>
 <div class="grid">
-<div class="card"><h3>全屏播放页</h3><p>封面 / 歌词 / 队列三面，点封面进歌词，歌词可关闭与全屏，睡眠定时与 EQ 在播放页直达，横滑切歌，系统音量，AirPlay。</p></div>
+<div class="card"><h3>全屏播放页</h3><p>封面 / 歌词 / 队列三面，点封面进歌词，逐字歌词配流动封面背景（LRC / YRC / QRC / TTML），歌词可关闭与全屏，睡眠定时与 EQ 在播放页直达，横滑切歌，系统音量，AirPlay。</p></div>
 <div class="card"><h3>歌手 / 专辑 / 歌单</h3><p>页内搜索、三钮操作行、热门单曲货架；同步歌词点行跳转，队列拖拽排序，重启恢复进度。</p></div>
 <div class="card"><h3>缓存</h3><p>封面与歌曲音频都缓存，播过的歌下次直接播，不重新拉流。</p></div>
 <div class="card"><h3>大屏适配</h3><p>iPhone、iPad 与折叠大屏自适应布局，横屏双栏。</p></div>
@@ -59,12 +59,6 @@ footer{margin-top:64px;color:var(--muted);font-size:14px;text-align:center}foote
 <div class="card"><h3>隐私</h3><p>凭证只进本机钥匙串，只播你有权访问的内容，不绕会员与 DRM。</p></div>
 </div>
 
-<h2>支持的格式</h2>
-<div class="grid">
-<div class="card"><h3>音频</h3><p>MP3、FLAC、WAV、AAC、M4A、ALAC、AIFF（AIF/AIFF）、OGG、Opus、APE、WMA、DSF、DFF（DSD）、WavPack（WV）、TTA、MPC、AC3、DTS、AMR。系统可直接解码的格式原生播放，其余格式自动转码播放（本地、服务器与云盘均适用）。</p></div>
-<div class="card"><h3>歌词</h3><p>同步歌词 LRC（同目录同名 .lrc 自动关联）、服务器结构化歌词、纯文本歌词。</p></div>
-<div class="card"><h3>歌单</h3><p>M3U 导入 / 导出。</p></div>
-</div>
 <footer>
 <p>EchoNest 由 HAo Studio 发行，以 <a href="https://github.com/lauranthao/EchoNest/blob/main/LICENSE">Mozilla Public License 2.0</a> 开源。</p>
 <p><a href="https://github.com/lauranthao/EchoNest/blob/main/README.md">中文说明</a> · <a href="en/">English</a></p>
@@ -77,8 +71,7 @@ fetch("https://api.github.com/repos/lauranthao/EchoNest/releases/latest")
   if(!rel)return;
   var ipa=(rel.assets||[]).find(function(a){return /\.ipa$/i.test(a.name)});
   if(ipa)document.getElementById("download").href=ipa.browser_download_url;
-  if(rel.tag_name)document.getElementById("download").textContent="下载最新 IPA（"+rel.tag_name.replace("v0.1.0-","")+"）";
-if(rel.tag_name)document.getElementById("version").textContent="最新版本 "+rel.tag_name+" · iOS 16+ · 未签名 IPA，需自签安装 · MPL-2.0 开源";
+  if(rel.tag_name)document.getElementById("version").textContent="最新版本 "+rel.tag_name+" · iOS 18+ · 未签名 IPA，需自签安装 · MPL-2.0 开源";
 }).catch(function(){});
 </script>
 </body>
