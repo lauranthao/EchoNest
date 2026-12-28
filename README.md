@@ -18,7 +18,7 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 
 ### 曲库来源（可同时连多个）
 
-- **本地音乐**：导入单个文件或整个文件夹（mp3 / m4a / aac / flac / wav / aiff / alac / m4b / caf 等），同名 `.lrc` 歌词自动关联；可编辑歌名 / 歌手 / 专辑、导入歌词、自定义封面。文件名是「歌手-歌名」时自动解析歌手。
+- **本地音乐**：导入单个文件或整个文件夹（全部常见音频格式：mp3 / flac / ogg / opus / ape / wma / dsf / dff / wv / tta / mpc / ac3 / dts / amr 等，系统解不了的自动转码播放），同名 `.lrc` 歌词自动关联；可编辑歌名 / 歌手 / 专辑、导入歌词、自定义封面。文件名是「歌手-歌名」时自动解析歌手。
 - **音乐服务器（多台同时在线）**：Navidrome / Subsonic / OpenSubsonic、Jellyfin、Emby、飞牛音乐（fnOS，私有接口非官方）、Songloft、Audiobookshelf（有声书/播客）、Plex（填你自己账号的 token）。另支持 SMB / NFS 共享只读浏览播放（SMB2、NFSv3；不支持 SMB1、SMB3 加密、强制签名、Kerberos、DFS、NFSv4，播放为整首下载缓存后播）。每台服务器单独保存账号，曲库、搜索并发合并，歌曲按所属服务器播放、取封面、取歌词、同步星标；删掉一台服务器，它的数据（索引、收藏、最近、队列、缓存、凭证）一并删除。
 - **Apple Music**：MusicKit 授权后搜订阅曲库、播资料库与订阅歌曲（需订阅；播放走系统播放器，均衡器/倍速不生效；自签包可能缺 MusicKit entitlement 而授权失败）。
 - **WebDAV 云盘（多个账号同时在线）**：坚果云、Nextcloud / ownCloud、群晖 NAS、AList 桥接、通用 WebDAV 预设；连接后可多选要扫描的目录，只索引选中的目录。
