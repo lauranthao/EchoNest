@@ -2359,7 +2359,12 @@ public final class AppModel: ObservableObject {
         case let MusicSourceError.unsupportedFormat(format):
             return "这首是 \(format.uppercased()) 格式，系统播放器解不了。换 mp3/m4a/flac 版本，或先下载转成 m4a 再导入"
         case let MusicSourceError.providerError(code, message):
-            return code == 40 ? "账号或密码不对" : "服务器报错：\(message)"
+            if code == 40 { return "账号或密码不对" }
+            // 天翼 IP 对不上已是人话文案，原样显示，不带服务器原文。
+            if code == NativeCloudMusicSource.cloud189IPMismatchCode {
+                return message
+            }
+            return "服务器报错：\(message)"
         case AudioPlaybackEngineError.readinessTimedOut: return "歌曲加载超时，换一首或检查网络"
         case AudioPlaybackEngineError.itemFailed:
             return "这首歌放不了：已自动重新取地址重试还是失败。可能是云盘登录失效、文件被删，或格式系统解不了"
