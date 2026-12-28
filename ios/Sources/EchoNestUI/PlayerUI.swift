@@ -107,13 +107,8 @@ struct MiniPlayerBar: View {
     @ViewBuilder
     private var cover: some View {
         let side: CGFloat = isWideBar ? 38 : 30
-        let base = CoverView(model: model, track: track, cornerRadius: EchoRadius.row)
+        CoverView(model: model, track: track, cornerRadius: EchoRadius.row)
             .frame(width: side, height: side)
-        if let namespace {
-            base.matchedGeometryEffect(id: "playerCover", in: namespace)
-        } else {
-            base
-        }
     }
 
     /// 缓冲不换 spinner：播放键保持原图标，状态文案占歌手行。
@@ -273,23 +268,6 @@ private struct ControlMetrics {
     var utilityHeight: CGFloat { 50 * scale }
     var trackHeight: CGFloat { 7 * scale }
     var totalHeight: CGFloat { 280 * scale }
-}
-
-/// 封面飞行占位框测量（大封面 / 歌词头小封面）。
-private struct BigCoverFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if next.width > 0, next.height > 0 { value = next }
-    }
-}
-
-private struct HeaderCoverFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if next.width > 0, next.height > 0 { value = next }
-    }
 }
 
 // MARK: - 自绘滑杆（轨道白0.25 / 填充白 / 拖动显 13 白 thumb，轨道不加粗）
@@ -670,8 +648,6 @@ public struct PlayerView: View {
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
     @State private var coverBounce: CGFloat = 1
-    @State private var bigCoverFrame: CGRect = .zero
-    @State private var headerCoverFrame: CGRect = .zero
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
@@ -1153,10 +1129,6 @@ public struct PlayerView: View {
         .padding(.top, topPad)
         .padding(.bottom, bottomPad)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .coordinateSpace(name: "echoPlayerRoot")
-        .overlay { sharedCoverOverlay(track, page: page) }
-        .onPreferenceChange(BigCoverFrameKey.self) { bigCoverFrame = $0 }
-        .onPreferenceChange(HeaderCoverFrameKey.self) { headerCoverFrame = $0 }
     }
 
     private func headerAnimation(presented: Bool) -> Animation? {
@@ -1169,35 +1141,6 @@ public struct PlayerView: View {
         guard !reduceMotion else { return nil }
         return .interpolatingSpring(mass: 1, stiffness: 350, damping: 40,
                                     initialVelocity: 0)
-    }
-
-    /// 单个封面在大小位置间飞行：占位框只测位置，封面本体在覆盖层。
-    @ViewBuilder
-    private func sharedCoverOverlay(_ track: Track, page: Page) -> some View {
-        if bigCoverFrame.width > 0 {
-            let expanded = page == .cover
-            let frame = expanded ? bigCoverFrame : headerCoverFrame
-            let pausedInset = expanded && !model.isPlaying
-                ? frame.width * (1 - 0.74) / 2 : 0
-            let displayed = frame.insetBy(dx: pausedInset, dy: pausedInset)
-            CoverView(model: model, track: track,
-                      cornerRadius: page == .queue ? 8 : 12)
-                .frame(width: max(displayed.width, 0),
-                       height: max(displayed.height, 0))
-                .scaleEffect(expanded ? coverBounce : 1)
-                .shadow(color: .black.opacity(
-                            expanded ? (model.isPlaying ? 0.34 : 0.18) : 0),
-                        radius: expanded ? (model.isPlaying ? 26 : 14) : 0,
-                        y: expanded ? (model.isPlaying ? 15 : 8) : 0)
-                .offset(x: expanded ? coverDrag : 0)
-                .position(x: displayed.midX, y: displayed.midY)
-                .animation(reduceMotion ? nil : echoSmooth(duration: 0.30),
-                           value: expanded)
-                .animation(reduceMotion ? nil : echoSmooth(duration: 0.48),
-                           value: model.isPlaying)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
     }
 
     private var coverShouldBounce: Bool {
@@ -1364,47 +1307,36 @@ public struct PlayerView: View {
                            isCurrent: Bool, compact: Bool) -> some View {
         Group {
             if let track {
-                if compact && isCurrent {
-                    // 本体在覆盖层飞行，这里只占位测框（首帧未测到先画本体）。
-                    ZStack {
-                        if bigCoverFrame.width == 0 {
-                            CoverView(model: model, track: track, cornerRadius: 12)
-                                .frame(width: side, height: side)
-                        }
-                        Color.clear
-                            .background {
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: BigCoverFrameKey.self,
-                                        value: geo.frame(in: .named("echoPlayerRoot")))
-                                }
-                            }
-                    }
+                // 封面本体直接画在 pager 里居中，不走测框覆盖层定位
+                // （preference 框与 overlay 坐标系对不齐，刚进播放页
+                // 封面会偏左半截）。
+                let radius = compact
+                    ? 12 : min(18, max(6, side * 18 / 340))
+                let pausedScale: CGFloat = isCurrent && !model.isPlaying
+                    ? (compact ? 0.74 : 0.95) : 1
+                CoverView(model: model, track: track, cornerRadius: radius)
                     .frame(width: side, height: side)
-                } else {
-                    let radius = compact
-                        ? 12 : min(18, max(6, side * 18 / 340))
-                    let base = CoverView(model: model, track: track,
-                                         cornerRadius: radius)
-                        .frame(width: side, height: side)
-                        .shadow(color: .black.opacity(compact ? 0.18 : 0.45),
-                                radius: compact ? 14 : 36,
-                                y: compact ? 8 : 18)
-                        .scaleEffect(!compact && isCurrent && !model.isPlaying
-                                     ? 0.95 : 1)
-                        .animation(reduceMotion ? nil
-                                   : .spring(response: 0.42, dampingFraction: 0.76),
-                                   value: model.isPlaying)
-                    base
-                }
+                    .scaleEffect(pausedScale
+                                 * (compact && isCurrent ? coverBounce : 1))
+                    .shadow(color: .black.opacity(
+                                compact && isCurrent
+                                    ? (model.isPlaying ? 0.34 : 0.18)
+                                    : (compact ? 0.18 : 0.45)),
+                            radius: compact && isCurrent
+                                ? (model.isPlaying ? 26 : 14)
+                                : (compact ? 14 : 36),
+                            y: compact && isCurrent
+                                ? (model.isPlaying ? 15 : 8)
+                                : (compact ? 8 : 18))
+                    .animation(reduceMotion ? nil : echoSmooth(duration: 0.48),
+                               value: model.isPlaying)
             } else {
                 Color.clear.frame(width: side, height: side)
             }
         }
         .frame(width: side, height: side)
-        // 紧凑时当前封面本体在覆盖层跟手，邻居页在这里跟手；
-        // 双栏整排在 coverPager 里跟手。
-        .offset(x: compact && !isCurrent ? coverDrag : 0)
+        // 紧凑时三页都在这里跟手；双栏整排在 coverPager 里跟手。
+        .offset(x: compact ? coverDrag : 0)
         .contentShape(Rectangle())
         .onTapGesture {
             guard isCurrent else { return }
@@ -1498,21 +1430,8 @@ public struct PlayerView: View {
     private func topHeader(_ track: Track, width: CGFloat,
                            coverSide: CGFloat) -> some View {
         HStack(spacing: 12) {
-            ZStack {
-                if headerCoverFrame.width == 0 {
-                    CoverView(model: model, track: track, cornerRadius: 12)
-                        .frame(width: coverSide, height: coverSide)
-                }
-                Color.clear
-                    .background {
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: HeaderCoverFrameKey.self,
-                                value: geo.frame(in: .named("echoPlayerRoot")))
-                        }
-                    }
-            }
-            .frame(width: coverSide, height: coverSide)
+            CoverView(model: model, track: track, cornerRadius: 12)
+                .frame(width: coverSide, height: coverSide)
             .contentShape(Rectangle())
             .onTapGesture { goCover() }
             .accessibilityAddTraits(.isButton)
