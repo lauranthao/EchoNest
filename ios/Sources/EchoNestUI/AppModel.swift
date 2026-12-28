@@ -985,6 +985,9 @@ public final class AppModel: ObservableObject {
         cloudTracks.removeAll { $0.sourceID == account.sourceID }
         cloudTracks += tracks
         Self.saveTracks(tracks, Self.cloudIndexPrefix + accountID)
+        // 扫描完后台自动匹配（逐首限速，已匹配/试过的跳过；一次最多 500 首，
+        // 其余播放时自动补或播放页手动匹配）。
+        scheduleAutoMatch(Array(tracks.prefix(500)))
         if let index = cloudAccounts.firstIndex(where: { $0.id == accountID }) {
             cloudAccounts[index].lastScanCount = tracks.count
             cloudAccounts[index].lastScanDate = Date()
@@ -1315,11 +1318,15 @@ public final class AppModel: ObservableObject {
         if track.sourceID == localSource.id {
             if await coverCache.isNegativeCached(forKey: key) { return nil }
             let data = await localSource.artworkData(for: track)
+                ?? MatchedMetadataStore.shared.coverData(for: track.id)
             if let data { coverCache.store(data, forKey: key) }
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
         if Self.isCloudSourceID(track.sourceID) {
+            if let matched = MatchedMetadataStore.shared.coverData(for: track.id) {
+                return matched
+            }
             guard let source = cloudSource(for: track) else { return nil }
             if await coverCache.isNegativeCached(forKey: key) { return nil }
             // 单飞：列表滚动时同一首封面被多行同时请求，只拉一次，
@@ -1671,8 +1678,11 @@ public final class AppModel: ObservableObject {
 
     public func importLocal(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
+        let knownIDs = Set(localTracks.map(\.id))
         do {
             localTracks = try await localSource.importFiles(urls)
+            // 新导入的歌后台自动匹配封面/歌词/信息（严格匹配才套）。
+            scheduleAutoMatch(localTracks.filter { !knownIDs.contains($0.id) })
             let count = await localSource.lastImportCount
             let failures = await localSource.lastImportFailures
             importNotice = failures.isEmpty
@@ -1700,7 +1710,7 @@ public final class AppModel: ObservableObject {
     // MARK: - 本地歌自定义（歌词/歌手名/封面）
 
     /// 编辑后的本地曲目同步到收藏/最近/队列/当前曲/搜索结果，锁屏一起刷新。
-    private func syncEditedLocalTrack(_ updated: Track) {
+    func syncEditedLocalTrack(_ updated: Track) {
         func replace(in list: inout [Track]) {
             for index in list.indices where list[index].id == updated.id {
                 list[index] = updated
@@ -1762,13 +1772,46 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func invalidateLocalCoverCache(_ track: Track) async {
+    func invalidateLocalCoverCache(_ track: Track) async {
         let keys = [300, 600].map {
             coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
                           fallbackID: track.sourceTrackID, kind: "track", size: $0)
         }
         await coverCache.delete(forKeys: keys)
         localCoverRevision += 1
+    }
+
+    /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
+    func applyMatchedCloudTrack(_ updated: Track) {
+        func replace(in list: inout [Track]) {
+            for index in list.indices where list[index].id == updated.id {
+                list[index] = updated
+            }
+        }
+        replace(in: &cloudTracks)
+        replace(in: &favorites); Self.saveTracks(favorites, Self.favoritesKey)
+        replace(in: &recent); Self.saveTracks(recent, Self.recentKey)
+        replace(in: &searchResults)
+        playbackQueue.replace(updated); syncQueue()
+        if currentTrack?.id == updated.id {
+            currentTrack = updated
+            publishNowPlaying()
+        }
+        if let account = cloudAccounts.first(where: { $0.sourceID == updated.sourceID }) {
+            Self.saveTracks(cloudTracks.filter { $0.sourceID == updated.sourceID },
+                            Self.cloudIndexPrefix + account.id)
+        }
+        saveQueueSnapshot(force: true)
+    }
+
+    /// 匹配完正播的这首：封面/歌词立刻上屏，不等切歌。
+    func applyMatchedToCurrent(trackID: String, coverData newCover: Data?,
+                               lyrics newLyrics: Lyrics?) {
+        guard currentTrack?.id == trackID else { return }
+        if let newCover { coverData = newCover }
+        if let newLyrics { lyrics = newLyrics }
+        localCoverRevision += 1
+        publishNowPlaying()
     }
 
     public func importLocalLyrics(_ track: Track, text: String) async {
@@ -2035,7 +2078,8 @@ public final class AppModel: ObservableObject {
         Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
     }
 
-    private func loadArtworkAndLyrics(_ track: Track, generation: Int) async {
+    private func loadArtworkAndLyrics(_ track: Track, generation: Int,
+                                      allowAutoMatch: Bool = true) async {
         isLoadingLyrics = true
         defer { if generation == playGeneration { isLoadingLyrics = false } }
         if track.sourceID == localSource.id {
@@ -2059,6 +2103,26 @@ public final class AppModel: ObservableObject {
             coverURL = url; coverData = downloaded; lyrics = remoteLyrics
         }
         publishNowPlaying()
+        // 本地/云盘歌缺歌词或封面：先用已存匹配，没有就后台严格匹配，
+        // 匹配上立刻刷新这一页（不挡播放）。
+        if allowAutoMatch,
+           track.sourceID == localSource.id || Self.isCloudSourceID(track.sourceID),
+           lyrics == nil || coverData == nil {
+            if let matchedLyrics = MatchedMetadataStore.shared.lyrics(for: track.id),
+               lyrics == nil {
+                lyrics = matchedLyrics
+            }
+            if lyrics == nil || coverData == nil {
+                Task { [weak self] in
+                    guard let self, await self.autoMatch(track),
+                          generation == self.playGeneration,
+                          self.currentTrack?.id == track.id,
+                          let current = self.currentTrack else { return }
+                    await self.loadArtworkAndLyrics(
+                        current, generation: generation, allowAutoMatch: false)
+                }
+            }
+        }
     }
 
     // MARK: - 队列恢复（关掉 App 再打开接着听）

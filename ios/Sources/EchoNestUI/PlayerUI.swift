@@ -567,6 +567,7 @@ public struct PlayerView: View {
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
+    @State private var showMatch = false
     @State private var showSleepTimer = false
     @State private var showEQ = false
     @State private var undoToast: (track: Track, index: Int)?
@@ -859,6 +860,21 @@ public struct PlayerView: View {
                 LocalTrackEditView(model: model, track: track)
             }
         }
+        .sheet(isPresented: $showMatch) {
+            if let track = model.currentTrack {
+                NavigationStack {
+                    MatchSongView(model: model, track: track)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { showMatch = false }
+                            }
+                        }
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .tint(.accentColor)
+            }
+        }
     }
 
     /// 背景：封面放大预模糊 + 播放时缓慢漂移（暂停停），
@@ -986,7 +1002,7 @@ public struct PlayerView: View {
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
                 topHeader(track, width: controlsWidth,
-                          coverSide: page == .queue ? 56 : 72)
+                          coverSide: 56)
                     .offset(y: page == .cover && !reduceMotion ? 40 : 0)
                     .opacity(page == .cover ? 0 : 1)
                     .animation(headerAnimation(presented: page != .cover),
@@ -998,6 +1014,10 @@ public struct PlayerView: View {
                       bottomOverlayHeight: controlsCollapsed
                           ? 0 : metrics.totalHeight + bottomPad,
                       closable: true)
+                    // 面板与头部/控制区同宽对齐（contentWidth 比
+                    // controlsWidth 每边多 8）。
+                    .padding(.horizontal,
+                             max(0, (contentWidth - controlsWidth) / 2))
                     .padding(.bottom, page == .queue ? metrics.totalHeight : 0)
                     .scaleEffect(page == .cover && !reduceMotion ? 0.90 : 1)
                     .opacity(page == .cover ? 0 : 1)
@@ -1346,7 +1366,7 @@ public struct PlayerView: View {
     private func topHeader(_ track: Track, width: CGFloat,
                            coverSide: CGFloat) -> some View {
         HStack(spacing: 12) {
-            CoverView(model: model, track: track, cornerRadius: 12)
+            CoverView(model: model, track: track, cornerRadius: 10)
                 .frame(width: coverSide, height: coverSide)
             .contentShape(Rectangle())
             .onTapGesture { goCover() }
@@ -1356,7 +1376,7 @@ public struct PlayerView: View {
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
-        .frame(width: width, height: 72)
+        .frame(width: width, height: coverSide)
     }
 
     /// 裸 ellipsis 菜单（框40，tint 白 + 深色）：歌词时间调节 /
@@ -1414,6 +1434,12 @@ public struct PlayerView: View {
             if track.sourceID == model.localSource.id {
                 Button { showEdit = true } label: {
                     Label("编辑歌曲（歌手/封面/歌词）", systemImage: "pencil")
+                }
+            }
+            if track.sourceID == model.localSource.id
+                || AppModel.isCloudSourceID(track.sourceID) {
+                Button { showMatch = true } label: {
+                    Label("匹配歌曲（封面/歌词/信息）", systemImage: "sparkles")
                 }
             }
         } label: {
@@ -2087,26 +2113,40 @@ struct LyricsPage: View {
     @ViewBuilder
     private var content: some View {
         Group {
-            if model.isLoadingLyrics && model.lyrics == nil {
-                VStack(spacing: EchoSpace.l) {
-                    ProgressView().tint(.white)
-                    Text("歌词加载中…").foregroundStyle(.white.opacity(0.7))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let lyrics = model.lyrics, !lyrics.lines.isEmpty {
+            if let lyrics = model.lyrics, !lyrics.lines.isEmpty {
                 loaded(lyrics)
-            } else if model.currentTrack?.sourceID == model.localSource.id {
-                stateView(icon: "doc.text", title: "本地歌曲没有歌词",
-                          message: "把同名 .lrc 文件和歌曲一起导入就能显示",
-                          showsRetry: false)
-            } else if model.errorMessage != nil {
-                stateView(icon: "exclamationmark.octagon", title: "歌词加载失败",
-                          message: model.errorMessage ?? "",
-                          showsRetry: true)
             } else {
-                stateView(icon: "music.note.list", title: "暂无歌词",
-                          message: "服务器没有提供这首歌的歌词",
-                          showsRetry: true)
+                // 加载/空/失败态：面板延伸到控制浮层底下，居中前先
+                // 扣掉浮层高度，否则文字与「重新加载」会压到进度条上。
+                Group {
+                    if model.isLoadingLyrics && model.lyrics == nil {
+                        VStack(spacing: EchoSpace.l) {
+                            ProgressView().tint(.white)
+                            Text("歌词加载中…")
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if model.currentTrack?.sourceID
+                                == model.localSource.id {
+                        stateView(icon: "doc.text", title: "本地歌曲没有歌词",
+                                  message: "把同名 .lrc 文件和歌曲一起导入就能显示",
+                                  showsRetry: false)
+                    } else if model.errorMessage != nil {
+                        stateView(icon: "exclamationmark.octagon",
+                                  title: "歌词加载失败",
+                                  message: model.errorMessage ?? "",
+                                  showsRetry: true)
+                    } else {
+                        stateView(icon: "music.note.list", title: "暂无歌词",
+                                  message: "服务器没有提供这首歌的歌词",
+                                  showsRetry: true)
+                    }
+                }
+                .padding(.bottom,
+                         controlsVisible ? bottomOverlayHeight : 0)
+                .animation(reduceMotion ? nil
+                           : .easeInOut(duration: 0.34),
+                           value: controlsVisible)
             }
         }
         .contentShape(Rectangle())

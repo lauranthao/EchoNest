@@ -407,44 +407,58 @@ struct WiFiTransferView: View {
     }
 }
 
-struct OnlineMetadataView: View {
+/// 匹配歌曲页：播放页更多菜单 / 设置共用。歌名歌手可改（云盘歌
+/// 文件名解析不准时手动纠），打开自动搜，点候选即套用封面/歌词/信息。
+struct MatchSongView: View {
     @ObservedObject var model: AppModel
+    let track: Track
+    @Environment(\.dismiss) private var dismiss
+    @State private var title: String
+    @State private var artist: String
     @State private var candidates: [MetadataCandidate] = []
     @State private var searching = false
+    @State private var applyingID: String?
     @State private var message: String?
+
+    init(model: AppModel, track: Track) {
+        self.model = model
+        self.track = track
+        let query = AppModel.matchQuery(for: track)
+        _title = State(initialValue: query?.title ?? track.title)
+        _artist = State(initialValue: query?.artist ?? track.artist)
+    }
+
     var body: some View {
         Form {
-            Section {
-                if let track = model.currentTrack {
-                    Text("\(track.artist) - \(track.title)")
-                    Button(searching ? "搜索中…" : "搜索在线封面/歌词/信息") {
-                        searching = true; message = nil
-                        Task {
-                            do {
-                                candidates = try await OnlineMetadataService()
-                                    .searchCandidates(
-                                        title: track.title, artist: track.artist,
-                                        duration: track.durationSeconds.map(Double.init))
-                                if candidates.isEmpty { message = "没找到候选" }
-                            } catch {
-                                message = "搜索失败：\(error.localizedDescription)"
-                            }
-                            searching = false
-                        }
-                    }
-                    .disabled(searching)
-                    Text("严格匹配歌手+歌名+时长（差≤3秒）才标「严格匹配」；其余需手动确认，匹配不上不套。")
+            Section("这首歌") {
+                TextField("歌名", text: $title)
+                TextField("歌手", text: $artist)
+                if let matched = model.matchedMetadata(for: track) {
+                    Text("已匹配：\(matched.candidate.artist) - \(matched.candidate.title)"
+                         + (matched.auto ? "（自动）" : "（手动）"))
                         .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text("先播放一首歌，再来匹配。").foregroundStyle(.secondary)
                 }
+                Button(searching ? "搜索中…" : "搜索匹配") { search() }
+                    .disabled(searching
+                              || title.trimmingCharacters(in: .whitespaces).isEmpty
+                              || artist.trimmingCharacters(in: .whitespaces).isEmpty)
+                Text("自动匹配只套严格同歌（歌手+歌名+时长差≤3秒）；手动点候选按你选的套，封面、歌词、专辑一起补。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 if let message { Text(message).foregroundStyle(.secondary) }
             }
             Section("候选") {
+                if candidates.isEmpty, !searching {
+                    Text("暂无候选，改歌名/歌手再搜。").foregroundStyle(.secondary)
+                }
                 ForEach(candidates) { candidate in
                     Button {
-                        if let track = model.currentTrack {
-                            Task { await model.applyOnlineCandidate(candidate, to: track) }
+                        applyingID = candidate.id
+                        Task {
+                            let ok = await model.applyOnlineCandidate(
+                                candidate, to: track)
+                            applyingID = nil
+                            if ok { dismiss() }
+                            else { message = "匹配失败，再试一次" }
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -458,23 +472,70 @@ struct OnlineMetadataView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(candidate.title).lineLimit(1)
                                 Text("\(candidate.artist) · \(candidate.album ?? "")")
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1)
                                 Text(candidate.source.displayName
-                                     + (isStrict(candidate) ? " · 严格匹配" : " · 手动确认"))
+                                     + durationText(candidate)
+                                     + (isStrict(candidate)
+                                        ? " · 严格匹配" : " · 手动确认"))
                                     .font(.caption2)
-                                    .foregroundStyle(isStrict(candidate) ? .green : .orange)
+                                    .foregroundStyle(isStrict(candidate)
+                                                     ? .green : .orange)
+                            }
+                            Spacer()
+                            if applyingID == candidate.id {
+                                ProgressView()
                             }
                         }
                     }
+                    .disabled(applyingID != nil)
                 }
             }
         }
-        .navigationTitle("在线匹配").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("匹配歌曲").navigationBarTitleDisplayMode(.inline)
+        .task { if candidates.isEmpty { search() } }
     }
+
+    private func search() {
+        searching = true; message = nil
+        let queryTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                candidates = try await OnlineMetadataService().searchCandidates(
+                    title: queryTitle, artist: queryArtist,
+                    duration: track.durationSeconds.map(Double.init))
+                if candidates.isEmpty { message = "没找到候选" }
+            } catch {
+                message = "搜索失败，检查网络再试"
+            }
+            searching = false
+        }
+    }
+
+    private func durationText(_ candidate: MetadataCandidate) -> String {
+        guard let seconds = candidate.durationSeconds else { return "" }
+        let total = Int(seconds.rounded())
+        return String(format: " · %d:%02d", total / 60, total % 60)
+    }
+
     private func isStrict(_ candidate: MetadataCandidate) -> Bool {
-        guard let track = model.currentTrack else { return false }
-        return OnlineMetadataService.isStrictMatch(
-            candidate, title: track.title, artist: track.artist,
+        OnlineMetadataService.isStrictMatch(
+            candidate, title: title, artist: artist,
             duration: track.durationSeconds.map(Double.init))
+    }
+}
+
+struct OnlineMetadataView: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        if let track = model.currentTrack {
+            MatchSongView(model: model, track: track)
+        } else {
+            Form {
+                Text("先播放一首歌，再来匹配。").foregroundStyle(.secondary)
+            }
+            .navigationTitle("匹配歌曲").navigationBarTitleDisplayMode(.inline)
+        }
     }
 }

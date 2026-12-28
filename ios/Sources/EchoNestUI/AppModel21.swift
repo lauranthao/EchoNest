@@ -199,27 +199,286 @@ extension AppModel {
 }
 
 extension AppModel {
-    public func applyOnlineCandidate(_ candidate: MetadataCandidate, to track: Track) async {
-        let service = OnlineMetadataService()
-        if track.sourceID == localSource.id {
-            await editLocalMetadata(track, title: candidate.title,
-                                    artist: candidate.artist,
-                                    album: candidate.album ?? track.album ?? "")
-            if let url = candidate.artworkURL,
-               let (data, _) = try? await URLSession.shared.data(from: url) {
-                await setLocalCover(track, imageData: data)
+    // MARK: - 自动/手动匹配（导入、云盘、播放页）
+
+    /// 匹配查询：歌手未知（云盘歌常见 artist=云盘/未知艺术家）时
+    /// 按文件名「歌手-歌名」拆；歌名带歌手前缀时去掉前缀。
+    public static func matchQuery(for track: Track) -> (title: String, artist: String)? {
+        var title = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unknownArtists: Set<String> = ["", "未知艺术家", "未知歌手", "云盘",
+                                           "Unknown Artist", "unknown"]
+        if unknownArtists.contains(artist) {
+            artist = ""
+            for separator in [" - ", " – ", " — ", "-", "–", "—"] {
+                let parts = title.components(separatedBy: separator)
+                guard parts.count >= 2 else { continue }
+                let name = parts[0].trimmingCharacters(in: .whitespaces)
+                let song = parts.dropFirst().joined(separator: separator)
+                    .trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty, !song.isEmpty, name.count <= 40 {
+                    artist = name; title = song
+                }
+                break
+            }
+        } else {
+            for separator in [" - ", " – ", " — ", "-", "–", "—"] {
+                let prefix = artist + separator
+                if title.hasPrefix(prefix) {
+                    title = String(title.dropFirst(prefix.count))
+                        .trimmingCharacters(in: .whitespaces)
+                    break
+                }
             }
         }
-        if let online = try? await service.lyrics(for: candidate),
-           let text = online.syncedLyrics ?? online.plainLyrics {
-            if track.sourceID == localSource.id {
-                await importLocalLyrics(track, text: text)
-            } else if currentTrack?.id == track.id {
-                lyrics = online.lyrics
+        guard !title.isEmpty, !artist.isEmpty else { return nil }
+        return (title, artist)
+    }
+
+    public func matchedMetadata(for track: Track) -> MatchedMetadata? {
+        MatchedMetadataStore.shared.matched(for: track.id)
+    }
+
+    /// 批量自动匹配（导入/云盘扫描后）：后台逐首、严格匹配才套，
+    /// 已匹配/近 7 天试过没匹配上的跳过，不重复打接口。
+    public func scheduleAutoMatch(_ tracks: [Track]) {
+        let eligible = tracks.filter {
+            ($0.sourceID == localSource.id || Self.isCloudSourceID($0.sourceID))
+                && $0.durationSeconds != nil
+                && matchedMetadata(for: $0) == nil
+                && Self.matchQuery(for: $0) != nil
+        }
+        guard !eligible.isEmpty else { return }
+        MatchedMetadataStore.shared.enqueueAutoMatch(eligible) { [weak self] batch in
+            guard let self else { return 0 }
+            var matched = 0
+            for track in batch {
+                if await self.autoMatch(track) { matched += 1 }
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
-            importNotice = "已匹配：\(candidate.artist) - \(candidate.title)（含歌词）"
+            if matched > 0, batch.count > 1 {
+                self.importNotice = "自动匹配完成：\(matched) 首已补封面/歌词/信息"
+            }
+            return matched
+        }
+    }
+
+    /// 单首自动匹配：只认严格匹配（歌手+歌名+时长差≤3秒），
+    /// 查不到就记一次尝试，7 天内不重试（手动匹配不受限）。
+    @discardableResult
+    public func autoMatch(_ track: Track) async -> Bool {
+        guard track.sourceID == localSource.id || Self.isCloudSourceID(track.sourceID),
+              let duration = track.durationSeconds,
+              matchedMetadata(for: track) == nil,
+              let query = Self.matchQuery(for: track) else { return false }
+        let fingerprint = "\(query.artist)|\(query.title)|\(duration)"
+        if MatchedMetadataStore.shared.recentlyAttempted(
+            trackID: track.id, fingerprint: fingerprint) { return false }
+        MatchedMetadataStore.shared.recordAttempt(
+            trackID: track.id, fingerprint: fingerprint)
+        guard let candidate = try? await OnlineMetadataService().strictMatch(
+            title: query.title, artist: query.artist,
+            duration: Double(duration)) else { return false }
+        return await applyOnlineCandidate(candidate, to: track, auto: true, quiet: true)
+    }
+
+    /// 套用候选（手动选的或自动严格匹配的）：歌词+封面+信息一起补。
+    /// 本地歌写覆盖层/自定义封面/同名 .lrc；云盘歌写匹配记录+
+    /// 更新索引里的歌名/歌手/专辑，封面歌词存本机，下次直接用。
+    @discardableResult
+    public func applyOnlineCandidate(_ candidate: MetadataCandidate, to track: Track,
+                                     auto: Bool = false, quiet: Bool = false) async -> Bool {
+        let service = OnlineMetadataService()
+        let online = try? await service.lyrics(for: candidate)
+        let lyricsText = online?.syncedLyrics ?? online?.plainLyrics
+        var coverImageData: Data?
+        if let url = candidate.artworkURL,
+           let (data, response) = try? await URLSession.shared.data(from: url),
+           (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
+           data.count > 100, data.count < 5_000_000 {
+            coverImageData = data
+        }
+        var coverFile: String?
+        if track.sourceID == localSource.id {
+            if let updated = try? await localSource.updateMetadata(
+                track, title: candidate.title, artist: candidate.artist,
+                album: candidate.album ?? track.album) {
+                localTracks = updated
+            }
+            if let coverImageData {
+                if let updated = try? await localSource.setCustomCover(
+                    track, imageData: coverImageData) {
+                    localTracks = updated
+                }
+                await invalidateLocalCoverCache(track)
+            }
+            if let lyricsText {
+                _ = try? await localSource.importLyrics(track, text: lyricsText)
+            }
+            if let updated = localTracks.first(where: { $0.id == track.id }) {
+                syncEditedLocalTrack(updated)
+            }
+        } else if Self.isCloudSourceID(track.sourceID) {
+            if let coverImageData {
+                coverFile = MatchedMetadataStore.shared.saveCover(
+                    coverImageData, trackID: track.id)
+            }
+            let updated = Track(
+                id: track.id, title: candidate.title, artist: candidate.artist,
+                sourceID: track.sourceID, sourceTrackID: track.sourceTrackID,
+                album: candidate.album ?? track.album,
+                durationSeconds: track.durationSeconds,
+                coverArtID: track.coverArtID, albumID: track.albumID,
+                artistID: track.artistID,
+                trackNumber: candidate.trackNumber ?? track.trackNumber,
+                year: candidate.releaseYear ?? track.year,
+                genre: candidate.genre ?? track.genre)
+            applyMatchedCloudTrack(updated)
         } else {
-            importNotice = "已匹配：\(candidate.artist) - \(candidate.title)（无歌词）"
+            // 服务器歌不改信息，只在正播时补歌词。
+            if currentTrack?.id == track.id, let online {
+                applyMatchedToCurrent(trackID: track.id,
+                                      coverData: coverImageData,
+                                      lyrics: online.lyrics)
+            }
+            if !quiet {
+                importNotice = lyricsText != nil
+                    ? "已匹配歌词：\(candidate.artist) - \(candidate.title)"
+                    : "已匹配：\(candidate.artist) - \(candidate.title)（无歌词）"
+            }
+            return true
+        }
+        MatchedMetadataStore.shared.save(MatchedMetadata(
+            candidate: candidate, lyricsText: lyricsText,
+            coverFile: coverFile, auto: auto, date: Date()), for: track.id)
+        if currentTrack?.id == track.id {
+            applyMatchedToCurrent(trackID: track.id,
+                                  coverData: coverImageData,
+                                  lyrics: online?.lyrics)
+        }
+        if !quiet {
+            importNotice = lyricsText != nil
+                ? "已匹配：\(candidate.artist) - \(candidate.title)（含歌词）"
+                : "已匹配：\(candidate.artist) - \(candidate.title)（无歌词）"
+        }
+        return true
+    }
+}
+
+/// 一首歌的匹配结果（云盘歌封面/歌词存本机，重启还在）。
+public struct MatchedMetadata: Codable, Equatable {
+    public var candidate: MetadataCandidate
+    public var lyricsText: String?
+    public var coverFile: String?
+    public var auto: Bool
+    public var date: Date
+}
+
+/// 匹配记录存储：Documents/echonest-matched.json + 封面目录。
+/// 只在主线程用（AppModel 是 MainActor）。
+@MainActor
+final class MatchedMetadataStore {
+    static let shared = MatchedMetadataStore()
+
+    private struct Attempt: Codable {
+        var fingerprint: String
+        var date: Date
+    }
+    private struct FileData: Codable {
+        var matched: [String: MatchedMetadata] = [:]
+        var attempts: [String: Attempt] = [:]
+    }
+
+    private var data: FileData
+    private var pending: [Track] = []
+    private var worker: Task<Void, Never>?
+
+    private static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("echonest-matched.json")
+    }
+    private static var coversDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("echonest-matched-covers", isDirectory: true)
+    }
+
+    private init() {
+        if let raw = try? Data(contentsOf: Self.fileURL),
+           let decoded = try? JSONDecoder().decode(FileData.self, from: raw) {
+            data = decoded
+        } else {
+            data = FileData()
+        }
+    }
+
+    private func persist() {
+        if let raw = try? JSONEncoder().encode(data) {
+            try? raw.write(to: Self.fileURL, options: .atomic)
+        }
+    }
+
+    func matched(for trackID: String) -> MatchedMetadata? { data.matched[trackID] }
+
+    func save(_ matched: MatchedMetadata, for trackID: String) {
+        data.matched[trackID] = matched
+        data.attempts[trackID] = nil
+        persist()
+    }
+
+    func recentlyAttempted(trackID: String, fingerprint: String) -> Bool {
+        guard let attempt = data.attempts[trackID],
+              attempt.fingerprint == fingerprint else { return false }
+        return Date().timeIntervalSince(attempt.date) < 7 * 24 * 3600
+    }
+
+    func recordAttempt(trackID: String, fingerprint: String) {
+        data.attempts[trackID] = Attempt(fingerprint: fingerprint, date: Date())
+        persist()
+    }
+
+    func saveCover(_ imageData: Data, trackID: String) -> String? {
+        let dir = Self.coversDirectory
+        do {
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+        } catch { return nil }
+        let name = trackID.unicodeScalars
+            .map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }
+            .joined() + ".img"
+        do {
+            try imageData.write(
+                to: dir.appendingPathComponent(name), options: .atomic)
+        } catch { return nil }
+        return name
+    }
+
+    func coverData(for trackID: String) -> Data? {
+        guard let file = data.matched[trackID]?.coverFile,
+              let image = try? Data(contentsOf:
+                Self.coversDirectory.appendingPathComponent(file)),
+              !image.isEmpty else { return nil }
+        return image
+    }
+
+    func lyrics(for trackID: String) -> Lyrics? {
+        guard let text = data.matched[trackID]?.lyricsText,
+              !text.isEmpty else { return nil }
+        return Lyrics.parseSyncedOrPlain(text)
+    }
+
+    /// 自动匹配队列：一次跑一批，跑的时候新来的排队，不并发打接口。
+    func enqueueAutoMatch(_ tracks: [Track],
+                          work: @escaping @MainActor ([Track]) async -> Int) {
+        let known = Set(pending.map(\.id))
+        pending += tracks.filter { !known.contains($0.id) }
+        guard worker == nil else { return }
+        worker = Task { @MainActor [weak self] in
+            while let self, !self.pending.isEmpty {
+                let batch = self.pending
+                self.pending = []
+                _ = await work(batch)
+            }
+            self?.worker = nil
         }
     }
 }
