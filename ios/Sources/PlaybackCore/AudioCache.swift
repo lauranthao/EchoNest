@@ -180,6 +180,17 @@ public actor AudioCache {
         return total
     }
 
+    /// 删一首的缓存（缓存文件坏了播不了时自愈：删掉重取直链）。
+    public func delete(_ track: Track) {
+        let key = Self.cacheKey(sourceID: track.sourceID,
+                                sourceTrackID: track.sourceTrackID)
+        if let url = cachedFileURL(forKey: key) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        try? FileManager.default.removeItem(
+            at: directory.appendingPathComponent("\(key).json"))
+    }
+
     /// 删账号时清该来源的全部音频缓存。
     public func deleteSource(sourceID: String) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []

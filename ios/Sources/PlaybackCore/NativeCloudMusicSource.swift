@@ -163,9 +163,9 @@ public actor NativeCloudMusicSource: CloudMusicSource {
 
     public func track(for entry: WebDAVEntry) -> Track {
         let base = (entry.name as NSString).deletingPathExtension
-        let parts = base.components(separatedBy: " - ")
-        let artist = parts.count > 1 ? parts[0] : "云盘"
-        let title = parts.count > 1 ? parts.dropFirst().joined(separator: " - ") : base
+        let parsed = FilenameTrackParser.parse(base, fallbackArtist: "云盘")
+        let artist = parsed.artist
+        let title = parsed.title
         let ref = NativeCloudRef(fileID: entry.path,
                                  parentID: entry.parentID ?? provider.rootID,
                                  name: entry.name, extraID: entry.extraID)

@@ -269,10 +269,9 @@ public actor WebDAVMusicSource: CloudMusicSource {
 
     public func track(for entry: WebDAVEntry) -> Track {
         let base = (entry.name as NSString).deletingPathExtension
-        // 常见命名「歌手 - 歌名」拆一下，拆不出就整名当歌名
-        let parts = base.components(separatedBy: " - ")
-        let artist = parts.count > 1 ? parts[0] : "云盘"
-        let title = parts.count > 1 ? parts.dropFirst().joined(separator: " - ") : base
+        let parsed = FilenameTrackParser.parse(base, fallbackArtist: "云盘")
+        let artist = parsed.artist
+        let title = parsed.title
         let folder = (entry.path as NSString).deletingLastPathComponent
         return Track(sourceID: id, sourceTrackID: entry.path,
                      title: title, artist: artist,

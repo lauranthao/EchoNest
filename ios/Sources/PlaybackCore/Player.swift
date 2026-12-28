@@ -109,34 +109,26 @@ public actor PlaybackCoordinator: Player {
         guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
-            // 音频缓存命中直接播本地文件，不拉流、直链过期也不受影响；
-            // 本地歌本身就是文件，不重复缓存。
-            let cacheSource = sources[track.sourceID]
-            let cacheVersion = await cacheSource?.cacheVersion(for: track)
-            if track.sourceID != "local", let audioCache,
-               let cached = await audioCache.cachedURL(for: track, version: cacheVersion) {
-                guard activeAttempt == attempt else { throw CancellationError() }
-                try await engine.play(url: cached, headers: [:],
-                                      token: token, startAt: startAt)
-                guard activeAttempt == attempt else { throw CancellationError() }
-                stateMachine.force(.playing(trackID: track.id))
-                return
+            if let format = Self.unplayableFormat(for: track) {
+                throw MusicSourceError.unsupportedFormat(format)
             }
-            guard let source = sources[track.sourceID] else {
-                throw MusicSourceError.unsupportedTrack
-            }
-            let url = try await source.streamURL(for: track)
-            try Task.checkCancellation()
-            guard activeAttempt == attempt else { throw CancellationError() }
-            let headers = await source.streamHeaders(for: track)
-            guard activeAttempt == attempt else { throw CancellationError() }
-            try await engine.play(url: url, headers: headers,
-                                  token: token, startAt: startAt)
-            guard activeAttempt == attempt else { throw CancellationError() }
-            stateMachine.force(.playing(trackID: track.id))
-            // 播起来后后台把这首落盘缓存，下次直接播本地。
-            if track.sourceID != "local", let audioCache {
-                await audioCache.storeInBackground(track: track, url: url, headers: headers, version: cacheVersion)
+            do {
+                try await attemptOnce(track, token: token,
+                                      startAt: startAt, attempt: attempt,
+                                      allowCache: true)
+            } catch let error as AudioPlaybackEngineError
+                where track.sourceID != "local" {
+                // 云盘/服务器直链会过期、缓存文件也可能坏：删缓存、
+                // 重新取一条新直链自动再试一次，不让用户手动重播。
+                guard activeAttempt == attempt else { throw error }
+                await audioCache?.delete(track)
+                await engine.stop()
+                guard activeAttempt == attempt else {
+                    throw CancellationError()
+                }
+                try await attemptOnce(track, token: token,
+                                      startAt: startAt, attempt: attempt,
+                                      allowCache: false)
             }
         } catch {
             // 已被新一次播放/stop 取代：不碰引擎（那是新歌的），直接抛。
@@ -147,14 +139,61 @@ public actor PlaybackCoordinator: Player {
                 failure = .cancelled
             } else if error is AudioPlaybackEngineError {
                 failure = .invalidAudioResponse
-            } else if let sourceError = error as? MusicSourceError,
-                      sourceError == .unauthorized || sourceError == .forbidden {
-                failure = .resolveFailed
             } else {
                 failure = .resolveFailed
             }
             stateMachine.force(.failed(trackID: track.id, reason: failure))
             throw error
+        }
+    }
+
+    /// 系统播放器解不了的格式：扫描时 ogg/opus 会进曲库（本地导入有
+    /// 探活转码，云盘没有），点开才失败。先按文件名认出来报格式名，
+    /// 不再笼统报「地址或格式有问题」。
+    static func unplayableFormat(for track: Track) -> String? {
+        let unplayable: Set<String> = [
+            "ogg", "opus", "ape", "wma", "dsf", "dff", "mka", "tta", "wv"
+        ]
+        var name = track.sourceTrackID
+        if let ref = NativeCloudRef.decode(track.sourceTrackID) {
+            name = ref.name
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        return unplayable.contains(ext) ? ext : nil
+    }
+
+    private func attemptOnce(_ track: Track, token: String,
+                             startAt: Double, attempt: UUID,
+                             allowCache: Bool) async throws {
+        // 音频缓存命中直接播本地文件，不拉流、直链过期也不受影响；
+        // 本地歌本身就是文件，不重复缓存。
+        let cacheSource = sources[track.sourceID]
+        let cacheVersion = await cacheSource?.cacheVersion(for: track)
+        if allowCache, track.sourceID != "local", let audioCache,
+           let cached = await audioCache.cachedURL(for: track, version: cacheVersion) {
+            guard activeAttempt == attempt else { throw CancellationError() }
+            try await engine.play(url: cached, headers: [:],
+                                  token: token, startAt: startAt)
+            guard activeAttempt == attempt else { throw CancellationError() }
+            stateMachine.force(.playing(trackID: track.id))
+            return
+        }
+        guard let source = sources[track.sourceID] else {
+            throw MusicSourceError.unsupportedTrack
+        }
+        // 直链每次现取，不存旧地址（各家签名直链几小时就过期）。
+        let url = try await source.streamURL(for: track)
+        try Task.checkCancellation()
+        guard activeAttempt == attempt else { throw CancellationError() }
+        let headers = await source.streamHeaders(for: track)
+        guard activeAttempt == attempt else { throw CancellationError() }
+        try await engine.play(url: url, headers: headers,
+                              token: token, startAt: startAt)
+        guard activeAttempt == attempt else { throw CancellationError() }
+        stateMachine.force(.playing(trackID: track.id))
+        // 播起来后后台把这首落盘缓存，下次直接播本地。
+        if track.sourceID != "local", let audioCache {
+            await audioCache.storeInBackground(track: track, url: url, headers: headers, version: cacheVersion)
         }
     }
 

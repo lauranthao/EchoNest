@@ -100,3 +100,49 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
         )
     }
 }
+
+/// 文件名拆歌手/歌名（本地导入、云盘、WebDAV、共享共用一份）。
+/// 常见两种顺序都有：「歌手 - 歌名」和「歌名 - 歌手」（如
+/// 「16月6日晴 - 陈奕迅」）。默认按歌手在前；左边明显是歌名
+/// （带日期、括号版本词、feat）且右边像人名时才反过来。
+/// 拆不准的由在线严格匹配反查纠正，不在这里猜。
+public enum FilenameTrackParser {
+    public static func parse(_ base: String,
+                             fallbackArtist: String) -> (title: String, artist: String) {
+        var name = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 去掉曲目号前缀：01. / 01、 / 01_ / 01 -
+        if let range = name.range(
+            of: #"^\d{1,3}\s*[.、_]\s*"#, options: .regularExpression) {
+            name = String(name[range.upperBound...])
+        }
+        for separator in [" - ", " – ", " — ", "-", "–", "—"] {
+            let parts = name.components(separatedBy: separator)
+            guard parts.count >= 2 else { continue }
+            let left = parts[0].trimmingCharacters(in: .whitespaces)
+            let right = parts.dropFirst().joined(separator: separator)
+                .trimmingCharacters(in: .whitespaces)
+            guard !left.isEmpty, !right.isEmpty, left.count <= 60 else {
+                continue
+            }
+            if looksLikeTitle(left), !looksLikeTitle(right),
+               right.count <= 30 {
+                return (title: left, artist: right)
+            }
+            return (title: right, artist: left)
+        }
+        return (title: name, artist: fallbackArtist)
+    }
+
+    /// 明显是歌名不是人名的特征：日期、括号、版本/合作词。
+    static func looksLikeTitle(_ text: String) -> Bool {
+        if text.contains("月"), text.contains("日") { return true }
+        if text.contains("(") || text.contains("（")
+            || text.contains("[") || text.contains("【") { return true }
+        let lowered = text.lowercased()
+        for word in ["feat", "ft.", "live", "remix", "伴奏", "现场",
+                     "版)", "版）", "cover", "demo"] {
+            if lowered.contains(word) { return true }
+        }
+        return false
+    }
+}
