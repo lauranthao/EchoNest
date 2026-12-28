@@ -8,7 +8,7 @@ import UIKit
 import UniformTypeIdentifiers
 #endif
 
-/// 本地歌编辑：歌名/歌手/专辑、自定义封面、歌词导入（.lrc 文件或粘贴文本）。
+/// 本地歌编辑：歌名/歌手/专辑、自定义封面、歌词导入（歌词文件或粘贴文本）。
 /// 保存后曲库/播放页/迷你条/锁屏同步，重启保留（覆盖层存沙盒）。
 struct LocalTrackEditView: View {
     @ObservedObject var model: AppModel
@@ -106,7 +106,7 @@ struct LocalTrackEditView: View {
                             }
                         }
                     } label: {
-                        Label("导入 .lrc 歌词文件", systemImage: "doc.text")
+                        Label("导入歌词文件（LRC/YRC/QRC/TTML）", systemImage: "doc.text")
                     }
                     TextEditor(text: $lyricsText)
                         .frame(minHeight: 160)
@@ -185,8 +185,10 @@ struct LocalTrackEditView: View {
     }
 
     private var lyricsTypes: [UTType] {
-        var types: [UTType] = [.plainText, .text]
-        if let lrc = UTType(filenameExtension: "lrc") { types.append(lrc) }
+        var types: [UTType] = [.plainText, .text, .xml]
+        for ext in ["lrc", "yrc", "qrc", "ttml", "lys", "lyl", "lqe"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
         return types
     }
 

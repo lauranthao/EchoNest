@@ -35,16 +35,53 @@ public final class PlaybackClock: ObservableObject {
 @MainActor
 public final class AppModel: ObservableObject {
     public let clock = PlaybackClock()
+    /// 歌词舞台桥：位置 tick 只进控制器，不发布 SwiftUI 状态，
+    /// 900 首列表不跟着重排（与 PlaybackClock 同一条规矩）。
+    let lyricsStage = MelismaLyricsBridge()
+    private var suppressLyricsSync = false
     public var position: Double {
-        get { clock.position } set { clock.position = newValue }
+        get { clock.position }
+        set {
+            clock.position = newValue
+            if !suppressLyricsSync { syncLyricsStage() }
+        }
     }
     public var duration: Double {
-        get { clock.duration } set { clock.duration = newValue }
+        get { clock.duration }
+        set {
+            clock.duration = newValue
+            lyricsStage.setDuration(newValue)
+        }
     }
     @Published public private(set) var currentTrack: Track?
-    @Published public private(set) var isPlaying = false
-    @Published public private(set) var isPreparing = false
-    @Published public private(set) var isBuffering = false
+    @Published public private(set) var isPlaying = false {
+        didSet { syncLyricsStage() }
+    }
+    @Published public private(set) var isPreparing = false {
+        didSet { syncLyricsStage() }
+    }
+    @Published public private(set) var isBuffering = false {
+        didSet { syncLyricsStage() }
+    }
+
+    /// 歌词时钟的真实走停：缓冲/准备中不算在播。
+    private var lyricsStagePlaying: Bool {
+        isPlaying && !isBuffering && !isPreparing
+    }
+
+    /// Apple Music 走系统播放器、倍速不生效，歌词时钟按 1 倍走，
+    /// 不然逐字高亮会跑在声音前面再被轮询拽回。
+    private var lyricsStageRate: Double {
+        currentTrack?.sourceID.hasPrefix("appleMusic:") == true
+            ? 1 : playbackRate
+    }
+
+    private func syncLyricsStage(seek: Bool = false, cascade: Bool = false) {
+        lyricsStage.sync(
+            position: position, playing: lyricsStagePlaying,
+            rate: lyricsStageRate, offset: lyricsTimeOffset,
+            seek: seek, cascade: cascade)
+    }
     @Published public private(set) var errorMessage: String? {
         didSet {
             // 切歌/切页取消旧任务不是错误，绝不显示黄字。
@@ -105,14 +142,26 @@ public final class AppModel: ObservableObject {
     }
     private var favoriteTrackIDs: Set<String> = []
     @Published public var recent: [Track] = []
-    @Published public var lyrics: Lyrics?
+    @Published public var lyrics: Lyrics? {
+        didSet {
+            lyricsStage.updateLyrics(
+                lyrics, position: position, playing: lyricsStagePlaying,
+                rate: lyricsStageRate, offset: lyricsTimeOffset,
+                duration: duration)
+        }
+    }
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
     /// position + offset 找行，点行 seek 到 line.time - offset。
     @Published public var lyricsTimeOffset: Double {
-        didSet { UserDefaults.standard.set(lyricsTimeOffset, forKey: Self.lyricsOffsetKey) }
+        didSet {
+            UserDefaults.standard.set(lyricsTimeOffset, forKey: Self.lyricsOffsetKey)
+            syncLyricsStage(seek: true)
+        }
     }
     @Published public private(set) var coverURL: URL?
-    @Published public private(set) var coverData: Data?
+    @Published public private(set) var coverData: Data? {
+        didSet { lyricsStage.updateArtwork(data: coverData) }
+    }
     @Published public private(set) var isSearching = false
     @Published public private(set) var isLoadingLibrary = false
     @Published public private(set) var serverStatus: String = "未配置服务器"
@@ -128,6 +177,7 @@ public final class AppModel: ObservableObject {
     @Published public var playbackRate: Double {
         didSet {
             UserDefaults.standard.set(playbackRate, forKey: Self.rateKey)
+            syncLyricsStage()
             engine?.setRate(Float(playbackRate))
             engine?.eqSettings = eqSettings
             engine?.crossfadeSeconds = crossfadeSeconds
@@ -2145,10 +2195,15 @@ public final class AppModel: ObservableObject {
         await playCurrent(previous)
     }
 
-    public func seek(to seconds: Double) async {
+    public func seek(to seconds: Double, cascade: Bool = false) async {
         var target = max(0, seconds.isFinite ? seconds : 0)
         if duration > 0 { target = min(target, duration) }
+        // 歌词先按跳转方式锚定（点行 cascade 波浪滚动），
+        // 位置赋值不再重复同步，避免把级联动画压成硬跳。
+        suppressLyricsSync = true
         position = target
+        suppressLyricsSync = false
+        syncLyricsStage(seek: true, cascade: cascade)
         if restoredPosition != nil { restoredPosition = target }
         if currentTrack?.sourceID.hasPrefix("appleMusic:") == true {
             AppleMusicSource.seekPlayback(to: target)

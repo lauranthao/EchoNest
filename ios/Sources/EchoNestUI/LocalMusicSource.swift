@@ -115,17 +115,18 @@ public actor LocalMusicSource: MusicSource {
                 var folderAudio = 0
                 for case let file as URL in enumerator {
                     let ext = file.pathExtension.lowercased()
-                    guard Self.audioExtensions.contains(ext) || ext == "lrc" else {
+                    guard Self.audioExtensions.contains(ext)
+                        || LyricsLoader.sidecarExtensions.contains(ext) else {
                         if !ext.isEmpty { skipped.append("\(file.lastPathComponent)：不支持的格式 .\(ext)") }
                         continue
                     }
-                    if ext != "lrc" { folderAudio += 1 }
+                    if !LyricsLoader.sidecarExtensions.contains(ext) { folderAudio += 1 }
                     let relative = Self.relativePath(of: file, in: url)
                     let dest = dir.appendingPathComponent(folderName)
                         .appendingPathComponent(relative)
                     do {
                         try Self.copyCoordinated(file, to: dest)
-                        if ext != "lrc" {
+                        if !LyricsLoader.sidecarExtensions.contains(ext) {
                             if await Self.ensurePlayable(dest) { imported += 1 }
                             else { failures.append("\(file.lastPathComponent)：.\(ext) 格式不支持，没导入") }
                         }
@@ -138,14 +139,15 @@ public actor LocalMusicSource: MusicSource {
                 }
             } else {
                 let ext = url.pathExtension.lowercased()
-                guard Self.audioExtensions.contains(ext) || ext == "lrc" else {
+                guard Self.audioExtensions.contains(ext)
+                        || LyricsLoader.sidecarExtensions.contains(ext) else {
                     failures.append("\(url.lastPathComponent)：不支持的格式 .\(ext)")
                     continue
                 }
                 let dest = dir.appendingPathComponent(url.lastPathComponent)
                 do {
                     try Self.copyCoordinated(url, to: dest)
-                    if ext != "lrc" {
+                    if !LyricsLoader.sidecarExtensions.contains(ext) {
                         if await Self.ensurePlayable(dest) { imported += 1 }
                         else { failures.append("\(url.lastPathComponent)：.\(ext) 格式不支持，没导入") }
                     }
@@ -323,7 +325,8 @@ public actor LocalMusicSource: MusicSource {
         return await reload()
     }
 
-    /// 导入歌词文本（带时间戳 LRC 或纯文本都行），写同名 .lrc 侧车文件。
+    /// 导入歌词文本（LRC / YRC / QRC / TTML 逐字格式或纯文本都行），
+    /// 写同名 .lrc 侧车文件，内容自带格式标记，解析时按内容识别。
     @discardableResult
     public func importLyrics(_ track: Track, text: String) async throws -> Lyrics {
         guard let url = files[track.sourceTrackID] else {
@@ -332,14 +335,14 @@ public actor LocalMusicSource: MusicSource {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let parsed = Lyrics.parseSyncedOrPlain(trimmed) else {
             throw NSError(domain: "EchoNestEdit", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "歌词是空的，粘贴或选一个 .lrc 文件"])
+                NSLocalizedDescriptionKey: "歌词是空的，粘贴或选一个歌词文件"])
         }
         try trimmed.write(to: LyricsLoader.sidecarURL(forAudioURL: url),
                           atomically: true, encoding: .utf8)
         return parsed
     }
 
-    /// 从选中的 .lrc/.txt 文件导入歌词（UTF-8/UTF-16/GB18030）。
+    /// 从选中的歌词文件导入（LRC/YRC/QRC/TTML 等，UTF-8/UTF-16/GB18030）。
     @discardableResult
     public func importLyricsFile(_ track: Track, fileURL: URL) async throws -> Lyrics {
         let scoped = fileURL.startAccessingSecurityScopedResource()
@@ -365,7 +368,8 @@ public actor LocalMusicSource: MusicSource {
     /// 现有歌词原文（编辑页预填），没有返回空串。
     public func lyricsText(for track: Track) -> String {
         guard let url = files[track.sourceTrackID],
-              let data = try? Data(contentsOf: LyricsLoader.sidecarURL(forAudioURL: url))
+              let sidecar = LyricsLoader.existingSidecarURL(forAudioURL: url),
+              let data = try? Data(contentsOf: sidecar)
         else { return "" }
         for encoding in [String.Encoding.utf8, .utf16] {
             if let text = String(data: data, encoding: encoding) { return text }
@@ -375,8 +379,10 @@ public actor LocalMusicSource: MusicSource {
 
     public func deleteLyrics(_ track: Track) {
         guard let url = files[track.sourceTrackID] else { return }
-        try? FileManager.default.removeItem(
-            at: LyricsLoader.sidecarURL(forAudioURL: url))
+        for ext in LyricsLoader.sidecarExtensions {
+            try? FileManager.default.removeItem(
+                at: url.deletingPathExtension().appendingPathExtension(ext))
+        }
     }
 
     /// Embedded cover image data, read once and cached. 自定义封面优先。
@@ -407,7 +413,10 @@ public actor LocalMusicSource: MusicSource {
     public func delete(_ track: Track) async -> [Track] {
         if let url = files[track.sourceTrackID] {
             try? FileManager.default.removeItem(at: url)
-            try? FileManager.default.removeItem(at: LyricsLoader.sidecarURL(forAudioURL: url))
+            for ext in LyricsLoader.sidecarExtensions {
+                try? FileManager.default.removeItem(
+                    at: url.deletingPathExtension().appendingPathExtension(ext))
+            }
         }
         var overrides = Self.loadOverrides()
         if let entry = overrides.removeValue(forKey: track.sourceTrackID) {

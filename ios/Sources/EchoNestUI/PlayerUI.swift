@@ -18,7 +18,7 @@ import AVFoundation
 import AVKit
 #endif
 
-// 播放页与迷你条（照 Coda NowPlaying 数值自写，iOS 16）。
+// 播放页与迷你条（iOS 18）。歌词舞台与播控见 MelismaLyrics.swift。
 // 迷你条无进度条（chen 规则）。
 
 // MARK: - 迷你条（封面30圆角8 / callout semibold / caption / title2 触控44）
@@ -54,33 +54,17 @@ struct MiniPlayerBar: View {
             }
             Spacer(minLength: 0)
             if isWideBar {
-                Button {
+                EchoSkipButton(isNext: false, isEnabled: model.hasPrevious) {
                     echoHaptic()
                     Task { await model.previous() }
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.title2)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .disabled(!model.hasPrevious)
-                .opacity(model.hasPrevious ? 1 : 0.3)
-                .accessibilityLabel("上一首")
             }
             playPauseButton
             if !inline {
-                Button {
+                EchoSkipButton(isNext: true, isEnabled: model.hasNext) {
                     echoHaptic()
                     Task { await model.next() }
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.title2)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .disabled(!model.hasNext)
-                .opacity(model.hasNext ? 1 : 0.3)
-                .accessibilityLabel("下一首")
             }
         }
         .buttonStyle(.plain)
@@ -113,16 +97,10 @@ struct MiniPlayerBar: View {
 
     /// 缓冲不换 spinner：播放键保持原图标，状态文案占歌手行。
     private var playPauseButton: some View {
-        Button {
+        EchoPlayPauseButton(isPlaying: model.isPlaying) {
             echoHaptic()
             Task { await model.toggle() }
-        } label: {
-            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                .font(.title2)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
         }
-        .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
     }
 
     /// 整条横滑切歌：跟手、过阈值飞出飞入 + 触感。
@@ -560,9 +538,6 @@ public struct PlayerView: View {
     @State private var dismissDrag: CGFloat = 0
     @State private var backgroundColors: [Color] = Array(
         repeating: Color(white: 0.22), count: 4)
-    #if canImport(UIKit)
-    @State private var backgroundImage: UIImage?
-    #endif
     @State private var scrubbing: Double?
     @State private var seekHold: Double?
     @State private var coverDrag: CGFloat = 0
@@ -725,10 +700,12 @@ public struct PlayerView: View {
 
     private func lyricsView(fullscreen: Bool, closable: Bool,
                             controlsVisible: Bool,
-                            bottomOverlayHeight: CGFloat) -> some View {
+                            bottomOverlayHeight: CGFloat,
+                            isVisible: Bool = true) -> some View {
         LyricsPage(model: model,
                    onClose: closable ? goCover : nil,
                    isFullscreen: fullscreen,
+                   isVisible: isVisible,
                    onToggleFullscreen: toggleLyricsFullscreen,
                    controlsVisible: controlsVisible,
                    bottomOverlayHeight: bottomOverlayHeight,
@@ -881,8 +858,8 @@ public struct PlayerView: View {
         }
     }
 
-    /// 背景：封面放大预模糊 + 播放时缓慢漂移（暂停停），
-    /// 四象限取色渐变垫底，压暗保白字可读。
+    /// 背景：封面四象限取色渐变垫底，压暗保白字可读。
+    /// 流动封面背景在歌词舞台里（同画布渲染），封面页不重复跑一层。
     private var background: some View {
         ZStack {
             LinearGradient(
@@ -893,23 +870,6 @@ public struct PlayerView: View {
                     .init(color: backgroundColors[3], location: 1)
                 ],
                 startPoint: .topLeading, endPoint: .bottomTrailing)
-            #if canImport(UIKit)
-            if let backgroundImage {
-                TimelineView(.animation(minimumInterval: 1.0 / 10.0,
-                                        paused: !model.isPlaying || reduceMotion)) { timeline in
-                    let t = timeline.date.timeIntervalSinceReferenceDate
-                    Image(uiImage: backgroundImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .scaleEffect(CGFloat(1.65 + 0.07 * sin(t * 0.045)))
-                        .offset(x: CGFloat(sin(t * 0.05) * 28),
-                                y: CGFloat(cos(t * 0.04) * 22))
-                        .saturation(1.25)
-                }
-                .transition(.opacity)
-            }
-            #endif
             LinearGradient(
                 colors: [.black.opacity(0.22), .black.opacity(0.42)],
                 startPoint: .top, endPoint: .bottom)
@@ -1017,7 +977,8 @@ public struct PlayerView: View {
                       controlsVisible: !controlsCollapsed,
                       bottomOverlayHeight: controlsCollapsed
                           ? 0 : metrics.totalHeight + bottomPad,
-                      closable: true)
+                      closable: true,
+                      isVisible: page != .cover)
                     // 面板与头部/控制区同宽对齐（contentWidth 比
                     // controlsWidth 每边多 8）。
                     .padding(.horizontal,
@@ -1197,14 +1158,15 @@ public struct PlayerView: View {
     @ViewBuilder
     private func panel(_ track: Track, page: PanelPage,
                        controlsVisible: Bool, bottomOverlayHeight: CGFloat,
-                       closable: Bool) -> some View {
+                       closable: Bool, isVisible: Bool = true) -> some View {
         ZStack {
             if page == .queue {
                 queuePage.transition(.opacity)
             } else {
                 lyricsView(fullscreen: false, closable: closable,
                            controlsVisible: controlsVisible,
-                           bottomOverlayHeight: bottomOverlayHeight)
+                           bottomOverlayHeight: bottomOverlayHeight,
+                           isVisible: isVisible)
                     .transition(.opacity)
             }
         }
@@ -1611,43 +1573,39 @@ public struct PlayerView: View {
                 echoHaptic()
                 model.shuffle.toggle()
             }
-            transportButton(icon: "backward.fill", label: "上一首",
-                            size: 28 * glyphScale, width: buttonWidth,
-                            height: height, active: false,
-                            disabled: !model.hasPrevious) {
+            EchoSkipButton(
+                isNext: false, isEnabled: model.hasPrevious,
+                hitSize: min(buttonWidth, height),
+                symbolSize: 28 * glyphScale, tintWhite: true) {
                 echoHaptic()
                 Task { await model.previous() }
             }
-            Button {
-                echoHaptic()
-                Task { await model.toggle() }
-            } label: {
-                ZStack {
-                    if model.isPreparing || model.isBuffering {
-                        ProgressView().tint(.white)
-                    } else {
-                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 40 * glyphScale, weight: .semibold))
-                            .modifier(EchoSymbolTransition(
-                                symbol: model.isPlaying ? "pause.fill" : "play.fill"))
+            .frame(width: buttonWidth, height: height)
+            ZStack {
+                if model.isPreparing || model.isBuffering {
+                    ProgressView().tint(.white)
+                } else {
+                    EchoPlayPauseButton(
+                        isPlaying: model.isPlaying,
+                        hitSize: min(buttonWidth, height),
+                        symbolSize: 40 * glyphScale, tintWhite: true) {
+                        echoHaptic()
+                        Task { await model.toggle() }
                     }
                 }
-                .frame(width: buttonWidth, height: height)
-                .contentShape(Rectangle())
-                .foregroundStyle(.white)
             }
-            .buttonStyle(EchoTransportButtonStyle(
-                diameter: min(buttonWidth, height, 40 * glyphScale + 16)))
+            .frame(width: buttonWidth, height: height)
             .accessibilityLabel(model.isPreparing || model.isBuffering
                                 ? "正在加载"
                                 : (model.isPlaying ? "暂停" : "播放"))
-            transportButton(icon: "forward.fill", label: "下一首",
-                            size: 28 * glyphScale, width: buttonWidth,
-                            height: height, active: false,
-                            disabled: !model.hasNext) {
+            EchoSkipButton(
+                isNext: true, isEnabled: model.hasNext,
+                hitSize: min(buttonWidth, height),
+                symbolSize: 28 * glyphScale, tintWhite: true) {
                 echoHaptic()
                 Task { await model.next() }
             }
+            .frame(width: buttonWidth, height: height)
             transportButton(icon: model.repeatMode == .one ? "repeat.1" : "repeat",
                             label: model.repeatMode == .off ? "循环关"
                                 : model.repeatMode == .all ? "列表循环" : "单曲循环",
@@ -1842,7 +1800,7 @@ public struct PlayerView: View {
         return String(format: "%d:%02d", n / 60, n % 60)
     }
 
-    // MARK: 背景取色与预模糊（封面四象限平均 + 缩小高斯模糊）
+    // MARK: 背景取色（封面四象限平均）
 
     private var colorKey: String {
         "\(model.currentTrack?.id ?? "")|\(model.coverData?.count ?? 0)"
@@ -1856,15 +1814,8 @@ public struct PlayerView: View {
         guard !Task.isCancelled else { return }
         guard let data, let input = CIImage(data: data) else {
             backgroundColors = Array(repeating: Color(white: 0.22), count: 4)
-            #if canImport(UIKit)
-            backgroundImage = nil
-            #endif
             return
         }
-        #if canImport(UIKit)
-        backgroundImage = Self.blurredBackground(from: input)
-            ?? UIImage(data: data)
-        #endif
         let extent = input.extent
         let halfW = extent.width / 2
         let halfH = extent.height / 2
@@ -1903,24 +1854,6 @@ public struct PlayerView: View {
             backgroundColors = colors
         }
     }
-
-    #if canImport(UIKit)
-    /// 背景图预处理：缩到 240 宽 + 高斯模糊，漂移时只做变换不逐帧模糊。
-    private static func blurredBackground(from input: CIImage) -> UIImage? {
-        let extent = input.extent
-        guard extent.width > 0, extent.height > 0 else { return nil }
-        let scale = 240 / max(extent.width, extent.height)
-        let scaled = input.transformed(
-            by: CGAffineTransform(scaleX: scale, y: scale))
-        guard let blurred = CIFilter(name: "CIGaussianBlur", parameters: [
-            kCIInputImageKey: scaled,
-            kCIInputRadiusKey: 24])?.outputImage else { return nil }
-        let crop = scaled.extent
-        guard let cgImage = sharedCIContext.createCGImage(blurred, from: crop)
-        else { return nil }
-        return UIImage(cgImage: cgImage)
-    }
-    #endif
 }
 
 /// 一键收藏星：22 白星，收藏 star.fill 白 + bounce，框 44。
@@ -2016,24 +1949,48 @@ struct QueueRow: View {
 }
 
 // MARK: - 歌词页
-// 字号36（全屏40）bold、行距25、锚点0.36；距离分级透明/模糊/缩放，
-// 手动浏览全行0.72无模糊；点行 seek 立即滚动，失败态可重试；
-// 渐隐 mask 底边随控制显隐动态移动。
+// 同步歌词走歌词舞台逐字渲染（流动封面背景同画布），点行 cascade
+// 跳转；纯文本/解析不出时间轴退回静态列表（字号36/全屏40、锚点0.36）。
+// 失败态可重试；渐隐 mask 底边随控制显隐动态移动。
 
 struct LyricsPage: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var lyricsStage: MelismaLyricsBridge
     /// 关闭歌词回封面（nil 时不显示关闭键，如双栏常驻）。
-    var onClose: (() -> Void)? = nil
-    var isFullscreen = false
-    var onToggleFullscreen: (() -> Void)? = nil
+    var onClose: (() -> Void)?
+    var isFullscreen: Bool
+    /// 面板在层级里但被封面页盖住时为 false，舞台背景停流。
+    var isVisible: Bool
+    var onToggleFullscreen: (() -> Void)?
     /// 控制显隐（自动滚动键随之藏；关闭/全屏常显保留）。
-    var controlsVisible = true
+    var controlsVisible: Bool
     /// 底部控制浮层高度，mask 渐隐底边据此上移。
-    var bottomOverlayHeight: CGFloat = 0
+    var bottomOverlayHeight: CGFloat
     /// 点空白显隐控制（歌词行点按跳转优先，不触发此回调）。
-    var onTapBlank: (() -> Void)? = nil
+    var onTapBlank: (() -> Void)?
     /// 操作后重置自动隐藏计时。
-    var onControlsInteract: (() -> Void)? = nil
+    var onControlsInteract: (() -> Void)?
+
+    init(model: AppModel,
+         onClose: (() -> Void)? = nil,
+         isFullscreen: Bool = false,
+         isVisible: Bool = true,
+         onToggleFullscreen: (() -> Void)? = nil,
+         controlsVisible: Bool = true,
+         bottomOverlayHeight: CGFloat = 0,
+         onTapBlank: (() -> Void)? = nil,
+         onControlsInteract: (() -> Void)? = nil) {
+        self.model = model
+        self._lyricsStage = ObservedObject(wrappedValue: model.lyricsStage)
+        self.onClose = onClose
+        self.isFullscreen = isFullscreen
+        self.isVisible = isVisible
+        self.onToggleFullscreen = onToggleFullscreen
+        self.controlsVisible = controlsVisible
+        self.bottomOverlayHeight = bottomOverlayHeight
+        self.onTapBlank = onTapBlank
+        self.onControlsInteract = onControlsInteract
+    }
     @State private var autoScroll = true
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
@@ -2059,19 +2016,21 @@ struct LyricsPage: View {
     /// 全屏切换 / 关闭回封面常显保留（加载中/无歌词也能关）。
     private var toolbar: some View {
         HStack(spacing: 8) {
-            if let lyrics = model.lyrics, !lyrics.lines.isEmpty, !lyrics.isSynced {
+            if !lyricsStage.hasDocument,
+               let lyrics = model.lyrics, !lyrics.lines.isEmpty, !lyrics.isSynced {
                 Label("静态歌词", systemImage: "doc.text")
                     .font(.caption).foregroundStyle(.white.opacity(0.65))
                     .opacity(controlsVisible ? 1 : 0)
             }
             Spacer()
-            if model.lyrics?.isSynced == true {
+            if lyricsStage.hasDocument || model.lyrics?.isSynced == true {
                 toolbarButton(autoScroll
                               ? "arrow.up.arrow.down.circle.fill"
                               : "arrow.up.arrow.down.circle",
                               autoScroll ? "关闭自动滚动" : "开启自动滚动",
                               selected: autoScroll) {
                     autoScroll.toggle()
+                    if autoScroll { lyricsStage.follow() }
                     echoHaptic()
                     onControlsInteract?()
                 }
@@ -2117,7 +2076,9 @@ struct LyricsPage: View {
     @ViewBuilder
     private var content: some View {
         Group {
-            if let lyrics = model.lyrics, !lyrics.lines.isEmpty {
+            if lyricsStage.hasDocument {
+                stage
+            } else if let lyrics = model.lyrics, !lyrics.lines.isEmpty {
                 loaded(lyrics)
             } else {
                 // 加载/空/失败态：面板延伸到控制浮层底下，居中前先
@@ -2158,7 +2119,44 @@ struct LyricsPage: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { onTapBlank?() }
+        // 舞台模式点按归舞台（点行跳转/浏览），不走容器点空白；
+        // 控制藏起时靠舞台上的唤出层。
+        .onTapGesture {
+            if !lyricsStage.hasDocument { onTapBlank?() }
+        }
+    }
+
+    /// 歌词舞台：逐字渲染 + 流动封面背景；点行 cascade 跳转，
+    /// 手动浏览重置自动隐藏计时。控制藏起时整面点按先唤出控制
+    /// （舞台自己吃点按，分不出空白与行，唤出优先于跳转一次）。
+    private var stage: some View {
+        GeometryReader { viewport in
+            EchoLyricsStageView(
+                bridge: lyricsStage,
+                isFullscreen: isFullscreen,
+                autoScroll: autoScroll,
+                isVisible: isVisible,
+                isPlaying: model.isPlaying,
+                onLineTap: { seekTime in
+                    Task {
+                        await model.seek(
+                            to: max(0, seekTime - model.lyricsTimeOffset),
+                            cascade: true)
+                    }
+                    onControlsInteract?()
+                },
+                onUserScroll: { onControlsInteract?() })
+                .frame(width: viewport.size.width,
+                       height: viewport.size.height)
+                .mask { maskGradient(height: viewport.size.height) }
+                .overlay {
+                    if !controlsVisible, let onTapBlank {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { onTapBlank() }
+                    }
+                }
+        }
     }
 
     private func stateView(icon: String, title: String, message: String,
