@@ -95,7 +95,7 @@ final class WebDAVTests: XCTestCase {
 final class NativeCloudTests: XCTestCase {
     func testNativePresets() {
         for id in ["aliyun-direct", "baidu-direct", "quark-direct",
-                   "pan115-direct", "cloud189-direct"] {
+                   "pan115-direct", "guangya-direct", "pan123-direct"] {
             let preset = CloudDrivePreset.preset(id: id)
             XCTAssertEqual(preset.support, .native, id)
             XCTAssertTrue(preset.isNative, id)
