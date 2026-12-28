@@ -475,19 +475,13 @@ public actor LocalMusicSource: MusicSource {
         }
         #endif
         if artist == "未知艺术家" {
-            // 无元数据歌手时按文件名「歌手-歌名」解析（吴亦凡-大碗宽面）。
+            // 无元数据歌手时按文件名解析（两种顺序都认，见解析器）。
             let base = url.deletingPathExtension().lastPathComponent
-            for separator in [" - ", " – ", " — ", "-", "–", "—"] {
-                let parts = base.components(separatedBy: separator)
-                guard parts.count >= 2 else { continue }
-                let name = parts[0].trimmingCharacters(in: .whitespaces)
-                let song = parts.dropFirst().joined(separator: separator)
-                    .trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty, !song.isEmpty, name.count <= 40 {
-                    artist = name
-                    if title == base { title = song }
-                }
-                break
+            let parsed = FilenameTrackParser.parse(
+                base, fallbackArtist: "未知艺术家")
+            if parsed.artist != "未知艺术家" {
+                artist = parsed.artist
+                if title == base { title = parsed.title }
             }
         }
         return Track(sourceID: "local", sourceTrackID: sourceTrackID ?? url.lastPathComponent,

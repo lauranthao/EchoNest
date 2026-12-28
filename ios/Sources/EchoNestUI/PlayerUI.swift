@@ -2132,10 +2132,14 @@ struct LyricsPage: View {
                                   message: "把同名 .lrc 文件和歌曲一起导入就能显示",
                                   showsRetry: false)
                     } else if model.errorMessage != nil {
+                        // errorMessage 是播放错误，不是歌词错误，别误导。
                         stateView(icon: "exclamationmark.octagon",
-                                  title: "歌词加载失败",
+                                  title: "这首歌放不了",
                                   message: model.errorMessage ?? "",
-                                  showsRetry: true)
+                                  showsRetry: true,
+                                  retryTitle: "重新播放") {
+                            model.retryCurrent()
+                        }
                     } else {
                         stateView(icon: "music.note.list", title: "暂无歌词",
                                   message: "服务器没有提供这首歌的歌词",
@@ -2154,7 +2158,8 @@ struct LyricsPage: View {
     }
 
     private func stateView(icon: String, title: String, message: String,
-                           showsRetry: Bool) -> some View {
+                           showsRetry: Bool, retryTitle: String = "重新加载",
+                           retryAction: (() -> Void)? = nil) -> some View {
         VStack(spacing: EchoSpace.l) {
             Image(systemName: icon).font(.system(size: 40))
                 .foregroundStyle(.white.opacity(0.5))
@@ -2164,9 +2169,10 @@ struct LyricsPage: View {
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.center)
             if showsRetry {
-                Button("重新加载") {
+                Button(retryTitle) {
                     echoHaptic()
-                    model.reloadLyrics()
+                    if let retryAction { retryAction() }
+                    else { model.reloadLyrics() }
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)

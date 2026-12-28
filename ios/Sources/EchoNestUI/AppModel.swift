@@ -202,6 +202,8 @@ public final class AppModel: ObservableObject {
     private var playHistory: [String] = []
     private var shuffleBag: [String] = []
     private var pauseWhenReady = false
+    /// 中途失败自动续播只试一次的歌 id，防死循环。
+    private var autoRetriedTrackID: String?
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
     private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
@@ -2018,9 +2020,16 @@ public final class AppModel: ObservableObject {
     private func handleEngineError(trackID: String, token: String, message: String) async {
         guard currentTrack?.id == trackID,
               token == String(playGeneration), !isPreparing else { return }
+        // 中途断多半是直链过期：同首只自动重取地址、从断点续一次。
+        if let track = currentTrack, track.sourceID != localSource.id,
+           autoRetriedTrackID != trackID {
+            autoRetriedTrackID = trackID
+            await playCurrent(track, startAt: position)
+            return
+        }
         await coordinator?.markFailed(trackID: trackID, token: token)
         isPlaying = false; isBuffering = false
-        errorMessage = "播放中断：音频加载失败，换一首或检查网络"
+        errorMessage = "播放中断：已自动重取地址续播还是失败，检查网络或云盘登录"
         publishNowPlaying()
         _ = message
     }
@@ -2048,6 +2057,7 @@ public final class AppModel: ObservableObject {
                 pauseWhenReady = false
                 if await coordinator.pause() { isPlaying = false }
             }
+            if autoRetriedTrackID != track.id { autoRetriedTrackID = nil }
             statsSessionID = statsStore.beginSession(track: track)
             statsLastPosition = position
             statsRevision += 1
@@ -2058,6 +2068,26 @@ public final class AppModel: ObservableObject {
             saveQueueSnapshot(force: true)
             if let source = serverSource(forSourceID: track.sourceID) {
                 Task { await source.scrobble(track, submission: false) }
+            }
+            // 云盘歌索引里没时长，批量匹配排不上；播放时拿到真实
+            // 时长再匹配一次（歌手歌名反了也能反查纠正）。
+            if track.sourceID == localSource.id
+                || Self.isCloudSourceID(track.sourceID),
+               matchedMetadata(for: track) == nil {
+                let realDuration = engine?.duration ?? duration
+                if realDuration > 0 {
+                    Task { [weak self] in
+                        guard let self,
+                              await self.autoMatch(
+                                track, durationOverride: realDuration),
+                              generation == self.playGeneration,
+                              self.currentTrack?.id == track.id,
+                              let current = self.currentTrack else { return }
+                        await self.loadArtworkAndLyrics(
+                            current, generation: generation,
+                            allowAutoMatch: false)
+                    }
+                }
             }
         } catch is CancellationError {
             // 切歌取消旧请求，不报错。
@@ -2076,6 +2106,13 @@ public final class AppModel: ObservableObject {
     public func reloadLyrics() {
         guard let track = currentTrack else { return }
         Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
+    }
+
+    /// 播放失败态重试：重新播当前歌（直链现取），不是只重拉歌词。
+    public func retryCurrent() {
+        guard let track = currentTrack else { return }
+        autoRetriedTrackID = nil
+        Task { await playCurrent(track) }
     }
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int,
@@ -2257,10 +2294,13 @@ public final class AppModel: ObservableObject {
         case MusicSourceError.serverUnavailable: return "连不上服务器，检查地址和网络"
         case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
         case MusicSourceError.unsupportedTrack: return "这首歌的来源不可用"
+        case let MusicSourceError.unsupportedFormat(format):
+            return "这首是 \(format.uppercased()) 格式，系统播放器解不了。换 mp3/m4a/flac 版本，或先下载转成 m4a 再导入"
         case let MusicSourceError.providerError(code, message):
             return code == 40 ? "账号或密码不对" : "服务器报错：\(message)"
         case AudioPlaybackEngineError.readinessTimedOut: return "歌曲加载超时，换一首或检查网络"
-        case AudioPlaybackEngineError.itemFailed: return "这首歌放不了，音频地址或格式有问题"
+        case AudioPlaybackEngineError.itemFailed:
+            return "这首歌放不了：已自动重新取地址重试还是失败。可能是云盘登录失效、文件被删，或格式系统解不了"
         case let urlError as URLError
             where [.serverCertificateUntrusted, .serverCertificateHasBadDate,
                    .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid]

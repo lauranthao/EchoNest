@@ -266,9 +266,11 @@ extension AppModel {
     /// 单首自动匹配：只认严格匹配（歌手+歌名+时长差≤3秒），
     /// 查不到就记一次尝试，7 天内不重试（手动匹配不受限）。
     @discardableResult
-    public func autoMatch(_ track: Track) async -> Bool {
+    public func autoMatch(_ track: Track,
+                          durationOverride: Double? = nil) async -> Bool {
         guard track.sourceID == localSource.id || Self.isCloudSourceID(track.sourceID),
-              let duration = track.durationSeconds,
+              let duration = durationOverride.map({ Int($0.rounded()) })
+                ?? track.durationSeconds,
               matchedMetadata(for: track) == nil,
               let query = Self.matchQuery(for: track) else { return false }
         let fingerprint = "\(query.artist)|\(query.title)|\(duration)"
@@ -276,10 +278,18 @@ extension AppModel {
             trackID: track.id, fingerprint: fingerprint) { return false }
         MatchedMetadataStore.shared.recordAttempt(
             trackID: track.id, fingerprint: fingerprint)
-        guard let candidate = try? await OnlineMetadataService().strictMatch(
+        let service = OnlineMetadataService()
+        if let candidate = try? await service.strictMatch(
             title: query.title, artist: query.artist,
+            duration: Double(duration)) {
+            return await applyOnlineCandidate(candidate, to: track, auto: true, quiet: true)
+        }
+        // 文件名/标签把歌手歌名写反的（歌名=歌手名、歌手=歌名）：
+        // 反过来严格查，查中才套用纠正，查不中不动。
+        guard let swapped = try? await service.strictMatch(
+            title: query.artist, artist: query.title,
             duration: Double(duration)) else { return false }
-        return await applyOnlineCandidate(candidate, to: track, auto: true, quiet: true)
+        return await applyOnlineCandidate(swapped, to: track, auto: true, quiet: true)
     }
 
     /// 套用候选（手动选的或自动严格匹配的）：歌词+封面+信息一起补。
