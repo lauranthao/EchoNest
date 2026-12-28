@@ -10,7 +10,7 @@ permissions:
   contents: write
 concurrency:
   group: screenshots-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   screenshots:
     # 截图提交本身带 [skip ci]，且不触发本 workflow 的 paths，避免死循环
