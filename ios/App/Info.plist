@@ -49,6 +49,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>读取你的 Apple Music 资料库并播放订阅歌曲</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接你自己的音乐服务器播放歌曲</string>
 	<key>UIApplicationSceneManifest</key>
