@@ -493,6 +493,9 @@ public final class AppModel: ObservableObject {
         await restoreServers()
         // 迁移都完成后再清孤儿，避免把 legacy primary 的收藏误删。
         cleanupOrphanFavoritesAndRecent()
+        // 启动后后台补匹配没封面/歌词的本地+云盘歌（已匹配/试过的
+        // 自动跳过），不用等重新扫描，升级后旧歌也能补齐。
+        scheduleAutoMatch(localTracks + cloudTracks)
         // 来源都恢复后再给恢复的当前歌补封面歌词（云盘/服务器都算）。
         if let currentTrack, coverData == nil || lyrics == nil {
             let generation = playGeneration
@@ -1076,9 +1079,9 @@ public final class AppModel: ObservableObject {
         cloudTracks.removeAll { $0.sourceID == account.sourceID }
         cloudTracks += tracks
         Self.saveTracks(tracks, Self.cloudIndexPrefix + accountID)
-        // 扫描完后台自动匹配（逐首限速，已匹配/试过的跳过；一次最多 500 首，
-        // 其余播放时自动补或播放页手动匹配）。
-        scheduleAutoMatch(Array(tracks.prefix(500)))
+        // 扫描完后台自动匹配（逐首限速，已匹配/试过的跳过；全量排队，
+        // 不截断，900 首也逐首补完）。
+        scheduleAutoMatch(tracks)
         if let index = cloudAccounts.firstIndex(where: { $0.id == accountID }) {
             cloudAccounts[index].lastScanCount = tracks.count
             cloudAccounts[index].lastScanDate = Date()
@@ -1420,13 +1423,13 @@ public final class AppModel: ObservableObject {
         if track.sourceID == localSource.id {
             if await coverCache.isNegativeCached(forKey: key) { return nil }
             let data = await localSource.artworkData(for: track)
-                ?? MatchedMetadataStore.shared.coverData(for: track.id)
+                ?? MatchedMetadataStore.shared.coverData(for: track)
             if let data { coverCache.store(data, forKey: key) }
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
         if Self.isCloudSourceID(track.sourceID) {
-            if let matched = MatchedMetadataStore.shared.coverData(for: track.id) {
+            if let matched = MatchedMetadataStore.shared.coverData(for: track) {
                 // 进两级缓存：不然每行出现都同步读一次匹配封面文件。
                 coverCache.store(matched, forKey: key)
                 return matched

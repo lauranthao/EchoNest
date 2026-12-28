@@ -442,7 +442,7 @@ struct MatchSongView: View {
                     .disabled(searching
                               || title.trimmingCharacters(in: .whitespaces).isEmpty
                               || artist.trimmingCharacters(in: .whitespaces).isEmpty)
-                Text("自动匹配只套严格同歌（歌手+歌名+时长差≤3秒）；手动点候选按你选的套，封面、歌词、专辑一起补。")
+                Text("自动匹配多源查找（iTunes、Deezer、MusicBrainz、LRCLIB），判定同歌才套；手动点候选按你选的套，封面、歌词、专辑一起补。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let message { Text(message).foregroundStyle(.secondary) }
             }
@@ -477,7 +477,7 @@ struct MatchSongView: View {
                                 Text(candidate.source.displayName
                                      + durationText(candidate)
                                      + (isStrict(candidate)
-                                        ? " · 严格匹配" : " · 手动确认"))
+                                        ? " · 可自动匹配" : " · 手动确认"))
                                     .font(.caption2)
                                     .foregroundStyle(isStrict(candidate)
                                                      ? .green : .orange)
@@ -520,7 +520,7 @@ struct MatchSongView: View {
     }
 
     private func isStrict(_ candidate: MetadataCandidate) -> Bool {
-        OnlineMetadataService.isStrictMatch(
+        OnlineMetadataService.isAutoMatch(
             candidate, title: title, artist: artist,
             duration: track.durationSeconds.map(Double.init))
     }
