@@ -263,8 +263,37 @@ public actor SubsonicMusicSource: ServerMusicSource {
 
     public nonisolated static func decodeStructuredLyrics(_ data: Data) -> Lyrics? {
         guard let envelope = try? decodeEnvelope(data),
-              let structured = envelope.response.lyricsList?.structuredLyrics?.first,
-              let lines = structured.line, !lines.isEmpty else { return nil }
+              let all = envelope.response.lyricsList?.structuredLyrics,
+              !all.isEmpty else { return nil }
+        // 优先带逐字 cue 的那份，其次同步行，最后第一份。
+        let structured = all.first { $0.hasCues }
+            ?? all.first { ($0.line ?? []).allSatisfy { $0.start != nil }
+                            && !($0.line ?? []).isEmpty }
+            ?? all[0]
+        guard let lines = structured.line, !lines.isEmpty else { return nil }
+        // OpenSubsonic cueLine 是真实逐字时间：拼增强 LRC 原文保留，
+        // 渲染层解析出逐字，不在这里降成行级。
+        if structured.hasCues,
+           lines.allSatisfy({ $0.start != nil }) {
+            let raw = lines.map { line -> String in
+                guard let cues = line.cueLine, !cues.isEmpty,
+                      cues.allSatisfy({ $0.start != nil }) else {
+                    return Self.lrcTag(ms: line.start ?? 0) + (line.value ?? "")
+                }
+                var text = cues.map {
+                    Self.lrcTag(ms: $0.start ?? 0) + ($0.value ?? "")
+                }.joined()
+                if let end = cues.compactMap(\.end).max() {
+                    text += Self.lrcTag(ms: end)
+                }
+                return text
+            }.joined(separator: "\n")
+            let parsed = lines.map {
+                LyricLine(time: Double($0.start ?? 0) / 1000.0,
+                          text: $0.value ?? "")
+            }
+            return Lyrics(lines: parsed, isSynced: true, rawText: raw)
+        }
         // 全部行都有 start 才是同步歌词；缺时间戳就静态展示，不伪造。
         if lines.allSatisfy({ $0.start != nil }) {
             let parsed = lines.map {
@@ -275,6 +304,12 @@ public actor SubsonicMusicSource: ServerMusicSource {
         let plain = lines.map { LyricLine(time: 0, text: $0.value ?? "") }
             .filter { !$0.text.isEmpty }
         return plain.isEmpty ? nil : Lyrics(lines: plain, isSynced: false)
+    }
+
+    private nonisolated static func lrcTag(ms: Int) -> String {
+        let total = max(0, ms)
+        return String(format: "[%02d:%02d.%03d]",
+                      total / 60000, (total / 1000) % 60, total % 1000)
     }
 
     public nonisolated static func decodeClassicLyrics(_ data: Data) -> Lyrics? {
@@ -496,13 +531,29 @@ private struct SubsonicLyricsList: Decodable {
 }
 private struct SubsonicStructuredLyrics: Decodable {
     let line: [SubsonicLyricLine]?
+    var hasCues: Bool {
+        (line ?? []).contains { !($0.cueLine ?? []).isEmpty }
+    }
     enum CodingKeys: String, CodingKey { case line }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         line = try c.decodeIfPresent(FlexArray<SubsonicLyricLine>.self, forKey: .line)?.values
     }
 }
-private struct SubsonicLyricLine: Decodable { let start: Int?; let value: String? }
+private struct SubsonicLyricLine: Decodable {
+    let start: Int?; let value: String?; let cueLine: [SubsonicLyricCue]?
+    enum CodingKeys: String, CodingKey { case start, value, cueLine }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        start = try c.decodeIfPresent(Int.self, forKey: .start)
+        value = try c.decodeIfPresent(String.self, forKey: .value)
+        cueLine = try c.decodeIfPresent(
+            FlexArray<SubsonicLyricCue>.self, forKey: .cueLine)?.values
+    }
+}
+private struct SubsonicLyricCue: Decodable {
+    let start: Int?; let end: Int?; let value: String?
+}
 private struct SubsonicSong: Decodable {
     let id: String; let title: String; let artist: String?; let album: String?
     let duration: Int?; let coverArt: String?; let albumId: String?
