@@ -83,6 +83,17 @@ public final class AppModel: ObservableObject {
     private var subsonicSource: SubsonicMusicSource?
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
+    /// 队列的唯一数据源（GPT 的 PlaybackQueue）；queue/queueIndex 是它的发布镜像。
+    private var playbackQueue = PlaybackQueue()
+
+    private func syncQueue() {
+        queue = playbackQueue.tracks
+        queueIndex = playbackQueue.currentIndex ?? -1
+    }
+    private func setQueue(_ tracks: [Track], currentID: String?) {
+        playbackQueue = PlaybackQueue(tracks: tracks, currentTrackID: currentID)
+        syncQueue()
+    }
     private var playGeneration = 0
     private var restoredPosition: Double?
     private var lastSnapshotSave: Date = .distantPast
@@ -283,18 +294,29 @@ public final class AppModel: ObservableObject {
         isSearching = true
         errorMessage = nil
         defer { isSearching = false }
-        var results: [Track] = []
+        // 服务器只发一次 search3：专辑/艺人走 catalog，歌曲交给统一曲库
+        // 与本地合并去重（同歌多来源只显示一行，播放用 preferredTrack）。
+        var serverTracks: [Track] = []
         var foundAlbums: [Album] = []
         var foundArtists: [Artist] = []
         if let subsonicSource {
             do {
                 let catalog = try await subsonicSource.searchCatalog(q)
-                results += catalog.tracks
+                serverTracks = catalog.tracks
                 foundAlbums += catalog.albums
                 foundArtists += catalog.artists
             } catch { errorMessage = Self.humanError(error) }
         }
-        if let local = try? await localSource.search(q) { results += local }
+        let library = UnifiedMusicLibrary(sources: [
+            localSource,
+            StaticMusicSource(id: "search-server", tracks: serverTracks)
+        ])
+        var results: [Track] = []
+        if let merged = try? await library.search(q) {
+            results = merged.map(\.preferredTrack)
+        } else {
+            results = serverTracks
+        }
         let needle = q.lowercased()
         foundAlbums += localAlbums.filter {
             $0.title.lowercased().contains(needle) || $0.artist.lowercased().contains(needle)
@@ -345,14 +367,14 @@ public final class AppModel: ObservableObject {
     // MARK: - 播放
 
     public func play(_ track: Track, in list: [Track]) async {
-        queue = list.isEmpty ? [track] : list
-        queueIndex = queue.firstIndex(where: { $0.id == track.id }) ?? 0
+        let tracks = list.isEmpty ? [track] : list
+        setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
         await playCurrent(queue[queueIndex])
     }
 
     public func playQueueIndex(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
-        queueIndex = index
+        setQueue(queue, currentID: queue[index].id)
         await playCurrent(queue[index])
     }
 
@@ -361,9 +383,9 @@ public final class AppModel: ObservableObject {
             Task { await play(track, in: [track]) }
             return
         }
-        queue.removeAll { $0.id == track.id && $0.id != currentTrack?.id }
-        let insertAt = min(queueIndex + 1, queue.count)
-        queue.insert(track, at: insertAt)
+        if track.id != currentTrack?.id { playbackQueue.remove(trackID: track.id) }
+        playbackQueue.insertNext([track])
+        syncQueue()
         saveQueueSnapshot(force: true)
     }
 
@@ -372,9 +394,31 @@ public final class AppModel: ObservableObject {
             Task { await play(track, in: [track]) }
             return
         }
-        if !queue.contains(where: { $0.id == track.id }) { queue.append(track) }
+        playbackQueue.append(contentsOf: [track])
+        syncQueue()
         saveQueueSnapshot(force: true)
     }
+
+    public func removeFromQueue(_ track: Track) {
+        guard track.id != currentTrack?.id else { return }
+        playbackQueue.remove(trackID: track.id)
+        syncQueue()
+        saveQueueSnapshot(force: true)
+    }
+
+    /// 队列拖拽排序（List onMove 的下标语义）。
+    public func moveQueue(from source: IndexSet, to destination: Int) {
+        var tracks = queue
+        let moving = source.sorted().map { tracks[$0] }
+        for index in source.sorted(by: >) { tracks.remove(at: index) }
+        let insertAt = min(max(destination - source.filter { $0 < destination }.count, 0), tracks.count)
+        tracks.insert(contentsOf: moving, at: insertAt)
+        setQueue(tracks, currentID: currentTrack?.id)
+        saveQueueSnapshot(force: true)
+    }
+
+    public func setRate(_ rate: Double) { playbackRate = rate }
+    public func cycleRepeatMode() { repeatMode = repeatMode.next }
 
     public func toggle() async {
         guard let coordinator, let currentTrack else { return }
@@ -398,20 +442,18 @@ public final class AppModel: ObservableObject {
         if shuffle && queue.count > 1 {
             var nextIndex = queueIndex
             while nextIndex == queueIndex { nextIndex = Int.random(in: queue.indices) }
-            queueIndex = nextIndex
-        } else if queue.indices.contains(queueIndex + 1) {
-            queueIndex += 1
-        } else if repeatMode == .all {
-            queueIndex = 0
+            setQueue(queue, currentID: queue[nextIndex].id)
+        } else if playbackQueue.advance(repeatAll: repeatMode == .all) != nil {
+            syncQueue()
         } else { return }
         await playCurrent(queue[queueIndex])
     }
 
     public func previous() async {
         if position > 3 { await seek(to: 0); return }
-        guard queue.indices.contains(queueIndex - 1) else { await seek(to: 0); return }
-        queueIndex -= 1
-        await playCurrent(queue[queueIndex])
+        guard let previous = playbackQueue.previous() else { await seek(to: 0); return }
+        setQueue(queue, currentID: previous.id)
+        await playCurrent(previous)
     }
 
     public func seek(to seconds: Double) async {
@@ -520,8 +562,7 @@ public final class AppModel: ObservableObject {
               let data = UserDefaults.standard.data(forKey: Self.queueKey),
               let snapshot = try? JSONDecoder().decode(QueueSnapshot.self, from: data),
               snapshot.queue.indices.contains(snapshot.index) else { return }
-        queue = snapshot.queue
-        queueIndex = snapshot.index
+        setQueue(snapshot.queue, currentID: snapshot.queue[snapshot.index].id)
         let track = snapshot.queue[snapshot.index]
         currentTrack = track
         duration = Double(track.durationSeconds ?? 0)
@@ -657,4 +698,14 @@ public final class AppModel: ObservableObject {
         }
     }
     #endif
+}
+
+/// 把一次 catalog 搜索的歌曲结果喂给 UnifiedMusicLibrary，避免服务器重复请求。
+private struct StaticMusicSource: MusicSource {
+    let id: String
+    let tracks: [Track]
+    func search(_ query: String) async throws -> [Track] { tracks }
+    func streamURL(for track: Track) async throws -> URL {
+        throw MusicSourceError.unsupportedTrack
+    }
 }

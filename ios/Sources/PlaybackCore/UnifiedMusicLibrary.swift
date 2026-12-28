@@ -26,9 +26,7 @@ public struct LibraryTrack: Identifiable, Equatable, Sendable {
     }
 
     private static func identity(for track: Track) -> String {
-        [track.title, track.artist, track.album ?? ""]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
-            .joined(separator: "|")
+        UnifiedMusicLibrary.recordingKey(track)
     }
 }
 
@@ -114,9 +112,19 @@ public actor UnifiedMusicLibrary {
             failedSourceIDs: failed
         )
     }
-    private static func recordingKey(_ track: Track) -> String {
-        [track.title, track.artist, track.album ?? ""]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
-            .joined(separator: "|")
+    /// Merge key. Title is kept whole, so version words (Live / Remix /
+    /// Remaster / 重录…) stay distinct. Duration must be present and equal,
+    /// and the album must be present: without either, tracks are never
+    /// merged across sources (key falls back to the track's own id), so a
+    /// different recording can never be silently swapped in.
+    static func recordingKey(_ track: Track) -> String {
+        let album = (track.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let duration = track.durationSeconds, duration > 0, !album.isEmpty else {
+            return "id:\(track.id)"
+        }
+        let fields = [track.title, track.artist, album]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current) }
+        return (fields + [String(duration)]).joined(separator: "|")
     }
 }

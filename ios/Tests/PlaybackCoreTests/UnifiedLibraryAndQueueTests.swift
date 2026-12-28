@@ -24,8 +24,8 @@ private actor StubMusicSource: MusicSource {
 
 final class UnifiedLibraryAndQueueTests: XCTestCase {
     func testUnifiedSearchMergesSameRecordingAndKeepsPlayableVariants() async throws {
-        let a = Track(sourceID: "server-a", sourceTrackID: "1", title: "Song", artist: "Artist", album: "Album")
-        let b = Track(sourceID: "server-b", sourceTrackID: "99", title: "song", artist: "artist", album: "album")
+        let a = Track(sourceID: "server-a", sourceTrackID: "1", title: "Song", artist: "Artist", album: "Album", durationSeconds: 200)
+        let b = Track(sourceID: "server-b", sourceTrackID: "99", title: "song", artist: "artist", album: "album", durationSeconds: 200)
         let library = UnifiedMusicLibrary(sources: [
             StubMusicSource(id: "server-a", tracks: [a]),
             StubMusicSource(id: "server-b", tracks: [b])
@@ -35,6 +35,20 @@ final class UnifiedLibraryAndQueueTests: XCTestCase {
         XCTAssertEqual(results.count, 1)
         XCTAssertEqual(results[0].variants.map(\.id), [a.id, b.id])
         XCTAssertEqual(results[0].preferredTrack.id, a.id)
+    }
+
+    func testUnifiedSearchDoesNotMergeDifferentVersionsOrUnknownDuration() async throws {
+        let studio = Track(sourceID: "a", sourceTrackID: "1", title: "Song", artist: "Artist", album: "Album", durationSeconds: 200)
+        let live = Track(sourceID: "b", sourceTrackID: "2", title: "Song (Live)", artist: "Artist", album: "Album", durationSeconds: 260)
+        let noDuration = Track(sourceID: "b", sourceTrackID: "3", title: "Song", artist: "Artist", album: "Album")
+        let noAlbum = Track(sourceID: "b", sourceTrackID: "4", title: "Song", artist: "Artist", durationSeconds: 200)
+        let library = UnifiedMusicLibrary(sources: [
+            StubMusicSource(id: "a", tracks: [studio]),
+            StubMusicSource(id: "b", tracks: [live, noDuration, noAlbum])
+        ])
+        let results = try await library.search("Song")
+        XCTAssertEqual(results.count, 4)
+        XCTAssertEqual(Set(results.map(\.id)).count, 4)
     }
 
     func testUnifiedSearchReturnsAvailableSourcesWhenOneFails() async throws {
