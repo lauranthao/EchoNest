@@ -26,6 +26,8 @@ struct MiniPlayerBar: View {
     let open: () -> Void
     @State private var drag: CGFloat = 0
     @State private var flying = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    private var isWideBar: Bool { horizontalSizeClass == .regular && !inline }
 
     private var statusText: String? {
         if model.isPreparing { return "准备中…" }
@@ -45,6 +47,20 @@ struct MiniPlayerBar: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if isWideBar {
+                Button {
+                    echoHaptic()
+                    Task { await model.previous() }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!model.hasPrevious)
+                .opacity(model.hasPrevious ? 1 : 0.3)
+                .accessibilityLabel("上一首")
+            }
             playPauseButton
             if !inline {
                 Button {
@@ -84,8 +100,9 @@ struct MiniPlayerBar: View {
 
     @ViewBuilder
     private var cover: some View {
+        let side: CGFloat = isWideBar ? 38 : 30
         let base = CoverView(model: model, track: track, cornerRadius: EchoRadius.row)
-            .frame(width: 30, height: 30)
+            .frame(width: side, height: side)
         if let namespace {
             base.matchedGeometryEffect(id: "playerCover", in: namespace)
         } else {
@@ -334,8 +351,11 @@ public struct PlayerView: View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
                 background
-                content(topInset: max(geo.safeAreaInsets.top, Self.windowInsets.top),
-                        bottomInset: max(geo.safeAreaInsets.bottom, Self.windowInsets.bottom))
+                content(size: geo.size,
+                        topInset: max(geo.safeAreaInsets.top, Self.windowInsets.top),
+                        bottomInset: max(geo.safeAreaInsets.bottom, Self.windowInsets.bottom),
+                        leadingInset: max(geo.safeAreaInsets.leading, Self.windowInsets.left),
+                        trailingInset: max(geo.safeAreaInsets.trailing, Self.windowInsets.right))
                     .offset(y: dismissDrag)
                     .scaleEffect(1 - min(dismissDrag / 2400, 0.06), anchor: .top)
                 grabber.padding(.top, max(geo.safeAreaInsets.top, Self.windowInsets.top))
@@ -401,8 +421,83 @@ public struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func content(topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func content(size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
+                         leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
         if let track = model.currentTrack {
+            let layout = EchoAdaptiveLayout(size: size)
+            if layout.playerTwoColumn {
+                wideContent(track, layout: layout, topInset: topInset,
+                            bottomInset: bottomInset,
+                            leadingInset: leadingInset, trailingInset: trailingInset)
+            } else {
+                compactContent(track, topInset: topInset, bottomInset: bottomInset)
+            }
+        } else {
+            VStack {
+                Spacer()
+                Text("没有正在播放的歌曲")
+                Spacer()
+            }
+        }
+    }
+
+    /// 大屏/折叠展开/横屏双栏：左封面+控制，右歌词/队列常驻，
+    /// 中间 gutter 避开折叠中缝，左右吃真实安全区。
+    private func wideContent(_ track: Track, layout: EchoAdaptiveLayout,
+                             topInset: CGFloat, bottomInset: CGFloat,
+                             leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: layout.playerColumnGutter) {
+            VStack(spacing: 0) {
+                coverPager(track)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                header(track)
+                    .padding(.top, EchoSpace.l)
+                if let message = model.errorMessage {
+                    Text(message).font(.footnote).foregroundStyle(.orange)
+                        .padding(.top, EchoSpace.s)
+                        .multilineTextAlignment(.center)
+                }
+                progress.padding(.top, EchoSpace.m)
+                controls.padding(.top, EchoSpace.l)
+                volumeRow.padding(.top, EchoSpace.l)
+                bottomBar.padding(.top, EchoSpace.s)
+            }
+            .frame(maxWidth: layout.playerLeftColumnMaxWidth)
+            VStack(spacing: EchoSpace.m) {
+                Picker("歌词或队列", selection: Binding(
+                    get: { page == .queue ? Page.queue : Page.lyrics },
+                    set: { page = $0 })) {
+                    Text("歌词").tag(Page.lyrics)
+                    Text("队列").tag(Page.queue)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 320)
+                if page == .queue {
+                    queuePage
+                } else {
+                    LyricsPage(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(EchoSpace.l)
+            .background(.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .padding(.top, max(topInset, 20) + 28)
+        .padding(.bottom, max(bottomInset, EchoSpace.l))
+        .padding(.leading, max(leadingInset, layout.pagePadding))
+        .padding(.trailing, max(trailingInset, layout.pagePadding))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: $showAddToPlaylist) {
+            AddToPlaylistSheet(model: model, tracks: [track])
+        }
+        .sheet(isPresented: $showInfo) {
+            TrackInfoSheet(model: model, track: track)
+        }
+    }
+
+    private func compactContent(_ track: Track, topInset: CGFloat,
+                                bottomInset: CGFloat) -> some View {
             VStack(spacing: 0) {
                 Color.clear.frame(height: max(topInset, 20) + 28)
                 if page != .cover {
@@ -448,13 +543,6 @@ public struct PlayerView: View {
             .sheet(isPresented: $showInfo) {
                 TrackInfoSheet(model: model, track: track)
             }
-        } else {
-            VStack {
-                Spacer()
-                Text("没有正在播放的歌曲")
-                Spacer()
-            }
-        }
     }
 
     /// 全页下滑关闭：纵向占优才跟手，歌词/队列滚动页不抢，投影过半屏关闭。

@@ -301,6 +301,8 @@ public struct RootView: View {
                             showPlayer = true
                         }
                     }
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
                     .padding(.bottom, 56)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -548,6 +550,7 @@ struct EchoShelf<Content: View>: View {
     let title: String
     var itemCount: Int
     var destination: EchoDestination?
+    var pagePadding: CGFloat = EchoSpace.l
     @ViewBuilder let content: () -> Content
     var body: some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
@@ -556,7 +559,7 @@ struct EchoShelf<Content: View>: View {
                 LazyHStack(alignment: .top, spacing: EchoSpace.m) {
                     content()
                 }
-                .padding(.horizontal, EchoSpace.l)
+                .padding(.horizontal, pagePadding)
             }
         }
     }
@@ -582,7 +585,7 @@ struct EchoShelf<Content: View>: View {
             }
         }
         .contentShape(Rectangle())
-        .padding(.horizontal, EchoSpace.l)
+        .padding(.horizontal, pagePadding)
         .padding(.vertical, EchoSpace.xs)
     }
 }
@@ -1265,6 +1268,12 @@ struct HomeView: View {
     }
 
     var body: some View {
+        EchoAdaptiveReader { layout in
+            homeScroll(layout)
+        }
+    }
+
+    private func homeScroll(_ layout: EchoAdaptiveLayout) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: EchoSpace.xxl) {
                 if model.offlineMode {
@@ -1274,9 +1283,9 @@ struct HomeView: View {
                     failureBanner(error)
                 }
                 if model.isLoadingLibrary && !hasContent {
-                    ShelfSkeleton(title: "歌单", side: 250)
-                    ShelfSkeleton(title: "收藏专辑", side: 160)
-                    ShelfSkeleton(title: "最近播放", side: 160)
+                    ShelfSkeleton(title: "歌单", side: layout.playlistCardSide)
+                    ShelfSkeleton(title: "收藏专辑", side: layout.albumCardSide)
+                    ShelfSkeleton(title: "最近播放", side: layout.albumCardSide)
                 }
                 if model.groupHomeByServer && model.serverAccounts.count > 1
                     && !model.offlineMode {
@@ -1284,58 +1293,58 @@ struct HomeView: View {
                         if !model.serverPlaylists(account).isEmpty {
                             EchoShelf(title: "歌单 · \(account.name)",
                                       itemCount: model.serverPlaylists(account).count,
-                                      destination: .playlists) {
+                                      destination: .playlists, pagePadding: layout.pagePadding) {
                                 ForEach(Array(model.serverPlaylists(account).prefix(10))) {
-                                    PlaylistCard(model: model, playlist: $0)
+                                    PlaylistCard(model: model, playlist: $0, side: layout.playlistCardSide)
                                 }
                             }
                         }
                         if !model.serverAlbums(account).isEmpty {
                             EchoShelf(title: "最近添加 · \(account.name)",
                                       itemCount: model.serverAlbums(account).count,
-                                      destination: .recentAddedAlbums) {
+                                      destination: .recentAddedAlbums, pagePadding: layout.pagePadding) {
                                 ForEach(Array(model.serverAlbums(account).prefix(10))) {
-                                    AlbumCard(model: model, album: $0)
+                                    AlbumCard(model: model, album: $0, side: layout.albumCardSide)
                                 }
                             }
                         }
                     }
                 } else if !model.playlists.isEmpty && !model.offlineMode {
                     EchoShelf(title: "歌单", itemCount: model.playlists.count,
-                              destination: .playlists) {
+                              destination: .playlists, pagePadding: layout.pagePadding) {
                         ForEach(Array(model.playlists.prefix(10))) {
-                            PlaylistCard(model: model, playlist: $0)
+                            PlaylistCard(model: model, playlist: $0, side: layout.playlistCardSide)
                         }
                     }
                 }
                 if !model.favorites.isEmpty {
-                    favoriteSongsSection
+                    favoriteSongsSection(layout)
                 }
                 if !model.favoriteAlbums.isEmpty && !model.offlineMode {
-                    albumShelf("收藏专辑", model.favoriteAlbums, .favoriteAlbums)
+                    albumShelf("收藏专辑", model.favoriteAlbums, .favoriteAlbums, layout)
                 }
                 if !model.recentPlayedAlbumShelf.isEmpty && !model.offlineMode {
-                    albumShelf("最近播放", model.recentPlayedAlbumShelf, .recentPlayedAlbums)
+                    albumShelf("最近播放", model.recentPlayedAlbumShelf, .recentPlayedAlbums, layout)
                 }
                 if !model.frequentAlbumShelf.isEmpty && !model.offlineMode {
-                    albumShelf("高频播放", model.frequentAlbumShelf, .frequentAlbums)
+                    albumShelf("高频播放", model.frequentAlbumShelf, .frequentAlbums, layout)
                 }
                 if !model.albums.isEmpty && !model.offlineMode {
-                    albumShelf("最近添加", model.albums, .recentAddedAlbums)
+                    albumShelf("最近添加", model.albums, .recentAddedAlbums, layout)
                 }
                 if !model.localTracks.isEmpty {
                     EchoShelf(title: "本地最近添加", itemCount: model.localTracks.count,
-                              destination: .localTracks) {
+                              destination: .localTracks, pagePadding: layout.pagePadding) {
                         ForEach(Array(model.localTracks.prefix(10))) { track in
-                            TrackCard(model: model, track: track, list: model.localTracks)
+                            TrackCard(model: model, track: track, list: model.localTracks, side: layout.albumCardSide)
                         }
                     }
                 }
                 if !model.recent.isEmpty {
                     EchoShelf(title: "最近播放歌曲", itemCount: model.recent.count,
-                              destination: .recentTracks) {
+                              destination: .recentTracks, pagePadding: layout.pagePadding) {
                         ForEach(Array(model.recent.prefix(10))) { track in
-                            TrackCard(model: model, track: track, list: model.recent)
+                            TrackCard(model: model, track: track, list: model.recent, side: layout.albumCardSide)
                         }
                     }
                 }
@@ -1354,14 +1363,18 @@ struct HomeView: View {
     }
 
     private func albumShelf(_ title: String, _ albums: [Album],
-                            _ destination: EchoDestination) -> some View {
-        EchoShelf(title: title, itemCount: albums.count, destination: destination) {
-            ForEach(Array(albums.prefix(10))) { AlbumCard(model: model, album: $0) }
+                            _ destination: EchoDestination,
+                            _ layout: EchoAdaptiveLayout) -> some View {
+        EchoShelf(title: title, itemCount: albums.count, destination: destination,
+                  pagePadding: layout.pagePadding) {
+            ForEach(Array(albums.prefix(10))) {
+                AlbumCard(model: model, album: $0, side: layout.albumCardSide)
+            }
         }
     }
 
     /// 收藏歌曲 3 行列表（Minidisc HomeFavoriteSongsSection 同款）。
-    private var favoriteSongsSection: some View {
+    private func favoriteSongsSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             NavigationLink(value: EchoDestination.favorites) {
                 HStack {
@@ -1377,14 +1390,18 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            ForEach(Array(model.favorites.prefix(3))) { track in
-                TrackRow(model: model, track: track,
-                         isCurrent: track.id == model.currentTrack?.id) {
-                    Task { await model.play(track, in: model.favorites) }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
+                                     count: layout.trackRowColumns),
+                      alignment: .leading, spacing: 0) {
+                ForEach(Array(model.favorites.prefix(3 * layout.trackRowColumns))) { track in
+                    TrackRow(model: model, track: track,
+                             isCurrent: track.id == model.currentTrack?.id) {
+                        Task { await model.play(track, in: model.favorites) }
+                    }
                 }
             }
         }
-        .padding(.horizontal, EchoSpace.l)
+        .padding(.horizontal, layout.pagePadding)
     }
 
     private var offlineBanner: some View {
@@ -1478,16 +1495,22 @@ struct DiscoverView: View {
     }
 
     var body: some View {
+        EchoAdaptiveReader { layout in
+            discoverScroll(layout)
+        }
+    }
+
+    private func discoverScroll(_ layout: EchoAdaptiveLayout) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: EchoSpace.xxl) {
                 if !shufflePool.isEmpty {
-                    smartShuffleCard
+                    smartShuffleCard(layout)
                 }
                 if !stationArtists.isEmpty && !model.offlineMode {
                     EchoShelf(title: "电台", itemCount: stationArtists.count,
-                              destination: nil) {
+                              destination: nil, pagePadding: layout.pagePadding) {
                         ForEach(stationArtists) { artist in
-                            stationCard(artist)
+                            stationCard(artist, side: layout.albumCardSide)
                         }
                     }
                 }
@@ -1502,14 +1525,18 @@ struct DiscoverView: View {
                                     .frame(width: 24, height: 24)
                             }
                         }
-                        .padding(.horizontal, EchoSpace.l)
-                        ForEach(Array(model.discoverSongs.prefix(10))) { track in
-                            TrackRow(model: model, track: track,
-                                     isCurrent: track.id == model.currentTrack?.id) {
-                                Task { await model.play(track, in: model.discoverSongs) }
+                        .padding(.horizontal, layout.pagePadding)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
+                                                 count: layout.trackRowColumns),
+                                  alignment: .leading, spacing: 0) {
+                            ForEach(Array(model.discoverSongs.prefix(10))) { track in
+                                TrackRow(model: model, track: track,
+                                         isCurrent: track.id == model.currentTrack?.id) {
+                                    Task { await model.play(track, in: model.discoverSongs) }
+                                }
                             }
-                            .padding(.horizontal, EchoSpace.l)
                         }
+                        .padding(.horizontal, layout.pagePadding)
                     }
                 }
                 if shufflePool.isEmpty && stationArtists.isEmpty {
@@ -1527,7 +1554,7 @@ struct DiscoverView: View {
         .refreshable { await model.refreshLibrary() }
     }
 
-    private var smartShuffleCard: some View {
+    private func smartShuffleCard(_ layout: EchoAdaptiveLayout) -> some View {
         Button {
             startingShuffle = true
             echoHaptic()
@@ -1572,7 +1599,7 @@ struct DiscoverView: View {
         }
         .buttonStyle(.plain)
         .disabled(startingShuffle)
-        .padding(.horizontal, EchoSpace.l)
+        .padding(.horizontal, layout.pagePadding)
         .accessibilityLabel("智能随机播放")
     }
 
@@ -1596,8 +1623,7 @@ struct DiscoverView: View {
         }
     }
 
-    private func stationCard(_ artist: Artist) -> some View {
-        let side: CGFloat = 160
+    private func stationCard(_ artist: Artist, side: CGFloat = 160) -> some View {
         let palette: [Color] = {
             switch artist.id.utf8.reduce(0, { ($0 + Int($1)) % 3 }) {
             case 0: return [Color(red: 0.26, green: 0.12, blue: 0.34),
@@ -1677,26 +1703,8 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: EchoSpace.xl) {
-                if !pinnedItems.isEmpty {
-                    pinnedSection
-                }
-                entrySection
-                if !model.albums.isEmpty && !model.offlineMode {
-                    recentlyAddedSection
-                }
-                if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
-                    sourcesSection
-                }
-                if !model.localTracks.isEmpty {
-                    localSection
-                }
-            }
-            .padding(.horizontal, EchoSpace.l)
-            .padding(.top, EchoSpace.m)
-            .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
-                     : EchoSpace.miniPlayerBottomMargin)
+        EchoAdaptiveReader { layout in
+            libraryScroll(layout)
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1723,11 +1731,55 @@ struct LibraryView: View {
         .refreshable { await model.refreshLibrary() }
     }
 
-    private var pinnedSection: some View {
+    private func libraryScroll(_ layout: EchoAdaptiveLayout) -> some View {
+        ScrollView {
+            Group {
+                if layout.libraryTwoColumn {
+                    // wide 双栏：左入口/来源（限宽 360），右置顶/最近/本地，
+                    // 中间 48 gutter 避开折叠中缝。
+                    HStack(alignment: .top, spacing: 48) {
+                        VStack(alignment: .leading, spacing: EchoSpace.xl) {
+                            entrySection(layout)
+                            if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
+                                sourcesSection
+                            }
+                        }
+                        .frame(width: 360, alignment: .leading)
+                        VStack(alignment: .leading, spacing: EchoSpace.xl) {
+                            if !pinnedItems.isEmpty { pinnedSection(layout) }
+                            if !model.albums.isEmpty && !model.offlineMode {
+                                recentlyAddedSection(layout)
+                            }
+                            if !model.localTracks.isEmpty { localSection }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: EchoSpace.xl) {
+                        if !pinnedItems.isEmpty { pinnedSection(layout) }
+                        entrySection(layout)
+                        if !model.albums.isEmpty && !model.offlineMode {
+                            recentlyAddedSection(layout)
+                        }
+                        if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
+                            sourcesSection
+                        }
+                        if !model.localTracks.isEmpty { localSection }
+                    }
+                }
+            }
+            .padding(.horizontal, layout.pagePadding)
+            .padding(.top, EchoSpace.m)
+            .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
+                     : EchoSpace.miniPlayerBottomMargin)
+        }
+    }
+
+    private func pinnedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("置顶").font(.echoShelfTitle)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
-                                GridItem(.flexible())],
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.m),
+                                     count: layout.pinnedColumns),
                       spacing: EchoSpace.m) {
                 ForEach(pinnedItems) { item in
                     pinnedCard(item)
@@ -1788,8 +1840,10 @@ struct LibraryView: View {
     }
 
     /// 入口行顺序照 Minidisc：Playlists/Albums/Artists/Songs/Favorites/Downloads。
-    private var entrySection: some View {
-        VStack(spacing: 0) {
+    private func entrySection(_ layout: EchoAdaptiveLayout) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
+                                 count: layout.libraryTwoColumn ? 1 : layout.libraryEntryColumns),
+                  alignment: .leading, spacing: 0) {
             entryRow(.playlists, "music.note.list", "歌单", model.playlists.count)
             entryRow(.albums, "square.stack", "专辑", model.allAlbums.count)
             entryRow(.artists, "music.mic", "歌手", model.allArtists.count)
@@ -1823,10 +1877,11 @@ struct LibraryView: View {
         .buttonStyle(.plain)
     }
 
-    private var recentlyAddedSection: some View {
+    private func recentlyAddedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("最近添加").font(.echoShelfTitle)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 180),
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: layout.isWide ? 160 : 140,
+                                                    maximum: layout.isWide ? 220 : 180),
                                          spacing: EchoSpace.m)],
                       spacing: EchoSpace.m) {
                 ForEach(Array(model.albums.prefix(24))) { album in
