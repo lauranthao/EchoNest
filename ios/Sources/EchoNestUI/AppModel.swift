@@ -547,7 +547,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private static func makeServerSource(
+    private nonisolated static func makeServerSource(
         account: ServerAccount, url: URL, credentials: SubsonicCredentials
     ) -> (any ServerMusicSource)? {
         switch account.kind {

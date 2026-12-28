@@ -81,16 +81,16 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
-    public func streamURL(for track: Track) async throws -> URL {
+    public func streamURL(for track: PlaybackCore.Track) async throws -> URL {
         // Apple Music 歌曲无直链，播放走 ApplicationMusicPlayer。
         throw MusicSourceError.unsupportedTrack
     }
 
-    public func setStarred(_ track: Track, starred: Bool) async throws {
+    public func setStarred(_ track: PlaybackCore.Track, starred: Bool) async throws {
         // MusicKit 没有收藏写入接口：本地我喜欢照常记，不报错回滚。
     }
 
-    public func starredTracks() async throws -> [Track] { [] }
+    public func starredTracks() async throws -> [PlaybackCore.Track] { [] }
 
     #if canImport(MusicKit) && os(iOS)
     // 缓存搜到/拉到的对象，专辑/歌单/歌手详情按 id 取回。
@@ -99,9 +99,9 @@ public actor AppleMusicSource: ServerMusicSource {
     private var artistsByID: [String: MKArtist] = [:]
     private var playlistsByID: [String: MKPlaylist] = [:]
 
-    private func mapSong(_ song: MKSong, origin: String) -> Track {
+    private func mapSong(_ song: MKSong, origin: String) -> PlaybackCore.Track {
         songsByID["\(origin):\(song.id.rawValue)"] = song
-        return Track(
+        return PlaybackCore.Track(
             sourceID: id, sourceTrackID: "\(origin):\(song.id.rawValue)",
             title: song.title, artist: song.artistName,
             album: song.albumTitle,
@@ -162,7 +162,7 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
-    public func albumTracks(_ album: PlaybackCore.Album) async throws -> [Track] {
+    public func albumTracks(_ album: PlaybackCore.Album) async throws -> [PlaybackCore.Track] {
         #if canImport(MusicKit) && os(iOS)
         let (origin, raw) = Self.splitID(album.sourceAlbumID)
         let detailed: MKAlbum
@@ -206,7 +206,7 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
-    public func playlistTracks(_ playlist: PlaybackCore.Playlist) async throws -> [Track] {
+    public func playlistTracks(_ playlist: PlaybackCore.Playlist) async throws -> [PlaybackCore.Track] {
         #if canImport(MusicKit) && os(iOS)
         let (origin, raw) = Self.splitID(playlist.sourcePlaylistID)
         let detailed: MKPlaylist
@@ -281,7 +281,7 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
-    public func randomSongs(limit: Int) async throws -> [Track] {
+    public func randomSongs(limit: Int) async throws -> [PlaybackCore.Track] {
         #if canImport(MusicKit) && os(iOS)
         var request = MusicLibraryRequest<MKSong>()
         request.limit = min(100, max(1, limit))
@@ -292,7 +292,7 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
-    public func search(_ query: String) async throws -> [Track] {
+    public func search(_ query: String) async throws -> [PlaybackCore.Track] {
         try await searchCatalog(query).tracks
     }
 
