@@ -9,11 +9,42 @@ final class Features21Tests: XCTestCase {
         XCTAssertEqual(parsed.first?.path, "a/b.mp3")
     }
     func testStats() {
+        // 一次开播只记 1 次；时长只累加实际推进秒数，不随 tick 涨次数。
+        let store = PlayStatsStore()
+        let track = Track(id: "1", title: "歌", artist: "歌手", album: "专辑")
+        let session = store.beginSession(track: track)
+        for _ in 0..<240 { store.addListened(sessionID: session, seconds: 0.25) }
+        store.endSession(sessionID: session)
+        XCTAssertEqual(store.totalPlayCount, 1)
+        XCTAssertEqual(store.totalListenedSeconds, 60, accuracy: 0.001)
+        XCTAssertEqual(store.topArtists().first?.artist, "歌手")
+        let summary = store.summary(period: .all)
+        XCTAssertEqual(summary.distinctTracks, 1)
+        XCTAssertEqual(summary.topAlbums.first?.album, "专辑")
+        XCTAssertEqual(summary.activeDays, 1)
+    }
+    func testStatsPeriods() {
         let store = PlayStatsStore()
         let track = Track(id: "1", title: "歌", artist: "歌手")
-        store.record(track: track, listenedSeconds: 60)
-        XCTAssertEqual(store.totalPlayCount, 1)
-        XCTAssertEqual(store.topArtists().first?.artist, "歌手")
+        let calendar = Calendar(identifier: .gregorian)
+        let now = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15))!
+        store.record(track: track, listenedSeconds: 100, at: now)
+        store.record(track: track, listenedSeconds: 50,
+                     at: calendar.date(byAdding: .month, value: -1, to: now)!)
+        store.record(track: track, listenedSeconds: 25,
+                     at: calendar.date(byAdding: .year, value: -1, to: now)!)
+        XCTAssertEqual(store.summary(period: .month, now: now, calendar: calendar).playCount, 1)
+        XCTAssertEqual(store.summary(period: .year, now: now, calendar: calendar).playCount, 2)
+        XCTAssertEqual(store.summary(period: .all, now: now, calendar: calendar).playCount, 3)
+        XCTAssertEqual(store.summary(period: .all, now: now, calendar: calendar).listenedSeconds, 175)
+    }
+    func testStatsLegacyDiscarded() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("echonest-stats-legacy-test.json")
+        try Data(#"{"trackStats":{},"dailyStats":{}}"#.utf8).write(to: url)
+        let store = PlayStatsStore(fileURL: url)
+        XCTAssertTrue(store.legacyStatsDiscarded)
+        XCTAssertEqual(store.totalPlayCount, 0)
     }
     func testFormat() {
         XCTAssertTrue(AudioFormatInfo(fileExtension: "flac").isLossless)

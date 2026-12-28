@@ -73,43 +73,100 @@ struct SleepTimerView: View {
 
 struct StatsView: View {
     @ObservedObject var model: AppModel
+    @State private var period: StatsPeriod = .week
+
     var body: some View {
         let store = model.statsStore
+        let summary = store.summary(period: period)
         Form {
-            Section("总览") {
-                LabeledContent("播放次数", value: "\(store.totalPlayCount)")
-                LabeledContent("听歌时长", value: hours(store.totalListenedSeconds))
-            }
-            Section("最近 7 天") {
-                ForEach(store.recent7Days()) { day in
-                    HStack {
-                        Text(day.date, style: .date)
-                        Spacer()
-                        Text("\(day.playCount) 次 · \(hours(day.totalListenedSeconds))")
-                            .foregroundStyle(.secondary)
+            Section {
+                Picker("周期", selection: $period) {
+                    ForEach(StatsPeriod.allCases, id: \.self) { item in
+                        Text(item.displayName).tag(item)
                     }
                 }
+                .pickerStyle(.segmented)
             }
-            Section("最常听的歌") {
-                ForEach(store.topTracks(limit: 10)) { stat in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(stat.title).lineLimit(1)
-                            Text(stat.artist).font(.caption).foregroundStyle(.secondary)
+            if summary.playCount == 0 {
+                Section {
+                    Text("\(period.displayName)还没有播放记录，听歌后这里按真实记录统计。")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section("总览") {
+                    LabeledContent("听歌时长", value: durationText(summary.listenedSeconds))
+                    LabeledContent("播放次数", value: "\(summary.playCount) 次")
+                    LabeledContent("听过的歌", value: "\(summary.distinctTracks) 首")
+                    LabeledContent("听过的歌手", value: "\(summary.distinctArtists) 位")
+                    LabeledContent("听歌天数", value: "\(summary.activeDays) 天")
+                }
+                Section(summary.bucketsAreMonthly ? "逐月" : "逐日") {
+                    ForEach(summary.buckets) { bucket in
+                        HStack {
+                            Text(bucketLabel(bucket.date, monthly: summary.bucketsAreMonthly))
+                            Spacer()
+                            Text(bucket.playCount == 0 ? "—"
+                                 : "\(bucket.playCount) 次 · \(durationText(bucket.totalListenedSeconds))")
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer(); Text("\(stat.playCount) 次").foregroundStyle(.secondary)
                     }
                 }
-            }
-            Section("最常听的歌手") {
-                ForEach(store.topArtists(limit: 10)) { stat in
-                    HStack {
-                        Text(stat.artist); Spacer()
-                        Text("\(stat.playCount) 次").foregroundStyle(.secondary)
+                Section("最常听的歌") {
+                    ForEach(Array(summary.topTracks.enumerated()), id: \.element.id) { index, stat in
+                        HStack {
+                            Text("\(index + 1)").foregroundStyle(.secondary)
+                                .frame(width: 24, alignment: .leading)
+                            VStack(alignment: .leading) {
+                                Text(stat.title).lineLimit(1)
+                                Text(stat.artist).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Section("最常听的歌手") {
+                    ForEach(Array(summary.topArtists.enumerated()), id: \.element.id) { index, stat in
+                        HStack {
+                            Text("\(index + 1)").foregroundStyle(.secondary)
+                                .frame(width: 24, alignment: .leading)
+                            VStack(alignment: .leading) {
+                                Text(stat.artist).lineLimit(1)
+                                Text("\(stat.trackCount) 首歌").font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if !summary.topAlbums.isEmpty {
+                    Section("最常听的专辑") {
+                        ForEach(Array(summary.topAlbums.enumerated()), id: \.element.id) { index, stat in
+                            HStack {
+                                Text("\(index + 1)").foregroundStyle(.secondary)
+                                    .frame(width: 24, alignment: .leading)
+                                VStack(alignment: .leading) {
+                                    Text(stat.album).lineLimit(1)
+                                    Text(stat.artist).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
             Section {
+                Text("口径：歌曲实际开始播放记 1 次；时长只算实际播放推进的秒数，暂停、缓冲和拖动跳过的部分不计。数据只存在本机。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if store.legacyStatsDiscarded {
+                    Text("旧版本统计口径有误，旧数据已备份并清零，从现在起按真实记录统计。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("清空统计", role: .destructive) {
                     store.reset(); model.statsRevision += 1
                 }
@@ -118,9 +175,21 @@ struct StatsView: View {
         .navigationTitle("听歌报告").navigationBarTitleDisplayMode(.inline)
         .id(model.statsRevision)
     }
-    private func hours(_ seconds: Double) -> String {
-        seconds < 3600 ? "\(Int(seconds / 60)) 分钟"
-            : String(format: "%.1f 小时", seconds / 3600)
+
+    private func bucketLabel(_ date: Date, monthly: Bool) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = monthly ? "yyyy 年 M 月" : "M 月 d 日 EEE"
+        return formatter.string(from: date)
+    }
+
+    private func durationText(_ seconds: Double) -> String {
+        let total = Int(seconds.rounded())
+        if total < 60 { return "\(total) 秒" }
+        if total < 3600 { return "\(total / 60) 分钟" }
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
     }
 }
 

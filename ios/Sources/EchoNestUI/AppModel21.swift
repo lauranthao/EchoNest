@@ -8,6 +8,14 @@ import WidgetKit
 #endif
 
 extension AppModel {
+    /// 结束当前听歌统计事件并落盘（切歌/播完/停止时）。
+    func endStatsSession() {
+        statsStore.endSession(sessionID: statsSessionID)
+        statsSessionID = nil
+        statsLastPosition = nil
+        statsRevision += 1
+    }
+
     // 睡眠定时
     public func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel(); sleepTask = nil; sleepAfterTrack = false
@@ -25,11 +33,19 @@ extension AppModel {
     }
 
     func features21TimeTick(time: Double, total: Double) {
-        // 统计听歌秒数（每秒记一次，真数据）
-        let sec = Int(time)
-        if isPlaying, sec != lastStatsSecond, let track = currentTrack {
-            lastStatsSecond = sec
-            statsStore.record(track: track, listenedSeconds: 1)
+        // 听歌时长：只累加实际播放推进的秒数。tick 每 0.25 秒一次，
+        // 正常推进增量 <= 播放倍速*0.25；拖动/跳播的大跳变和倒退不计，
+        // 暂停/缓冲时位置不动自然不计。次数在开播时记 1 次，不在这里记。
+        if isPlaying, let sessionID = statsSessionID {
+            if let last = statsLastPosition {
+                let delta = time - last
+                if delta > 0, delta <= max(1.0, playbackRate) {
+                    statsStore.addListened(sessionID: sessionID, seconds: delta)
+                }
+            }
+            statsLastPosition = time
+        } else {
+            statsLastPosition = time
         }
         guard total > 0, isPlaying, hasNext else { return }
         let remaining = total - time

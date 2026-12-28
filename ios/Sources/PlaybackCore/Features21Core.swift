@@ -1,8 +1,39 @@
 import Foundation
 
-// MARK: - 播放统计
+// MARK: - 播放统计（真实事件记录）
+//
+// 口径（界面上同步写明，不编数）：
+// - 播放次数：歌曲实际开始播放记 1 次（beginSession / record 各记一个事件）。
+// - 听歌时长：只累加实际播放推进的秒数（addListened），暂停/缓冲/拖动不计，
+//   不拿歌曲总时长冒充已听时长。
+// - 每个事件带开始时间，周/月/年按本地日历周期从事件汇总，不存预聚合的假数。
+// 旧版（无 version 字段）每秒 +1 次、开播记整首时长，数据已失真：
+// 载入时把旧文件备份为 *.legacy.json 后清零重记，legacyStatsDiscarded 供界面说明。
 
-/// 单首歌的累计播放统计。
+/// 一次实际播放事件。
+public struct PlayEvent: Codable, Equatable, Sendable, Identifiable {
+    public let id: UUID
+    public let trackID: String
+    public var title: String
+    public var artist: String
+    public var album: String
+    public let startedAt: Date
+    /// 实际听了多少秒（播放推进累计）。
+    public var listenedSeconds: Double
+
+    public init(id: UUID = UUID(), trackID: String, title: String, artist: String,
+                album: String = "", startedAt: Date = Date(), listenedSeconds: Double = 0) {
+        self.id = id
+        self.trackID = trackID
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.startedAt = startedAt
+        self.listenedSeconds = max(0, listenedSeconds)
+    }
+}
+
+/// 单首歌在某周期内的汇总。
 public struct TrackPlayStat: Codable, Equatable, Sendable, Identifiable {
     public var id: String { trackID }
     public let trackID: String
@@ -12,14 +43,9 @@ public struct TrackPlayStat: Codable, Equatable, Sendable, Identifiable {
     public var totalListenedSeconds: Double
     public var lastPlayedAt: Date?
 
-    public init(
-        trackID: String,
-        title: String,
-        artist: String,
-        playCount: Int = 0,
-        totalListenedSeconds: Double = 0,
-        lastPlayedAt: Date? = nil
-    ) {
+    public init(trackID: String, title: String, artist: String,
+                playCount: Int = 0, totalListenedSeconds: Double = 0,
+                lastPlayedAt: Date? = nil) {
         self.trackID = trackID
         self.title = title
         self.artist = artist
@@ -29,7 +55,7 @@ public struct TrackPlayStat: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// 单个歌手的累计播放统计（由其全部歌曲汇总）。
+/// 单个歌手在某周期内的汇总。
 public struct ArtistPlayStat: Codable, Equatable, Sendable, Identifiable {
     public var id: String { artist }
     public let artist: String
@@ -45,10 +71,25 @@ public struct ArtistPlayStat: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// 某一天的播放汇总（最近 7 天图表用）。
+/// 单张专辑在某周期内的汇总。
+public struct AlbumPlayStat: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { artist + "\u{1}" + album }
+    public let album: String
+    public let artist: String
+    public var playCount: Int
+    public var totalListenedSeconds: Double
+
+    public init(album: String, artist: String, playCount: Int = 0, totalListenedSeconds: Double = 0) {
+        self.album = album
+        self.artist = artist
+        self.playCount = playCount
+        self.totalListenedSeconds = totalListenedSeconds
+    }
+}
+
+/// 某一天（或某个月，date 为该月 1 日）的汇总。
 public struct DayPlayStat: Codable, Equatable, Sendable, Identifiable {
     public var id: Date { date }
-    /// 当天 00:00（按查询时传入的 Calendar）。
     public let date: Date
     public var playCount: Int
     public var totalListenedSeconds: Double
@@ -60,56 +101,89 @@ public struct DayPlayStat: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-/// 播放统计的 Codable 快照，持久化与备份共用。
-public struct PlayStatsSnapshot: Codable, Equatable, Sendable {
-    public var trackStats: [String: TrackPlayStat]
-    /// key 为 "yyyy-MM-dd"（记录时的本地日期）。
-    public var dailyStats: [String: DayPlayStat]
+/// 统计周期。week/month/year 为本地日历的本周/本月/今年。
+public enum StatsPeriod: String, CaseIterable, Sendable {
+    case week, month, year, all
 
-    public init(trackStats: [String: TrackPlayStat] = [:], dailyStats: [String: DayPlayStat] = [:]) {
-        self.trackStats = trackStats
-        self.dailyStats = dailyStats
-    }
-
-    private enum CodingKeys: String, CodingKey { case trackStats, dailyStats }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        trackStats = try c.decodeIfPresent([String: TrackPlayStat].self, forKey: .trackStats) ?? [:]
-        dailyStats = try c.decodeIfPresent([String: DayPlayStat].self, forKey: .dailyStats) ?? [:]
+    public var displayName: String {
+        switch self {
+        case .week: return "本周"
+        case .month: return "本月"
+        case .year: return "今年"
+        case .all: return "全部"
+        }
     }
 }
 
-/// 播放次数 / 时长统计。纯逻辑、Foundation only，可单测。
-///
-/// 用法：
-/// ```swift
-/// let store = PlayStatsStore(fileURL: statsURL)   // 存在则自动读入
-/// store.record(track: track, listenedSeconds: 187)
-/// store.topTracks(limit: 10)
-/// store.recentDays(7)
-/// try store.save()
-/// ```
-/// `fileURL` 为 nil 时纯内存。记录后默认自动落盘（失败静默，
-/// 需要感知错误时关掉 `autoSaves` 并手动 `save()`）。
+/// 一个周期的完整汇总，全部由事件现算。
+public struct StatsSummary: Equatable, Sendable {
+    public var playCount: Int = 0
+    public var listenedSeconds: Double = 0
+    public var distinctTracks: Int = 0
+    public var distinctArtists: Int = 0
+    /// 有播放记录的天数。
+    public var activeDays: Int = 0
+    public var topTracks: [TrackPlayStat] = []
+    public var topArtists: [ArtistPlayStat] = []
+    public var topAlbums: [AlbumPlayStat] = []
+    /// 逐日（year/all 为逐月）明细，从旧到新，空缺补 0（all 只给有记录的月份）。
+    public var buckets: [DayPlayStat] = []
+    public var bucketsAreMonthly: Bool = false
+}
+
+/// 播放统计快照 v2：只存事件。
+public struct PlayStatsSnapshot: Codable, Equatable, Sendable {
+    public var version: Int
+    public var events: [PlayEvent]
+
+    public static let currentVersion = 2
+
+    public init(version: Int = PlayStatsSnapshot.currentVersion, events: [PlayEvent] = []) {
+        self.version = version
+        self.events = events
+    }
+
+    private enum CodingKeys: String, CodingKey { case version, events }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        events = try c.decodeIfPresent([PlayEvent].self, forKey: .events) ?? []
+    }
+}
+
+/// 播放统计存储。纯逻辑、Foundation only，可单测。
+/// 记录后节流落盘（累计满 10 秒或 endSession 时写），不再每秒写整份 JSON。
 public final class PlayStatsStore: @unchecked Sendable {
     public let fileURL: URL?
     public var autoSaves: Bool = true
+    /// 旧版失真数据已被备份并清零（界面说明用）。
+    public private(set) var legacyStatsDiscarded = false
 
     private let lock = NSLock()
     private var snapshot: PlayStatsSnapshot
+    private var unsavedListenedSeconds: Double = 0
 
-    /// - Parameter fileURL: 持久化位置；文件存在且可解码时自动载入，
-    ///   不存在或损坏时从空统计开始（不抛错、不删原文件）。
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
-        if let fileURL,
-           let data = try? Data(contentsOf: fileURL),
+        var loaded = PlayStatsSnapshot()
+        var discarded = false
+        if let fileURL, let data = try? Data(contentsOf: fileURL),
            let decoded = try? Self.makeDecoder().decode(PlayStatsSnapshot.self, from: data) {
-            snapshot = decoded
-        } else {
-            snapshot = PlayStatsSnapshot()
+            if decoded.version >= PlayStatsSnapshot.currentVersion {
+                loaded = decoded
+            } else {
+                // 旧口径失真：备份原文件，清零重记，不拿假数继续算。
+                let backup = fileURL.deletingPathExtension()
+                    .appendingPathExtension("legacy.json")
+                if !FileManager.default.fileExists(atPath: backup.path) {
+                    try? data.write(to: backup, options: .atomic)
+                }
+                discarded = true
+            }
         }
+        snapshot = loaded
+        legacyStatsDiscarded = discarded
     }
 
     public init(fileURL: URL? = nil, snapshot: PlayStatsSnapshot) {
@@ -117,55 +191,55 @@ public final class PlayStatsStore: @unchecked Sendable {
         self.snapshot = snapshot
     }
 
-    /// 从指定文件载入一个新 store；文件不存在/损坏时抛错。
-    public static func load(from url: URL) throws -> PlayStatsStore {
-        let data = try Data(contentsOf: url)
-        let snapshot = try makeDecoder().decode(PlayStatsSnapshot.self, from: data)
-        return PlayStatsStore(fileURL: url, snapshot: snapshot)
-    }
-
     // MARK: 记录
 
-    /// 记录一次播放。`listenedSeconds` 为 nil 时用歌曲时长（未知则记 0 秒，
-    /// 次数照常 +1）。负数按 0 处理。
-    public func record(track: Track, listenedSeconds: Double? = nil, at date: Date = Date()) {
-        record(
-            trackID: track.id,
-            title: track.title,
-            artist: track.artist,
-            listenedSeconds: listenedSeconds ?? Double(track.durationSeconds ?? 0),
-            at: date
-        )
+    /// 歌曲实际开始播放时调用：记 1 次，时长从 0 累计。返回事件 id。
+    @discardableResult
+    public func beginSession(track: Track, at date: Date = Date()) -> UUID {
+        let event = PlayEvent(trackID: track.id, title: track.title,
+                              artist: track.artist, album: track.album ?? "",
+                              startedAt: date)
+        lock.lock()
+        snapshot.events.append(event)
+        lock.unlock()
+        if autoSaves { try? save() }
+        return event.id
     }
 
-    public func record(
-        trackID: String,
-        title: String,
-        artist: String,
-        listenedSeconds: Double,
-        at date: Date = Date()
-    ) {
-        let seconds = max(0, listenedSeconds)
+    /// 累加实际播放推进的秒数（暂停/缓冲/拖动跳过的部分不要传进来）。
+    public func addListened(sessionID: UUID, seconds: Double) {
+        guard seconds > 0, seconds.isFinite else { return }
         lock.lock()
-        var stat = snapshot.trackStats[trackID]
-            ?? TrackPlayStat(trackID: trackID, title: title, artist: artist)
-        stat.title = title
-        stat.artist = artist
-        stat.playCount += 1
-        stat.totalListenedSeconds += seconds
-        if stat.lastPlayedAt == nil || date > stat.lastPlayedAt! {
-            stat.lastPlayedAt = date
+        guard let index = snapshot.events.lastIndex(where: { $0.id == sessionID }) else {
+            lock.unlock()
+            return
         }
-        snapshot.trackStats[trackID] = stat
-
-        let key = Self.dayKey(for: date, calendar: .current)
-        var day = snapshot.dailyStats[key]
-            ?? DayPlayStat(date: Calendar.current.startOfDay(for: date))
-        day.playCount += 1
-        day.totalListenedSeconds += seconds
-        snapshot.dailyStats[key] = day
+        snapshot.events[index].listenedSeconds += seconds
+        unsavedListenedSeconds += seconds
+        let shouldSave = autoSaves && unsavedListenedSeconds >= 10
+        if shouldSave { unsavedListenedSeconds = 0 }
         lock.unlock()
+        if shouldSave { try? save() }
+    }
 
+    /// 一次播放结束（切歌/播完/停止）：落盘。
+    public func endSession(sessionID: UUID?) {
+        guard sessionID != nil else { return }
+        lock.lock()
+        unsavedListenedSeconds = 0
+        lock.unlock()
+        if autoSaves { try? save() }
+    }
+
+    /// 一次性记录一个完整事件（测试/演示注入用）。listenedSeconds 是实际听的秒数，
+    /// 不传记 0，不拿歌曲总时长冒充。
+    public func record(track: Track, listenedSeconds: Double = 0, at date: Date = Date()) {
+        let event = PlayEvent(trackID: track.id, title: track.title,
+                              artist: track.artist, album: track.album ?? "",
+                              startedAt: date, listenedSeconds: listenedSeconds)
+        lock.lock()
+        snapshot.events.append(event)
+        lock.unlock()
         if autoSaves { try? save() }
     }
 
@@ -173,93 +247,92 @@ public final class PlayStatsStore: @unchecked Sendable {
 
     public var totalPlayCount: Int {
         lock.lock(); defer { lock.unlock() }
-        return snapshot.trackStats.values.reduce(0) { $0 + $1.playCount }
+        return snapshot.events.count
     }
 
-    /// 累计收听总时长（秒）。
     public var totalListenedSeconds: Double {
         lock.lock(); defer { lock.unlock() }
-        return snapshot.trackStats.values.reduce(0) { $0 + $1.totalListenedSeconds }
+        return snapshot.events.reduce(0) { $0 + $1.listenedSeconds }
     }
 
-    public func playCount(forTrackID trackID: String) -> Int {
-        lock.lock(); defer { lock.unlock() }
-        return snapshot.trackStats[trackID]?.playCount ?? 0
-    }
-
-    public func stat(forTrackID trackID: String) -> TrackPlayStat? {
-        lock.lock(); defer { lock.unlock() }
-        return snapshot.trackStats[trackID]
-    }
-
-    public func lastPlayedAt(forTrackID trackID: String) -> Date? {
-        stat(forTrackID: trackID)?.lastPlayedAt
-    }
-
-    /// 全部歌曲统计，按播放次数降序（并列时总时长降序、歌名升序，结果稳定）。
-    public var allTrackStats: [TrackPlayStat] {
-        lock.lock(); defer { lock.unlock() }
-        return Self.sorted(Array(snapshot.trackStats.values))
-    }
-
-    /// 最常听的歌曲。
-    public func topTracks(limit: Int = 10) -> [TrackPlayStat] {
-        Array(allTrackStats.prefix(max(0, limit)))
-    }
-
-    /// 最常听的歌手（空歌手名归入「未知艺术家」）。
-    public func topArtists(limit: Int = 10) -> [ArtistPlayStat] {
+    public func summary(period: StatsPeriod, now: Date = Date(),
+                        calendar: Calendar = .current, topLimit: Int = 10) -> StatsSummary {
         lock.lock()
-        var byArtist: [String: ArtistPlayStat] = [:]
-        for stat in snapshot.trackStats.values {
-            let name = stat.artist.trimmingCharacters(in: .whitespacesAndNewlines)
-            let key = name.isEmpty ? "未知艺术家" : name
-            var agg = byArtist[key] ?? ArtistPlayStat(artist: key)
-            agg.playCount += stat.playCount
-            agg.totalListenedSeconds += stat.totalListenedSeconds
-            agg.trackCount += 1
-            byArtist[key] = agg
-        }
+        let all = snapshot.events
         lock.unlock()
-        let sorted = byArtist.values.sorted {
-            if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
-            if $0.totalListenedSeconds != $1.totalListenedSeconds {
-                return $0.totalListenedSeconds > $1.totalListenedSeconds
-            }
-            return $0.artist < $1.artist
+
+        let range: (start: Date, end: Date)?
+        switch period {
+        case .week:
+            range = calendar.dateInterval(of: .weekOfYear, for: now)
+                .map { ($0.start, $0.end) }
+        case .month:
+            range = calendar.dateInterval(of: .month, for: now)
+                .map { ($0.start, $0.end) }
+        case .year:
+            range = calendar.dateInterval(of: .year, for: now)
+                .map { ($0.start, $0.end) }
+        case .all:
+            range = nil
         }
-        return Array(sorted.prefix(max(0, limit)))
+        let events = all.filter { event in
+            guard let range else { return true }
+            return event.startedAt >= range.start && event.startedAt < range.end
+        }.sorted { $0.startedAt < $1.startedAt }
+
+        var result = StatsSummary()
+        result.playCount = events.count
+        result.listenedSeconds = events.reduce(0) { $0 + $1.listenedSeconds }
+        result.distinctTracks = Set(events.map(\.trackID)).count
+        result.distinctArtists = Set(events.map { Self.artistKey($0.artist) }).count
+        result.activeDays = Set(events.map { calendar.startOfDay(for: $0.startedAt) }).count
+        result.topTracks = Array(Self.trackStats(events).prefix(max(0, topLimit)))
+        result.topArtists = Array(Self.artistStats(events).prefix(max(0, topLimit)))
+        result.topAlbums = Array(Self.albumStats(events).prefix(max(0, topLimit)))
+
+        switch period {
+        case .week, .month:
+            guard let range else { break }
+            result.buckets = Self.dailyBuckets(events, from: range.start,
+                                              to: min(range.end, calendar.startOfDay(for: now)
+                                                  .addingTimeInterval(86400)),
+                                              calendar: calendar)
+            result.bucketsAreMonthly = false
+        case .year:
+            result.buckets = Self.monthlyBuckets(events, yearOf: now, calendar: calendar)
+            result.bucketsAreMonthly = true
+        case .all:
+            result.buckets = Self.monthlyBuckets(events, yearOf: nil, calendar: calendar)
+            result.bucketsAreMonthly = true
+        }
+        return result
     }
 
-    /// 最近 `days` 天（含今天）的逐日汇总，从旧到新，没听的天补 0。
-    public func recentDays(
-        _ days: Int = 7,
-        endingAt end: Date = Date(),
-        calendar: Calendar = .current
-    ) -> [DayPlayStat] {
-        let count = max(0, days)
+    public func topTracks(limit: Int = 10) -> [TrackPlayStat] {
+        summary(period: .all, topLimit: limit).topTracks
+    }
+
+    public func topArtists(limit: Int = 10) -> [ArtistPlayStat] {
+        summary(period: .all, topLimit: limit).topArtists
+    }
+
+    /// 最近 `days` 天（含今天）逐日汇总，没听的天补 0。
+    public func recentDays(_ days: Int = 7, endingAt end: Date = Date(),
+                           calendar: Calendar = .current) -> [DayPlayStat] {
         lock.lock()
-        let daily = snapshot.dailyStats
+        let all = snapshot.events
         lock.unlock()
         let today = calendar.startOfDay(for: end)
-        return (0..<count).reversed().compactMap { offset in
-            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else {
-                return nil
-            }
-            let key = Self.dayKey(for: date, calendar: calendar)
-            if let stat = daily[key] {
-                return DayPlayStat(
-                    date: date,
-                    playCount: stat.playCount,
-                    totalListenedSeconds: stat.totalListenedSeconds
-                )
-            }
-            return DayPlayStat(date: date)
-        }
+        guard days > 0,
+              let start = calendar.date(byAdding: .day, value: -(days - 1), to: today)
+        else { return [] }
+        return Self.dailyBuckets(all, from: start,
+                                 to: today.addingTimeInterval(86400),
+                                 calendar: calendar)
     }
 
-    /// 最近 7 天（含今天）。
-    public func recent7Days(endingAt end: Date = Date(), calendar: Calendar = .current) -> [DayPlayStat] {
+    public func recent7Days(endingAt end: Date = Date(),
+                            calendar: Calendar = .current) -> [DayPlayStat] {
         recentDays(7, endingAt: end, calendar: calendar)
     }
 
@@ -273,15 +346,16 @@ public final class PlayStatsStore: @unchecked Sendable {
     public func restore(_ snapshot: PlayStatsSnapshot) {
         lock.lock()
         self.snapshot = snapshot
+        unsavedListenedSeconds = 0
         lock.unlock()
         if autoSaves { try? save() }
     }
 
     public func reset() {
         restore(PlayStatsSnapshot())
+        legacyStatsDiscarded = false
     }
 
-    /// 保存到初始化时给定的 URL；未给定 URL 时抛 `PlayStatsError.noFileURL`。
     public func save() throws {
         guard let fileURL else { throw PlayStatsError.noFileURL }
         try save(to: fileURL)
@@ -300,10 +374,28 @@ public final class PlayStatsStore: @unchecked Sendable {
         case noFileURL
     }
 
-    // MARK: 内部
+    // MARK: 汇总内部
 
-    private static func sorted(_ stats: [TrackPlayStat]) -> [TrackPlayStat] {
-        stats.sorted {
+    private static func artistKey(_ artist: String) -> String {
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "未知艺术家" : name
+    }
+
+    private static func trackStats(_ events: [PlayEvent]) -> [TrackPlayStat] {
+        var byID: [String: TrackPlayStat] = [:]
+        for event in events {
+            var stat = byID[event.trackID] ?? TrackPlayStat(
+                trackID: event.trackID, title: event.title, artist: event.artist)
+            stat.title = event.title
+            stat.artist = event.artist
+            stat.playCount += 1
+            stat.totalListenedSeconds += event.listenedSeconds
+            if stat.lastPlayedAt == nil || event.startedAt > stat.lastPlayedAt! {
+                stat.lastPlayedAt = event.startedAt
+            }
+            byID[event.trackID] = stat
+        }
+        return byID.values.sorted {
             if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
             if $0.totalListenedSeconds != $1.totalListenedSeconds {
                 return $0.totalListenedSeconds > $1.totalListenedSeconds
@@ -312,9 +404,93 @@ public final class PlayStatsStore: @unchecked Sendable {
         }
     }
 
-    private static func dayKey(for date: Date, calendar: Calendar) -> String {
-        let c = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    private static func artistStats(_ events: [PlayEvent]) -> [ArtistPlayStat] {
+        var byArtist: [String: ArtistPlayStat] = [:]
+        var tracksByArtist: [String: Set<String>] = [:]
+        for event in events {
+            let key = artistKey(event.artist)
+            var agg = byArtist[key] ?? ArtistPlayStat(artist: key)
+            agg.playCount += 1
+            agg.totalListenedSeconds += event.listenedSeconds
+            byArtist[key] = agg
+            tracksByArtist[key, default: []].insert(event.trackID)
+        }
+        for (key, ids) in tracksByArtist { byArtist[key]?.trackCount = ids.count }
+        return byArtist.values.sorted {
+            if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
+            if $0.totalListenedSeconds != $1.totalListenedSeconds {
+                return $0.totalListenedSeconds > $1.totalListenedSeconds
+            }
+            return $0.artist < $1.artist
+        }
+    }
+
+    private static func albumStats(_ events: [PlayEvent]) -> [AlbumPlayStat] {
+        var byAlbum: [String: AlbumPlayStat] = [:]
+        for event in events {
+            let album = event.album.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !album.isEmpty else { continue }
+            let artist = artistKey(event.artist)
+            let key = artist + "\u{1}" + album
+            var agg = byAlbum[key] ?? AlbumPlayStat(album: album, artist: artist)
+            agg.playCount += 1
+            agg.totalListenedSeconds += event.listenedSeconds
+            byAlbum[key] = agg
+        }
+        return byAlbum.values.sorted {
+            if $0.playCount != $1.playCount { return $0.playCount > $1.playCount }
+            if $0.totalListenedSeconds != $1.totalListenedSeconds {
+                return $0.totalListenedSeconds > $1.totalListenedSeconds
+            }
+            return $0.album < $1.album
+        }
+    }
+
+    private static func dailyBuckets(_ events: [PlayEvent], from start: Date,
+                                     to end: Date, calendar: Calendar) -> [DayPlayStat] {
+        var buckets: [DayPlayStat] = []
+        var day = calendar.startOfDay(for: start)
+        while day < end {
+            let next = calendar.date(byAdding: .day, value: 1, to: day)
+                ?? day.addingTimeInterval(86400)
+            let dayEvents = events.filter { $0.startedAt >= day && $0.startedAt < next }
+            buckets.append(DayPlayStat(
+                date: day,
+                playCount: dayEvents.count,
+                totalListenedSeconds: dayEvents.reduce(0) { $0 + $1.listenedSeconds }))
+            day = next
+        }
+        return buckets
+    }
+
+    private static func monthlyBuckets(_ events: [PlayEvent], yearOf yearDate: Date?,
+                                       calendar: Calendar) -> [DayPlayStat] {
+        if let yearDate {
+            guard let year = calendar.dateInterval(of: .year, for: yearDate) else { return [] }
+            var buckets: [DayPlayStat] = []
+            var month = year.start
+            while month < year.end {
+                let next = calendar.date(byAdding: .month, value: 1, to: month)
+                    ?? month.addingTimeInterval(86400 * 30)
+                let monthEvents = events.filter { $0.startedAt >= month && $0.startedAt < next }
+                buckets.append(DayPlayStat(
+                    date: month,
+                    playCount: monthEvents.count,
+                    totalListenedSeconds: monthEvents.reduce(0) { $0 + $1.listenedSeconds }))
+                month = next
+            }
+            return buckets
+        }
+        var byMonth: [Date: DayPlayStat] = [:]
+        for event in events {
+            guard let month = calendar.dateInterval(of: .month, for: event.startedAt)?.start
+            else { continue }
+            var agg = byMonth[month] ?? DayPlayStat(date: month)
+            agg.playCount += 1
+            agg.totalListenedSeconds += event.listenedSeconds
+            byMonth[month] = agg
+        }
+        return byMonth.values.sorted { $0.date < $1.date }
     }
 
     private static func makeEncoder() -> JSONEncoder {

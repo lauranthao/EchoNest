@@ -319,6 +319,7 @@ public struct PlayerView: View {
     private let onNavigate: ((EchoDestination) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var page = Page.cover
+    @State private var lyricsFullscreen = false
     @State private var dismissDrag: CGFloat = 0
     @State private var backgroundColors: [Color] = Array(
         repeating: Color(white: 0.22), count: 4)
@@ -349,6 +350,39 @@ public struct PlayerView: View {
 
     private func close() {
         if let onClose { onClose() } else { dismiss() }
+    }
+
+    /// 点封面进歌词（双栏时歌词常驻右栏，点封面直接全屏歌词）。
+    private func openLyrics(fullscreen: Bool = false) {
+        echoHaptic()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            page = .lyrics
+            lyricsFullscreen = fullscreen
+        }
+    }
+
+    /// 关闭歌词回封面（同时退出全屏歌词）。
+    private func closeLyrics() {
+        echoHaptic()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            page = .cover
+            lyricsFullscreen = false
+        }
+    }
+
+    private func toggleLyricsFullscreen() {
+        echoHaptic()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            lyricsFullscreen.toggle()
+            if lyricsFullscreen { page = .lyrics }
+        }
+    }
+
+    private func lyricsView(fullscreen: Bool) -> some View {
+        LyricsPage(model: model,
+                   onClose: closeLyrics,
+                   isFullscreen: fullscreen,
+                   onToggleFullscreen: toggleLyricsFullscreen)
     }
 
     public var body: some View {
@@ -455,7 +489,17 @@ public struct PlayerView: View {
                          leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
         if let track = model.currentTrack {
             let layout = EchoAdaptiveLayout(size: size)
-            if layout.playerTwoColumn {
+            if page == .lyrics && lyricsFullscreen {
+                // 全屏歌词：隐藏封面/进度/播放控制/音量/底栏，
+                // 只留歌词与右上角关闭/退出全屏键。
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: max(topInset, 20) + 28)
+                    lyricsView(fullscreen: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Color.clear.frame(height: max(bottomInset, EchoSpace.l))
+                }
+                .padding(.horizontal, EchoSpace.s)
+            } else if layout.playerTwoColumn {
                 wideContent(track, layout: layout, topInset: topInset,
                             bottomInset: bottomInset,
                             leadingInset: leadingInset, trailingInset: trailingInset)
@@ -505,7 +549,7 @@ public struct PlayerView: View {
                 if page == .queue {
                     queuePage
                 } else {
-                    LyricsPage(model: model)
+                    lyricsView(fullscreen: false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -541,7 +585,7 @@ public struct PlayerView: View {
                 Group {
                     switch page {
                     case .cover: coverPager(track)
-                    case .lyrics: LyricsPage(model: model)
+                    case .lyrics: lyricsView(fullscreen: false)
                     case .queue: queuePage
                     }
                 }
@@ -621,7 +665,8 @@ public struct PlayerView: View {
             let spacing: CGFloat = 24
             HStack(spacing: spacing) {
                 coverPage(previousTrack, side: side, isCurrent: false)
-                coverPage(track, side: side, isCurrent: true)
+                coverPage(track, side: side, isCurrent: true,
+                          tapOpensFullscreen: geo.size.width >= 760)
                 coverPage(nextTrack, side: side, isCurrent: false)
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -634,7 +679,8 @@ public struct PlayerView: View {
 
     @ViewBuilder
     private func coverPage(_ track: Track?, side: CGFloat,
-                           isCurrent: Bool) -> some View {
+                           isCurrent: Bool,
+                           tapOpensFullscreen: Bool = false) -> some View {
         Group {
             if let track {
                 let base = CoverView(model: model, track: track,
@@ -655,6 +701,13 @@ public struct PlayerView: View {
             }
         }
         .frame(width: side, height: side)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // 点当前封面进歌词；横滑切歌走 coverSwipeGesture（最小距离18），不冲突。
+            if isCurrent { openLyrics(fullscreen: tapOpensFullscreen) }
+        }
+        .accessibilityAddTraits(isCurrent ? .isButton : [])
+        .accessibilityLabel(isCurrent ? "封面，点按打开歌词" : "")
     }
 
     private func coverSwipeGesture(side: CGFloat, spacing: CGFloat) -> some Gesture {
@@ -736,6 +789,10 @@ public struct PlayerView: View {
         HStack(spacing: EchoSpace.m) {
             CoverView(model: model, track: track, cornerRadius: EchoRadius.row)
                 .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
+                .onTapGesture { closeLyrics() }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel("回到封面")
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
                     .font(.system(.headline, design: .rounded, weight: .semibold))
@@ -912,8 +969,10 @@ public struct PlayerView: View {
     private var bottomBar: some View {
         HStack(spacing: 28) {
             bottomButton("quote.bubble", "歌词", active: page == .lyrics) {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    page = page == .lyrics ? .cover : .lyrics
+                if page == .lyrics {
+                    closeLyrics()
+                } else {
+                    openLyrics()
                 }
             }
             bottomButton("moon.zzz", "睡眠定时",
@@ -935,6 +994,7 @@ public struct PlayerView: View {
                          badge: queueBadge) {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     page = page == .queue ? .cover : .queue
+                    lyricsFullscreen = false
                 }
             }
         }

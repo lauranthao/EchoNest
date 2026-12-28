@@ -34,7 +34,7 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 - Settings include an About page (version, website, source repository, publisher, privacy, open-source license, feedback, acknowledgements, changelog) and update checking.
 - Equalizer (EQ) with sound presets (real audio processing), sleep timer with fade-out, crossfade and gapless playback (next track preloaded).
 - Home Screen and Lock Screen widgets (self-signing may strip the App Group / extension, so widget data may not update or the widget may not install; the app says so in its UI).
-- Listening statistics and reports (real on-device data), playlist import / export (.m3u), folder browsing for local files and cloud drives, and true format / sample-rate / bitrate display (never inflated).
+- Listening statistics and reports (real on-device records: one count per actual play, duration counts only seconds actually played; week / month / year / all time, top tracks / artists / albums), playlist import / export (.m3u), folder browsing for local files and cloud drives, and true format / sample-rate / bitrate display (never inflated).
 - Backup and restore (library, playlists, settings), multiple themes (light / dark), offline download management (true queue cancellation, downloaded items, storage use), and batch tag editing.
 - Wi-Fi transfer on your local network: the app serves an upload page; open the address with its access code in a browser to add songs (plain HTTP — only enable it on networks you trust).
 - Online lyrics / artwork / track-info matching via the public MusicBrainz, iTunes Search, and LRCLIB APIs, strictly matched on artist + title + duration; no match means nothing is applied, and you can pick a candidate manually.

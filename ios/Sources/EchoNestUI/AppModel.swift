@@ -134,7 +134,8 @@ public final class AppModel: ObservableObject {
     var sleepTask: Task<Void, Never>?
     var crossfadeTriggeredFor: String?
     var preloadedFor: String?
-    var lastStatsSecond: Int = -1
+    var statsSessionID: UUID?
+    var statsLastPosition: Double?
 
     private static let serverURLKey = "echonest.serverURL"
     private static let legacyServerURLKey = "soda.serverURL"
@@ -1903,6 +1904,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() async {
+        endStatsSession()
         playGeneration += 1
         await coordinator?.stop()
         isPlaying = false; isPreparing = false; isBuffering = false
@@ -1925,6 +1927,7 @@ public final class AppModel: ObservableObject {
         await coordinator?.markFinished(trackID: trackID, token: token)
         guard currentTrack?.id == trackID,
               token == String(playGeneration) else { return }
+        endStatsSession()
         if sleepAfterTrack { sleepAfterTrack = false; isPlaying = false; publishNowPlaying(); return }
         if repeatMode == .one, let track = currentTrack {
             await playCurrent(track); return
@@ -1947,6 +1950,7 @@ public final class AppModel: ObservableObject {
 
     private func playCurrent(_ track: Track, startAt: Double = 0) async {
         guard let coordinator else { errorMessage = "播放器没初始化好"; return }
+        endStatsSession()
         playGeneration += 1
         let generation = playGeneration
         currentTrack = track
@@ -1967,7 +1971,9 @@ public final class AppModel: ObservableObject {
                 pauseWhenReady = false
                 if await coordinator.pause() { isPlaying = false }
             }
-            statsStore.record(track: track); statsRevision += 1
+            statsSessionID = statsStore.beginSession(track: track)
+            statsLastPosition = position
+            statsRevision += 1
             recent.removeAll { $0.id == track.id }
             recent.insert(track, at: 0)
             recent = Array(recent.prefix(50))
@@ -3148,6 +3154,7 @@ extension AppModel {
                             LyricLine(time: 120, text: "但偏偏雨渐渐大到我看你不见"),
                         ], isSynced: true)
         statsStore.autoSaves = false
+        statsStore.reset()
         for (offset, track) in tracks.enumerated() {
             for day in 0..<(offset % 5 + 2) {
                 statsStore.record(track: track, listenedSeconds: Double(track.durationSeconds ?? 200),
