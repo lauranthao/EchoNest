@@ -8,7 +8,7 @@
 
 EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的本地歌曲、你自己架的音乐服务器、你自己的云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪，也不提供任何在线曲库——能听什么，取决于你自己的文件、服务器和云盘里有什么。
 
-- 最新发布：**0.1.0 build27**（[下载 IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build27)）
+- 最新发布：**0.1.0 build44**（[下载 IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build44)）
 - 系统要求：iOS 16 或更高版本（iPhone / iPad，大屏与折叠形态自适应布局）
 - Bundle ID：`com.haostudio.echonest`
 - 发行人：HAo Studio
@@ -42,11 +42,18 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 - 在线歌词 / 封面 / 歌曲信息匹配：导入的歌、云盘扫描完的歌、播放时缺歌词/封面的歌都会后台自动匹配（iTunes 台区+美区、Deezer、MusicBrainz、LRCLIB 公开接口多源兜底，分级判定同歌才套，版本词不一致不套；没时长也匹配，整首没判过先补封面，同专辑封面复用，启动后自动补齐旧歌）；播放页更多菜单有「匹配歌曲」，可改歌名/歌手手动选候选。
 - 中文 / 英文界面切换，iPad 侧边栏完整适配。
 
+## 支持的格式
+
+- **音频**：MP3、FLAC、WAV、AAC、M4A、ALAC、AIFF（AIF/AIFF）、OGG、Opus、APE、WMA、DSF、DFF（DSD）、WavPack（WV）、TTA、MPC、AC3、DTS、AMR。系统可直接解码的格式原生播放，其余格式自动转码播放（本地、服务器与云盘均适用）。
+- **歌词**：同步歌词 LRC（同目录同名 `.lrc` 自动关联）、服务器结构化歌词、纯文本歌词。
+- **歌单**：M3U 导入 / 导出。
+
 ## 安装（自签）
+
 
 EchoNest 不上架 App Store，发布的是未签名 IPA，需要自签安装：
 
-1. 下载最新 Release 里的 `EchoNest-0.1.0-build27.ipa`：https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build27
+1. 下载最新 Release 里的 `EchoNest-0.1.0-build44.ipa`：https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build44
 2. 用你自己的 Apple ID / 开发者证书，通过任意自签工具（如 AltStore、SideStore、Feather、KSign 等）签名后安装。
 3. 免费 Apple ID 自签有 7 天有效期和同时安装数量限制，到期需重新签名；付费开发者账号有效期更长。具体以 Apple 与自签工具的规则为准。
 
