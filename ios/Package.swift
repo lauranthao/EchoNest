@@ -14,7 +14,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "PlaybackCore", dependencies: [
-            .product(name: "ffmpegkit", package: "FFmpegKit")
+            .product(name: "ffmpegkit", package: "ffmpeg-kit")
         ]),
         .target(name: "EchoNestUI", dependencies: ["PlaybackCore"], resources: [.process("Resources")]),
         .testTarget(name: "PlaybackCoreTests", dependencies: ["PlaybackCore"]),
