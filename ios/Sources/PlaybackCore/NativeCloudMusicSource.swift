@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// 国内云盘私有接口直连：阿里云盘 / 百度网盘 / 夸克 / 115 / 天翼云盘。
 /// 用用户自己填的 refresh_token（阿里）或 Cookie（其余四家），只存
@@ -636,8 +637,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 URLQueryItem(name: "noCache",
                              value: "\(Double.random(in: 0..<1))")
             ]
-            let json = try await getJSON(components.url!, headers: cloud189Headers())
-            try Self.check189(json)
+            let json = try await cloud189JSON(components.url!)
             let ao = json["fileListAO"] as? [String: Any] ?? [:]
             let folders = ao["folderList"] as? [[String: Any]] ?? []
             let files = ao["fileList"] as? [[String: Any]] ?? []
@@ -671,8 +671,7 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             URLQueryItem(name: "noCache",
                          value: "\(Double.random(in: 0..<1))")
         ]
-        let json = try await getJSON(components.url!, headers: cloud189Headers())
-        try Self.check189(json)
+        let json = try await cloud189JSON(components.url!)
         guard var text = json["fileDownloadUrl"] as? String else {
             throw MusicSourceError.serverUnavailable
         }
@@ -689,39 +688,125 @@ public actor NativeCloudMusicSource: CloudMusicSource {
     /// 就够）。整段 Cookie 拍平发送会带上 H5/跟踪 Cookie，接口回
     /// HTTP 400 InvalidSessionKey（cookieUserSession is null，已实测
     /// 无此 Cookie 时的返回）。手动粘贴整段时也只抽这一项。
-    private func cloud189Headers() -> [String: String] {
-        var cookie = credential
+    private func cloud189CookiePair() -> String {
         for pair in credential.split(separator: ";") {
             let text = pair.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("COOKIE_LOGIN_USER=") {
-                cookie = text
-                break
-            }
+            if text.hasPrefix("COOKIE_LOGIN_USER=") { return text }
         }
-        return ["Cookie": cookie, "Referer": "https://cloud.189.cn/",
-                "User-Agent": Self.browserUA,
-                "Accept": "application/json;charset=UTF-8"]
+        return credential
+    }
+
+    private func cloud189Headers() -> [String: String] {
+        ["Cookie": cloud189CookiePair(), "Referer": "https://cloud.189.cn/",
+         "User-Agent": Self.browserUA,
+         "Accept": "application/json;charset=UTF-8"]
+    }
+
+    /// IP 对不上时的哨兵错误码，界面层据此原样显示人话文案。
+    static let cloud189IPMismatchCode = 189_038
+    static let cloud189IPMismatchMessage =
+        "天翼云盘登录和当前网络对不上（换了网络）。已自动刷新登录重试还是不行，"
+        + "删掉这个云盘，重新在 App 内登录一次"
+
+    private static func is189IPMismatch(_ error: Error) -> Bool {
+        if case let MusicSourceError.providerError(code, _) = error {
+            return code == cloud189IPMismatchCode
+        }
+        return false
+    }
+
+    /// 天翼会话绑登录时的 IP：App 内登录（WKWebView）走 IPv4 拿到
+    /// 会话，接口请求 URLSession 却可能走 IPv6，服务器回 HTTP 400
+    /// check ip error（当前 IP 与 Cookie IP 不一致）。URLSession 没有
+    /// 指定 IP 版本的公开 API，所以天翼接口改走 NWConnection 并把
+    /// 协议栈 IP 版本钉死 IPv4，和登录会话对齐。仍对不上（换了
+    /// 网络、出口 IP 变了）就带 Cookie 刷一次桌面门户会话再重试
+    /// 一次；还不行报人话，不把 IP 原文抛到界面。
+    private func cloud189JSON(_ url: URL) async throws -> [String: Any] {
+        do {
+            return try await cloud189JSONOnce(url)
+        } catch let error where Self.is189IPMismatch(error) {
+            try? await refresh189Session()
+            return try await cloud189JSONOnce(url)
+        }
+    }
+
+    private func cloud189JSONOnce(_ url: URL) async throws -> [String: Any] {
+        let json: [String: Any]
+        do {
+            let response = try await IPv4HTTPSClient.get(
+                url: url, headers: cloud189Headers())
+            guard let parsed = try? JSONSerialization.jsonObject(
+                    with: response.body) as? [String: Any] else {
+                throw MusicSourceError.malformedResponse
+            }
+            json = parsed
+        } catch let error as MusicSourceError where error != .malformedResponse {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // IPv4 路由不可用（纯 IPv6 网络等）时退回普通请求，
+            // 会话若本就绑 IPv6 反而能通。
+            json = try await getJSON(url, headers: cloud189Headers())
+        }
+        try Self.check189(json)
+        return json
+    }
+
+    /// 带现有 Cookie 访问桌面门户，让服务器把会话重新绑到当前
+    /// IPv4 出口；响应若下发新 COOKIE_LOGIN_USER 就更新并持久化。
+    private func refresh189Session() async throws {
+        var url = URL(string: "https://cloud.189.cn/main.action")!
+        for _ in 0..<3 {
+            let response = try await IPv4HTTPSClient.get(
+                url: url, headers: cloud189Headers())
+            if let setCookies = response.headers["set-cookie"] {
+                for header in setCookies {
+                    let pair = header.split(separator: ";").first
+                        .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+                    if pair.hasPrefix("COOKIE_LOGIN_USER="),
+                       pair.count > "COOKIE_LOGIN_USER=".count,
+                       pair != cloud189CookiePair() {
+                        credential = pair
+                        await onCredentialRotated?(pair)
+                    }
+                }
+            }
+            guard (300..<400).contains(response.status),
+                  let location = response.headers["location"]?.first,
+                  let next = URL(string: location, relativeTo: url)?.absoluteURL,
+                  next.scheme == "https",
+                  next.host == "cloud.189.cn" else { return }
+            url = next
+        }
     }
 
     private static func check189(_ json: [String: Any]) throws {
         // 错误有两种形状：res_code/res_message 与 errorCode/errorMsg
         // （InvalidSessionKey 是后者，HTTP 400 带回）。
         if let code = json["errorCode"] as? String, !code.isEmpty {
-            if code == "InvalidSessionKey" || code.contains("Session") {
-                throw MusicSourceError.unauthorized
-            }
-            throw MusicSourceError.providerError(
-                code: 0, message: json["errorMsg"] as? String ?? "天翼云盘接口报错")
+            try throw189(code: code, message: json["errorMsg"] as? String)
         }
         // res_code 网页版是数字，旧代码只认字符串会把报错当成功。
         let code = string(json["res_code"]) ?? "0"
         if code != "0" {
-            if code == "InvalidSessionKey" || code.contains("Session") {
-                throw MusicSourceError.unauthorized
-            }
-            throw MusicSourceError.providerError(
-                code: 0, message: json["res_message"] as? String ?? "天翼云盘接口报错")
+            try throw189(code: code, message: json["res_message"] as? String)
         }
+    }
+
+    private static func throw189(code: String, message: String?) throws {
+        let text = message ?? "天翼云盘接口报错"
+        if text.lowercased().contains("check ip") {
+            // 原文带当前 IP 与 Cookie IP，不外抛、不进界面。
+            throw MusicSourceError.providerError(
+                code: cloud189IPMismatchCode,
+                message: cloud189IPMismatchMessage)
+        }
+        if code == "InvalidSessionKey" || code.contains("Session") {
+            throw MusicSourceError.unauthorized
+        }
+        throw MusicSourceError.providerError(code: 0, message: text)
     }
 
     // MARK: - 下载地址 / 播放头
@@ -812,6 +897,12 @@ public actor NativeCloudMusicSource: CloudMusicSource {
                 ?? (json["errorMsg"] as? String)
                 ?? (json["message"] as? String)
                 ?? (json["error"] as? String), !message.isEmpty {
+                if message.lowercased().contains("check ip") {
+                    // 天翼 IP 校验原文带 IP 地址，不外抛。
+                    throw MusicSourceError.providerError(
+                        code: Self.cloud189IPMismatchCode,
+                        message: Self.cloud189IPMismatchMessage)
+                }
                 throw MusicSourceError.providerError(
                     code: http.statusCode,
                     message: "请求失败（HTTP \(http.statusCode)）：\(message)")
@@ -835,5 +926,203 @@ public actor NativeCloudMusicSource: CloudMusicSource {
         if let text = value as? String { return text }
         if let number = value as? NSNumber { return number.stringValue }
         return nil
+    }
+}
+
+/// 强制 IPv4 的极简 HTTPS GET（只给天翼接口用，见 cloud189JSON）。
+/// NWConnection 用域名建连（TLS SNI/证书校验按域名），协议栈 IP
+/// 版本钉死 IPv4。只解析状态行/头/Content-Length/chunked，
+/// Accept-Encoding: identity 避免 gzip。不记录请求头与凭证。
+enum IPv4HTTPSClient {
+    struct Response {
+        var status: Int
+        var headers: [String: [String]]
+        var body: Data
+    }
+
+    enum ClientError: Error { case badURL, transport, badResponse }
+
+    static func get(url: URL, headers: [String: String],
+                    timeout: TimeInterval = 20) async throws -> Response {
+        guard url.scheme == "https", let host = url.host else {
+            throw ClientError.badURL
+        }
+        let parameters = NWParameters(
+            tls: NWProtocolTLS.Options(), tcp: NWProtocolTCP.Options())
+        if let ip = parameters.defaultProtocolStack.internetProtocol
+            as? NWProtocolIP.Options {
+            ip.version = .v4
+        }
+        let connection = NWConnection(
+            host: NWEndpoint.Host(host), port: 443, using: parameters)
+        let queue = DispatchQueue(label: "echonest.ipv4https")
+        var path = url.path.isEmpty ? "/" : url.path
+        if let query = url.query, !query.isEmpty { path += "?" + query }
+        var request = "GET \(path) HTTP/1.1\r\nHost: \(host)\r\n"
+        for (key, value) in headers { request += "\(key): \(value)\r\n" }
+        request += "Accept-Encoding: identity\r\nConnection: close\r\n\r\n"
+
+        let raw: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let box = ResumeBox(continuation)
+                let timer = DispatchWorkItem {
+                    connection.cancel()
+                    box.resume(throwing: ClientError.transport)
+                }
+                queue.asyncAfter(deadline: .now() + timeout, execute: timer)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        connection.send(
+                            content: Data(request.utf8),
+                            completion: .contentProcessed { error in
+                                if error != nil {
+                                    timer.cancel()
+                                    connection.cancel()
+                                    box.resume(throwing: ClientError.transport)
+                                    return
+                                }
+                                receive(connection: connection, queue: queue,
+                                        buffer: Data()) { result in
+                                    timer.cancel()
+                                    connection.cancel()
+                                    box.resume(with: result)
+                                }
+                            })
+                    case .failed, .cancelled:
+                        timer.cancel()
+                        box.resume(throwing: ClientError.transport)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: queue)
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+        return try parse(raw)
+    }
+
+    private static func receive(connection: NWConnection,
+                                queue: DispatchQueue, buffer: Data,
+                                done: @escaping (Result<Data, Error>) -> Void) {
+        connection.receive(minimumIncompleteLength: 1,
+                           maximumLength: 64 * 1024) { data, _, isComplete, error in
+            var next = buffer
+            if let data { next.append(data) }
+            if let parsed = try? parse(next), isBodyComplete(parsed, raw: next) {
+                done(.success(next))
+                return
+            }
+            if error != nil {
+                done(next.isEmpty ? .failure(ClientError.transport)
+                                  : .success(next))
+                return
+            }
+            if isComplete {
+                done(.success(next))
+                return
+            }
+            receive(connection: connection, queue: queue, buffer: next,
+                    done: done)
+        }
+    }
+
+    private static func isBodyComplete(_ response: Response,
+                                       raw: Data) -> Bool {
+        guard let split = headerSplit(raw) else { return false }
+        let bodyBytes = raw.count - split
+        if let length = response.headers["content-length"]?.first
+            .flatMap({ Int($0) }) {
+            return bodyBytes >= length
+        }
+        if response.headers["transfer-encoding"]?.first?
+            .lowercased().contains("chunked") == true {
+            return decodeChunked(Data(raw.dropFirst(split))) != nil
+        }
+        return false
+    }
+
+    private static func headerSplit(_ raw: Data) -> Int? {
+        let marker = Data("\r\n\r\n".utf8)
+        guard let range = raw.range(of: marker) else { return nil }
+        return range.upperBound - raw.startIndex
+    }
+
+    private static func parse(_ raw: Data) throws -> Response {
+        guard let split = headerSplit(raw),
+              let head = String(data: raw.prefix(split), encoding: .utf8)
+        else { throw ClientError.badResponse }
+        let lines = head.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first,
+              let status = statusLine.split(separator: " ")
+                .dropFirst().first.flatMap({ Int($0) })
+        else { throw ClientError.badResponse }
+        var headers: [String: [String]] = [:]
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].lowercased()
+                .trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: colon)...]
+                .trimmingCharacters(in: .whitespaces)
+            headers[key, default: []].append(value)
+        }
+        var body = Data(raw.dropFirst(split))
+        if headers["transfer-encoding"]?.first?
+            .lowercased().contains("chunked") == true {
+            guard let decoded = decodeChunked(body) else {
+                throw ClientError.badResponse
+            }
+            body = decoded
+        } else if let length = headers["content-length"]?.first
+            .flatMap({ Int($0) }), body.count > length {
+            body = body.prefix(length)
+        }
+        return Response(status: status, headers: headers, body: body)
+    }
+
+    /// 分块解码；数据不完整返回 nil（接收循环据此继续等）。
+    private static func decodeChunked(_ data: Data) -> Data? {
+        var result = Data()
+        var offset = data.startIndex
+        while true {
+            guard let lineEnd = data.range(
+                    of: Data("\r\n".utf8),
+                    in: offset..<data.endIndex)?.lowerBound,
+                  let sizeText = String(
+                    data: data[offset..<lineEnd], encoding: .utf8),
+                  let size = Int(
+                    sizeText.split(separator: ";").first?
+                        .trimmingCharacters(in: .whitespaces) ?? "",
+                    radix: 16)
+            else { return nil }
+            let chunkStart = lineEnd + 2
+            if size == 0 { return result }
+            guard chunkStart + size + 2 <= data.endIndex else { return nil }
+            result.append(data[chunkStart..<(chunkStart + size)])
+            offset = chunkStart + size + 2
+        }
+    }
+
+    private final class ResumeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Data, Error>?
+
+        init(_ continuation: CheckedContinuation<Data, Error>) {
+            self.continuation = continuation
+        }
+
+        func resume(with result: Result<Data, Error>) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(with: result)
+        }
+
+        func resume(throwing error: Error) {
+            resume(with: .failure(error))
+        }
     }
 }
