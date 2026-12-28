@@ -36,11 +36,11 @@ public final class AppModel: ObservableObject {
     /// 搜索同歌多来源：preferred track.id -> 全部 variants（可切换来源）。
     @Published public private(set) var searchVariants: [String: [Track]] = [:]
     @Published public private(set) var activeDownloadTrack: Track?
-    @Published public var localTracks: [Track] = []
+    @Published public var localTracks: [Track] = [] { didSet { invalidateDerivedLibrary() } }
     /// 本地封面变更计数：封面视图 task id 带上它，换封面后列表立刻刷新。
     @Published public private(set) var localCoverRevision = 0
-    @Published public private(set) var albums: [Album] = []
-    @Published public private(set) var artists: [Artist] = []
+    @Published public private(set) var albums: [Album] = [] { didSet { invalidateDerivedLibrary() } }
+    @Published public private(set) var artists: [Artist] = [] { didSet { invalidateDerivedLibrary() } }
     @Published public private(set) var discoverSongs: [Track] = []
     @Published public private(set) var searchAlbums: [Album] = []
     @Published public private(set) var searchArtists: [Artist] = []
@@ -105,7 +105,7 @@ public final class AppModel: ObservableObject {
     /// 多云盘账号（密码在 Keychain，这里只有非秘密信息）。
     @Published public private(set) var cloudAccounts: [CloudAccount] = []
     /// 所有云盘选定目录扫描出的歌曲索引。
-    @Published public private(set) var cloudTracks: [Track] = []
+    @Published public private(set) var cloudTracks: [Track] = [] { didSet { invalidateDerivedLibrary() } }
     @Published public private(set) var scanningAccountIDs: Set<String> = []
     /// 兼容旧界面读法；多账号同时扫描时以 scanningAccountIDs 为准。
     public var scanningAccountID: String? { scanningAccountIDs.first }
@@ -171,6 +171,16 @@ public final class AppModel: ObservableObject {
     /// 账号 id -> 服务器源，多个同时在线。
     private var serverSources: [String: any ServerMusicSource] = [:]
     private var cloudSources: [String: any CloudMusicSource] = [:]
+    /// 派生专辑/歌手缓存：播放进度每 0.25 秒发布一次会让所有页面重渲染，
+    /// allAlbums/allArtists 若每次现算（云盘上万首排序）整个 app 都卡。
+    /// 只在曲库变化时失效重算。
+    private var coverInFlight: [String: Task<Data?, Never>] = [:]
+    private var cachedAllAlbums: [Album]?
+    private var cachedAllArtists: [Artist]?
+    private func invalidateDerivedLibrary() {
+        cachedAllAlbums = nil
+        cachedAllArtists = nil
+    }
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
     /// 队列的唯一数据源（GPT 的 PlaybackQueue）；queue/queueIndex 是它的发布镜像。
@@ -396,8 +406,14 @@ public final class AppModel: ObservableObject {
         }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    public var allAlbums: [Album] { albums + localAlbums + cloudAlbums }
+    public var allAlbums: [Album] {
+        if let cachedAllAlbums { return cachedAllAlbums }
+        let value = albums + localAlbums + cloudAlbums
+        cachedAllAlbums = value
+        return value
+    }
     public var allArtists: [Artist] {
+        if let cachedAllArtists { return cachedAllArtists }
         var merged = artists
         for artist in localArtists where !merged.contains(where: { $0.name == artist.name }) {
             merged.append(artist)
@@ -416,7 +432,9 @@ public final class AppModel: ObservableObject {
             merged.append(Artist(sourceID: parts[0], sourceArtistID: parts[1],
                                  name: parts[1], albumCount: albumSet.count))
         }
-        return merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let value = merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        cachedAllArtists = value
+        return value
     }
 
     public func isDownloaded(_ track: Track) -> Bool {
@@ -727,9 +745,8 @@ public final class AppModel: ObservableObject {
                 .filter { $0.sourceID == account.sourceID && seenIDs.insert($0.id).inserted }
             if !indexed.isEmpty {
                 await source.setIndex(indexed)
-                cloudTracks += indexed.filter { track in
-                    !cloudTracks.contains { $0.id == track.id }
-                }
+                let existingIDs = Set(cloudTracks.map(\.id))
+                cloudTracks += indexed.filter { !existingIDs.contains($0.id) }
             }
         }
         await rebuildCoordinator()
@@ -1301,7 +1318,13 @@ public final class AppModel: ObservableObject {
         if Self.isCloudSourceID(track.sourceID) {
             guard let source = cloudSource(for: track) else { return nil }
             if await coverCache.isNegativeCached(forKey: key) { return nil }
-            let data = await source.coverData(for: track)
+            // 单飞：列表滚动时同一首封面被多行同时请求，只拉一次，
+            // 不让云盘接口被封面请求淹没拖卡整个 app。
+            if let existing = coverInFlight[key] { return await existing.value }
+            let task = Task<Data?, Never> { await source.coverData(for: track) }
+            coverInFlight[key] = task
+            let data = await task.value
+            coverInFlight[key] = nil
             if let data { coverCache.store(data, forKey: key) }
             else { coverCache.storeNegative(forKey: key) }
             return data
@@ -2198,15 +2221,20 @@ public final class AppModel: ObservableObject {
         return tracks.filter { seenIDs.insert($0.id).inserted }
     }
     static func saveTracks(_ tracks: [Track], _ key: String) {
-        // 覆盖前若现有数据解不出来，先备份原数据。
-        if let existing = UserDefaults.standard.data(forKey: key),
-           (try? JSONDecoder().decode([Track].self, from: existing)) == nil {
-            backupCorruptData(existing, forKey: key)
-        }
-        if let data = try? JSONEncoder().encode(tracks) {
-            UserDefaults.standard.set(data, forKey: key)
+        // 云盘索引上万首，编码+校验在主线程会卡住界面，放后台串行队列。
+        saveTracksQueue.async {
+            // 覆盖前若现有数据解不出来，先备份原数据。
+            if let existing = UserDefaults.standard.data(forKey: key),
+               (try? JSONDecoder().decode([Track].self, from: existing)) == nil {
+                backupCorruptData(existing, forKey: key)
+            }
+            if let data = try? JSONEncoder().encode(tracks) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
+    private static let saveTracksQueue = DispatchQueue(
+        label: "echonest.saveTracks", qos: .utility)
 
     // MARK: - 锁屏 / 远程控制
 

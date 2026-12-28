@@ -25,6 +25,8 @@ struct CloudWebLoginConfig {
     let tokenScript: String?
     /// 是否自动抓取凭证（WebDAV 类为 false，只打开网页）。
     let capturesCredential: Bool
+    /// 桌面版页面（天翼/115 无移动版）按此宽度缩放整页适配屏幕。
+    var desktopViewportWidth: Int? = nil
     let note: String
 
     static func config(for preset: CloudDrivePreset,
@@ -43,7 +45,7 @@ struct CloudWebLoginConfig {
                 note: "登录阿里云盘后会自动获取 refresh_token 并连接，不用手填。")
         case "baidu-direct":
             return CloudWebLoginConfig(
-                loginURL: URL(string: "https://pan.baidu.com/")!,
+                loginURL: URL(string: "https://pan.baidu.com/wap/home")!,
                 cookieDomainSuffixes: ["baidu.com"],
                 requiredCookieGroups: [["BDUSS"]],
                 successURLFragments: [],
@@ -67,6 +69,7 @@ struct CloudWebLoginConfig {
                 successURLFragments: [],
                 tokenScript: nil,
                 capturesCredential: true,
+                desktopViewportWidth: 1280,
                 note: "登录 115 后会自动获取 Cookie 并连接，不用手填。115 对多端登录敏感，可能挤掉其他网页登录。")
         case "cloud189-direct":
             return CloudWebLoginConfig(
@@ -76,6 +79,7 @@ struct CloudWebLoginConfig {
                 successURLFragments: ["/web/main"],
                 tokenScript: nil,
                 capturesCredential: true,
+                desktopViewportWidth: 1280,
                 note: "登录天翼云盘后会自动获取 Cookie 并连接，不用手填。")
         case "jianguoyun":
             return CloudWebLoginConfig(
@@ -126,7 +130,8 @@ struct CloudWebLoginView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                CloudWebView(session: session, initialURL: config.loginURL)
+                CloudWebView(session: session, initialURL: config.loginURL,
+                             desktopViewportWidth: config.desktopViewportWidth)
                 if config.capturesCredential {
                     HStack(spacing: 12) {
                         if captured {
@@ -249,9 +254,10 @@ final class CloudWebLoginSession: ObservableObject {
 struct CloudWebView: UIViewRepresentable {
     let session: CloudWebLoginSession
     let initialURL: URL
+    var desktopViewportWidth: Int? = nil
 
     func makeUIView(context: Context) -> WKWebView {
-        let webView = makeCloudWebView(session: session)
+        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth)
         webView.load(URLRequest(url: initialURL))
         return webView
     }
@@ -262,9 +268,10 @@ struct CloudWebView: UIViewRepresentable {
 struct CloudWebView: NSViewRepresentable {
     let session: CloudWebLoginSession
     let initialURL: URL
+    var desktopViewportWidth: Int? = nil
 
     func makeNSView(context: Context) -> WKWebView {
-        let webView = makeCloudWebView(session: session)
+        let webView = makeCloudWebView(session: session, desktopViewportWidth: desktopViewportWidth)
         webView.load(URLRequest(url: initialURL))
         return webView
     }
@@ -273,14 +280,32 @@ struct CloudWebView: NSViewRepresentable {
 }
 #endif
 
-private func makeCloudWebView(session: CloudWebLoginSession) -> WKWebView {
+private func makeCloudWebView(session: CloudWebLoginSession,
+                              desktopViewportWidth: Int?) -> WKWebView {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
+    if let width = desktopViewportWidth {
+        // 天翼/115 只有桌面版登录页：注入 viewport 按桌面宽度整页
+        // 缩放适配屏幕，不再截断右侧登录框；双指可放大。
+        let script = WKUserScript(
+            source: "(function(){var m=document.querySelector('meta[name=viewport]');"
+                + "if(!m){m=document.createElement('meta');m.name='viewport';"
+                + "document.head.appendChild(m);}"
+                + "m.content='width=\(width)';})()",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        configuration.userContentController.addUserScript(script)
+    }
     let webView = WKWebView(frame: .zero, configuration: configuration)
-    // 桌面 UA 拿桌面版登录页（扫码/账号登录都全）。
-    webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+    // 移动 UA 拿移动版登录页（阿里/百度/夸克自适应手机宽度）；
+    // 桌面版页面靠上面的 viewport 缩放适配。
+    webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
     webView.allowsBackForwardNavigationGestures = true
+    #if os(iOS)
+    webView.scrollView.minimumZoomScale = 0.3
+    webView.scrollView.maximumZoomScale = 3
+    webView.scrollView.bouncesZoom = true
+    #endif
     session.webView = webView
     return webView
 }
