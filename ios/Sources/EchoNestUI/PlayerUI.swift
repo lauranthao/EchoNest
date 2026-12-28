@@ -44,15 +44,28 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         HStack(spacing: EchoSpace.m) {
-            cover
-            VStack(alignment: .leading, spacing: inline ? 1 : 2) {
-                Text(track.title)
-                    .font(inline ? .caption.weight(.semibold) : .echoCardTitle)
-                    .lineLimit(1)
-                Text(statusText ?? track.artist)
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            // 只有封面/歌名区点开播放页；播控键在按钮外，
+            // 点上一首/下一首/暂停绝不触发打开（整条 onTapGesture
+            // 会与播控键同时触发，就是之前的 bug）。
+            Button(action: open) {
+                HStack(spacing: EchoSpace.m) {
+                    cover
+                    VStack(alignment: .leading, spacing: inline ? 1 : 2) {
+                        Text(track.title)
+                            .font(inline ? .caption.weight(.semibold)
+                                         : .echoCardTitle)
+                            .lineLimit(1)
+                        Text(statusText ?? track.artist)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            Spacer(minLength: 0)
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(track.title)，\(track.artist)")
+            .accessibilityHint("点按打开播放页")
             if isWideBar {
                 EchoSkipButton(isNext: false, isEnabled: model.hasPrevious) {
                     echoHaptic()
@@ -81,11 +94,9 @@ struct MiniPlayerBar: View {
         .offset(x: drag)
         .opacity(1 - min(abs(drag) / 200, 0.4))
         .contentShape(Rectangle())
-        .onTapGesture(perform: open)
-        .gesture(swipeGesture)
+        // 横滑切歌与按钮并行识别（拖动满 10pt 才触发，不吃点按）。
+        .simultaneousGesture(swipeGesture)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(track.title)，\(track.artist)")
-        .accessibilityHint("点按打开播放页，横滑切歌")
     }
 
     @ViewBuilder
@@ -495,6 +506,7 @@ public struct PlayerView: View {
     public init(model: AppModel) {
         self.model = model
         self._playbackClock = ObservedObject(wrappedValue: model.clock)
+        self._lyricsStage = ObservedObject(wrappedValue: model.lyricsStage)
         self.namespace = nil
         self.onClose = nil
         self.onNavigate = nil
@@ -504,6 +516,7 @@ public struct PlayerView: View {
          onNavigate: @escaping (EchoDestination) -> Void) {
         self.model = model
         self._playbackClock = ObservedObject(wrappedValue: model.clock)
+        self._lyricsStage = ObservedObject(wrappedValue: model.lyricsStage)
         self.namespace = namespace
         self.onClose = onClose
         self.onNavigate = onNavigate
@@ -516,6 +529,10 @@ public struct PlayerView: View {
     @ObservedObject var model: AppModel
     /// 只播放页观察时钟，进度刷新不拖全 app 重渲染。
     @ObservedObject private var playbackClock: PlaybackClock
+    @ObservedObject private var lyricsStage: MelismaLyricsBridge
+    /// 歌词占位区（窗口坐标），全屏舞台据此限定歌词渲染/点按区。
+    @State private var lyricsFrame: CGRect?
+    @State private var lyricsAutoScroll = true
     private let namespace: Namespace.ID?
     private let onClose: (() -> Void)?
     private let onNavigate: ((EchoDestination) -> Void)?
@@ -568,6 +585,13 @@ public struct PlayerView: View {
     private var compactPage: Page {
         if panelPage == .queue { return .queue }
         return showsLyrics ? .lyrics : .cover
+    }
+
+    /// 舞台文字是否可见：歌词页（或全屏歌词）且有可渲染文档。
+    private func stageShowsLyrics(twoColumn: Bool) -> Bool {
+        guard lyricsStage.hasDocument else { return false }
+        if lyricsFullscreen { return true }
+        return twoColumn ? panelPage == .lyrics : compactPage == .lyrics
     }
 
     private var hasLyricsLines: Bool {
@@ -711,7 +735,11 @@ public struct PlayerView: View {
                    bottomOverlayHeight: bottomOverlayHeight,
                    onTapBlank: (closable || autoHidePageActive)
                        ? { toggleControlsFromTap() } : nil,
-                   onControlsInteract: scheduleControlsHide)
+                   onControlsInteract: scheduleControlsHide,
+                   autoScroll: $lyricsAutoScroll,
+                   onLyricsFrame: { frame in
+                       if lyricsFrame != frame { lyricsFrame = frame }
+                   })
     }
 
     // MARK: Body
@@ -729,6 +757,26 @@ public struct PlayerView: View {
                     || (phoneLandscape && panelPage == .lyrics))
             ZStack(alignment: .top) {
                 background
+                // 流动封面背景全屏铺满播放页，歌词只在占位区内；
+                // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
+                EchoFullscreenStageView(
+                    bridge: lyricsStage,
+                    lyricsFrame: lyricsFrame,
+                    showsLyrics: stageShowsLyrics(twoColumn: twoColumn),
+                    isFullscreen: lyricsFullscreen,
+                    autoScroll: lyricsAutoScroll,
+                    isPlaying: model.isPlaying,
+                    controlsVisible: !controlsCollapsed,
+                    onLineTap: { seekTime in
+                        Task {
+                            await model.seek(
+                                to: max(0, seekTime - model.lyricsTimeOffset),
+                                cascade: true)
+                        }
+                        scheduleControlsHide()
+                    },
+                    onUserScroll: { scheduleControlsHide() })
+                    .allowsHitTesting(stageShowsLyrics(twoColumn: twoColumn))
                 content(size: geo.size, topInset: topInset, bottomInset: bottomInset,
                         leadingInset: leadingInset, trailingInset: trailingInset)
                     .offset(y: dismissDrag)
@@ -1970,6 +2018,9 @@ struct LyricsPage: View {
     var onTapBlank: (() -> Void)?
     /// 操作后重置自动隐藏计时。
     var onControlsInteract: (() -> Void)?
+    @Binding var autoScroll: Bool
+    /// 歌词占位区位置上报给全屏舞台（窗口坐标）。
+    var onLyricsFrame: ((CGRect) -> Void)?
 
     init(model: AppModel,
          onClose: (() -> Void)? = nil,
@@ -1979,7 +2030,9 @@ struct LyricsPage: View {
          controlsVisible: Bool = true,
          bottomOverlayHeight: CGFloat = 0,
          onTapBlank: (() -> Void)? = nil,
-         onControlsInteract: (() -> Void)? = nil) {
+         onControlsInteract: (() -> Void)? = nil,
+         autoScroll: Binding<Bool> = .constant(true),
+         onLyricsFrame: ((CGRect) -> Void)? = nil) {
         self.model = model
         self._lyricsStage = ObservedObject(wrappedValue: model.lyricsStage)
         self.onClose = onClose
@@ -1990,8 +2043,9 @@ struct LyricsPage: View {
         self.bottomOverlayHeight = bottomOverlayHeight
         self.onTapBlank = onTapBlank
         self.onControlsInteract = onControlsInteract
+        self._autoScroll = autoScroll
+        self.onLyricsFrame = onLyricsFrame
     }
-    @State private var autoScroll = true
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
     @State private var seekTarget: Int?
@@ -2126,35 +2180,17 @@ struct LyricsPage: View {
         }
     }
 
-    /// 歌词舞台：逐字渲染 + 流动封面背景；点行 cascade 跳转，
-    /// 手动浏览重置自动隐藏计时。控制藏起时整面点按先唤出控制
-    /// （舞台自己吃点按，分不出空白与行，唤出优先于跳转一次）。
+    /// 歌词占位区：舞台在播放页底层全屏渲染（背景铺满、歌词限此区），
+    /// 这里只报位置、触摸穿透；控制藏起时整面点按先唤出控制。
     private var stage: some View {
         GeometryReader { viewport in
-            EchoLyricsStageView(
-                bridge: lyricsStage,
-                isFullscreen: isFullscreen,
-                autoScroll: autoScroll,
-                isVisible: isVisible,
-                isPlaying: model.isPlaying,
-                onLineTap: { seekTime in
-                    Task {
-                        await model.seek(
-                            to: max(0, seekTime - model.lyricsTimeOffset),
-                            cascade: true)
-                    }
-                    onControlsInteract?()
-                },
-                onUserScroll: { onControlsInteract?() })
-                .frame(width: viewport.size.width,
-                       height: viewport.size.height)
-                .mask { maskGradient(height: viewport.size.height) }
-                .overlay {
-                    if !controlsVisible, let onTapBlank {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture { onTapBlank() }
-                    }
+            Color.clear
+                .contentShape(Rectangle())
+                .allowsHitTesting(!controlsVisible && onTapBlank != nil)
+                .onTapGesture { onTapBlank?() }
+                .onAppear { onLyricsFrame?(viewport.frame(in: .global)) }
+                .onChange(of: viewport.frame(in: .global)) { frame in
+                    onLyricsFrame?(frame)
                 }
         }
     }

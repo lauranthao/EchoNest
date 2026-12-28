@@ -241,7 +241,33 @@ public actor LocalMusicSource: MusicSource {
 
     public func lyrics(for track: Track) async -> Lyrics? {
         guard let url = files[track.sourceTrackID] else { return nil }
-        return LyricsLoader.loadSidecar(forAudioURL: url)
+        // 同名侧车优先（用户导入/编辑的），没有再读文件内嵌歌词
+        // （内嵌常是增强 LRC 逐字，原文保留走逐字解析）。
+        if let sidecar = LyricsLoader.loadSidecar(forAudioURL: url) {
+            return sidecar
+        }
+        return await Self.embeddedLyrics(url: url)
+    }
+
+    /// 内嵌歌词：扫全部元数据格式里歌词键的字符串值
+    /// （iTunes ©lyr / ID3 USLT / Vorbis LYRICS 等）。
+    private static func embeddedLyrics(url: URL) async -> Lyrics? {
+        #if canImport(AVFoundation)
+        let asset = AVURLAsset(url: url)
+        guard let items = try? await asset.load(.metadata) else { return nil }
+        for item in items {
+            let key = item.identifier?.rawValue ?? ""
+            let lowered = key.lowercased()
+            guard lowered.contains("lyr") || lowered.contains("uslt")
+            else { continue }
+            guard let text = try? await item.load(.stringValue),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let parsed = Lyrics.parseSyncedOrPlain(text)
+            else { continue }
+            return parsed
+        }
+        #endif
+        return nil
     }
 
     // MARK: - 自定义信息 / 封面 / 歌词

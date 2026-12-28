@@ -27,6 +27,8 @@ final class MelismaLyricsBridge: ObservableObject {
     let controller = LyricsController()
     @Published private(set) var artwork: CGImage?
     @Published private(set) var hasDocument = false
+    /// 当前文档是否带真实逐字时间（行级源为 false，不伪造）。
+    @Published private(set) var isWordTimed = false
 
     private var lyricsGeneration = 0
     private var artworkGeneration = 0
@@ -52,6 +54,7 @@ final class MelismaLyricsBridge: ObservableObject {
         guard let lyrics, let text = Self.parseText(for: lyrics) else {
             controller.clear(time: max(0, position + offset), playing: playing)
             hasDocument = false
+            isWordTimed = false
             return
         }
         parseTask = Task { [weak self] in
@@ -65,6 +68,7 @@ final class MelismaLyricsBridge: ObservableObject {
                     time: max(0, self.lastPosition + self.lastOffset),
                     playing: self.lastPlaying)
                 self.hasDocument = false
+                self.isWordTimed = false
                 return
             }
             let time = max(0, self.lastPosition + self.lastOffset)
@@ -75,6 +79,7 @@ final class MelismaLyricsBridge: ObservableObject {
             self.controller.synchronize(
                 time: time, playing: self.lastPlaying,
                 rate: self.lastRate > 0 ? self.lastRate : 1, seek: true)
+            self.isWordTimed = result.document.isWordTimed
             self.hasDocument = true
         }
     }
@@ -148,15 +153,20 @@ final class MelismaLyricsBridge: ObservableObject {
 }
 
 #if canImport(SwiftUI)
-/// 歌词舞台：流动封面背景与逐字歌词同画布渲染。
-/// 点行跳转、手动浏览停留、自动滚动开关都在这里接线。
-struct EchoLyricsStageView: View {
+/// 全屏歌词舞台：流动封面背景铺满整个播放页（含安全区），
+/// 歌词只占 lyricsFrame（面板占位区）内渲染、点按与滚动；
+/// 非歌词页只藏文字（contentOpacity=0），背景继续流。
+/// 背景与歌词同画布，中间不插压暗层，压暗靠 backdrop 配置。
+struct EchoFullscreenStageView: View {
     @ObservedObject var bridge: MelismaLyricsBridge
+    /// 歌词占位区在舞台坐标（窗口左上原点）中的矩形。
+    var lyricsFrame: CGRect?
+    var showsLyrics = false
     var isFullscreen = false
     var autoScroll = true
-    /// 封面页时歌词面板在层级里但不可见：背景停流，不白耗 GPU。
-    var isVisible = true
     var isPlaying = false
+    /// 控制浮层在时底部淡出加深，歌词不压进度条。
+    var controlsVisible = true
     var onLineTap: (Double) -> Void
     var onUserScroll: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -168,11 +178,12 @@ struct EchoLyricsStageView: View {
             stageConfiguration: MelismaStageConfiguration(
                 backdrop: backdropConfiguration,
                 backdropFrameStride: 2,
-                isPlaying: isPlaying && isVisible && !reduceMotion),
+                isPlaying: isPlaying && !reduceMotion,
+                lyricsFrame: lyricsFrame),
             artwork: bridge.artwork)
             .onLineTap { event in onLineTap(event.seekTime) }
             .onUserScroll { _ in onUserScroll() }
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .ignoresSafeArea()
     }
 
     private var lyricsConfiguration: LyricsConfiguration {
@@ -181,12 +192,14 @@ struct EchoLyricsStageView: View {
         config.typography.fontWeight = .bold
         config.layout.focusPosition = 0.36
         config.layout.horizontalPadding = 16
-        config.appearance.contentOpacity = 1
+        config.appearance.contentOpacity = showsLyrics ? 1 : 0
         config.appearance.inactiveRowOpacity = 0.85
-        // 自动滚动开：手动浏览停 3 秒回跟随（与旧歌词页一致）；
-        // 关：不自动回跟随，靠工具栏开关手动恢复。
+        // 逐字：真实逐字时间才逐字扫光，行级源整行呈现，不伪造。
+        config.effects.forcesLineTiming = false
+        config.effects.highlightMode = .smooth
+        config.effects.topEdgeFadeFraction = 0.06
+        config.effects.bottomEdgeFadeFraction = controlsVisible ? 0.20 : 0.08
         config.behavior.interaction.browseResumeDelay = autoScroll ? 3 : nil
-        // 尾奏不自动藏歌词，保留原有行为。
         config.behavior.outro.autoHide = false
         return config
     }
