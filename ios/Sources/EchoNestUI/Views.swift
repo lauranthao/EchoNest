@@ -5272,7 +5272,7 @@ struct SourcesSettingsView: View {
                 Button { addingCloud = true } label: {
                     Label("添加云盘", systemImage: "plus.circle")
                 }
-                Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可用自己的 refresh_token / Cookie 私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
+                Text("坚果云、Nextcloud、群晖、AList 走 WebDAV 直连；阿里云盘、百度网盘、夸克、115、天翼云盘可在 App 内登录自动获取凭证私有接口直连（非官方接口，可能失效或触发风控）；OneDrive、Google Drive 经 AList 桥接。连上后选目录，只扫选的目录进曲库和搜索。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
@@ -5415,6 +5415,7 @@ struct AddCloudView: View {
     @State private var allowSelfSigned = false
     @State private var connecting = false
     @State private var createdAccount: CloudAccount?
+    @State private var showingWebLogin = false
 
     var body: some View {
         NavigationStack {
@@ -5448,6 +5449,23 @@ struct AddCloudView: View {
                                 .font(.footnote)
                         }
                     }
+                    #if canImport(WebKit)
+                    if let loginConfig = CloudWebLoginConfig.config(
+                        for: preset, serverText: serverText) {
+                        Button {
+                            showingWebLogin = true
+                        } label: {
+                            Label(loginConfig.capturesCredential
+                                  ? "在 App 内登录，自动获取"
+                                  : "在 App 内打开网页登录",
+                                  systemImage: "person.crop.circle.badge.checkmark")
+                        }
+                        .disabled(connecting)
+                    } else if !preset.isNative {
+                        Text("先填服务器地址，就能在 App 内打开它的网页登录生成应用密码。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    #endif
                     TextField(preset.usernameHint, text: $username)
                         .textContentType(.username)
                         #if os(iOS)
@@ -5476,15 +5494,7 @@ struct AddCloudView: View {
                 }
                 Section {
                     Button {
-                        connecting = true
-                        Task {
-                            let account = await model.addCloudAccount(
-                                preset: preset, name: name, serverText: serverText,
-                                username: username, password: password,
-                                allowSelfSigned: allowSelfSigned)
-                            connecting = false
-                            if let account { createdAccount = account }
-                        }
+                        connect()
                     } label: {
                         if connecting {
                             HStack { ProgressView(); Text("正在连接…") }
@@ -5509,6 +5519,31 @@ struct AddCloudView: View {
                     dismiss()
                 }
             }
+            #if canImport(WebKit)
+            .sheet(isPresented: $showingWebLogin) {
+                if let loginConfig = CloudWebLoginConfig.config(
+                    for: preset, serverText: serverText) {
+                    CloudWebLoginView(preset: preset, config: loginConfig) { credential in
+                        // 自动获取到的凭证直接走连接验证，成功才进钥匙串；
+                        // 失败留在表单里并显示错误，可改可重试。
+                        password = credential
+                        connect()
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    private func connect() {
+        connecting = true
+        Task {
+            let account = await model.addCloudAccount(
+                preset: preset, name: name, serverText: serverText,
+                username: username, password: password,
+                allowSelfSigned: allowSelfSigned)
+            connecting = false
+            if let account { createdAccount = account }
         }
     }
 
