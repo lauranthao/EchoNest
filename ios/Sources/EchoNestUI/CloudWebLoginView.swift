@@ -236,14 +236,24 @@ struct CloudWebLoginView: View {
             // Cookie 就直接抓整段去连接验证，不再被检测条件挡住
             // （各家 Cookie 名/跳转页会变，自动检测漏了还有这条路）。
             if !relevant.isEmpty && (groupsOK || urlOK || manual) {
-                // 同名 Cookie 多个域名时保留值最长的一个。
-                var byName: [String: String] = [:]
-                for cookie in relevant
-                where (byName[cookie.name]?.count ?? 0) < cookie.value.count {
-                    byName[cookie.name] = cookie.value
+                // 同名 Cookie 多个域名时优先更具体的域名
+                // （cloud.189.cn > 189.cn），值含非法头字符的丢弃，
+                // 否则整段 Cookie 头会让服务器回 HTTP 400。
+                var byName: [String: (domain: String, value: String)] = [:]
+                for cookie in relevant {
+                    let value = cookie.value
+                    if value.isEmpty || value.contains(";")
+                        || value.unicodeScalars.contains(where: {
+                            $0.value < 0x20 || $0.value == 0x7f
+                        }) { continue }
+                    let domain = cookie.domain.hasPrefix(".")
+                        ? String(cookie.domain.dropFirst()) : cookie.domain
+                    if let old = byName[cookie.name],
+                       old.domain.count > domain.count { continue }
+                    byName[cookie.name] = (domain, value)
                 }
                 let header = byName.keys.sorted()
-                    .map { "\($0)=\(byName[$0] ?? "")" }
+                    .map { "\($0)=\(byName[$0]?.value ?? "")" }
                     .joined(separator: "; ")
                 finish(with: header)
                 return
