@@ -21,6 +21,9 @@ public struct Lyrics: Codable, Equatable, Sendable {
     /// Positive offset shifts lyrics earlier, per the LRC convention.
     public let offsetMilliseconds: Int
     public let lines: [LyricLine]
+    /// 歌词原文（LRC / YRC / QRC / TTML 等），逐字渲染解析用；
+    /// 结构化来源只有行数据时为 nil。旧存档没有这个字段。
+    public let rawText: String?
     /// true 才有真实时间轴（可高亮/点行 seek）；无时间戳的纯文本歌词
     /// isSynced=false，只静态展示，不伪造时间。
     public let isSynced: Bool
@@ -31,18 +34,27 @@ public struct Lyrics: Codable, Equatable, Sendable {
         album: String? = nil,
         offsetMilliseconds: Int = 0,
         lines: [LyricLine] = [],
-        isSynced: Bool = true
+        isSynced: Bool = true,
+        rawText: String? = nil
     ) {
         self.title = title
         self.artist = artist
         self.album = album
         self.offsetMilliseconds = offsetMilliseconds
         self.isSynced = isSynced
+        self.rawText = rawText
         self.lines = isSynced ? lines.sorted { $0.time < $1.time } : lines
     }
 
+    /// 补上原文（解析入口统一走这里，逐字时间不丢）。
+    public func withRawText(_ text: String) -> Lyrics {
+        Lyrics(title: title, artist: artist, album: album,
+               offsetMilliseconds: offsetMilliseconds, lines: lines,
+               isSynced: isSynced, rawText: text)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case title, artist, album, offsetMilliseconds, lines, isSynced
+        case title, artist, album, offsetMilliseconds, lines, isSynced, rawText
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +66,7 @@ public struct Lyrics: Codable, Equatable, Sendable {
         lines = try c.decodeIfPresent([LyricLine].self, forKey: .lines) ?? []
         // 旧数据没有 isSynced：当时存的都是带时间戳的解析结果，按同步处理。
         isSynced = try c.decodeIfPresent(Bool.self, forKey: .isSynced) ?? true
+        rawText = try c.decodeIfPresent(String.self, forKey: .rawText)
     }
 
     /// 无时间戳纯文本歌词：静态展示用，行时间一律 0，不伪造时间轴。
@@ -62,13 +75,15 @@ public struct Lyrics: Codable, Equatable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .map { LyricLine(time: 0, text: $0) }
-        return lines.isEmpty ? nil : Lyrics(lines: lines, isSynced: false)
+        return lines.isEmpty ? nil : Lyrics(lines: lines, isSynced: false, rawText: text)
     }
 
     /// 先按 LRC 解析；没有时间戳就退回纯文本静态歌词。
+    /// 原文一律保留：YRC / QRC / TTML 等逐字格式在这里看是
+    /// 无时间戳文本，逐字解析在渲染层拿原文做，不在这里丢。
     public static func parseSyncedOrPlain(_ text: String) -> Lyrics? {
         let parsed = LyricsParser.parse(text)
-        if !parsed.isEmpty { return parsed }
+        if !parsed.isEmpty { return parsed.withRawText(text) }
         return plainText(text)
     }
 
@@ -174,17 +189,32 @@ public enum LyricsParser {
 }
 
 public enum LyricsLoader {
+    /// 同名侧车歌词扩展名（逐字格式也在内，内容自带格式标记）。
+    public static let sidecarExtensions = [
+        "lrc", "yrc", "qrc", "ttml", "lys", "lyl", "lqe", "txt"
+    ]
+
     /// URL of the sidecar `.lrc` file sitting next to a local audio file.
     public static func sidecarURL(forAudioURL audioURL: URL) -> URL {
         audioURL.deletingPathExtension().appendingPathExtension("lrc")
     }
 
-    /// Loads and parses the sidecar `.lrc` for a local audio file.
+    /// 已存在的同名侧车歌词文件（按扩展名顺序找第一个）。
+    public static func existingSidecarURL(forAudioURL audioURL: URL) -> URL? {
+        for ext in sidecarExtensions {
+            let url = audioURL.deletingPathExtension()
+                .appendingPathExtension(ext)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
+    }
+
+    /// Loads and parses the sidecar lyrics for a local audio file.
     /// Returns nil when no sidecar exists or it cannot be read as text.
     /// UTF-8 is tried first, then UTF-16, then GB18030 for legacy files.
     public static func loadSidecar(forAudioURL audioURL: URL) -> Lyrics? {
-        let url = sidecarURL(forAudioURL: audioURL)
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        guard let url = existingSidecarURL(forAudioURL: audioURL),
+              let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         let encodings: [String.Encoding] = [
             .utf8,
             .utf16,
