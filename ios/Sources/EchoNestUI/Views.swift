@@ -98,6 +98,7 @@ enum EchoDestination: Hashable {
     case serverLibrary(String)
     case cloudBrowser(accountID: String, path: String, title: String)
     case cloudTracks
+    case coverFlow
 }
 
 enum EchoTab: String, Hashable {
@@ -225,6 +226,7 @@ public struct RootView: View {
                 case "search": selectedTab = .search
                 case "player": showPlayer = true
                 case "settings", "about", "eq", "stats": showSettings = true
+                case "coverflow": selectedTab = .library; libraryPath = [.coverFlow]
                 default: selectedTab = .home
                 }
                 return
@@ -325,6 +327,7 @@ public struct RootView: View {
         case .cloudBrowser(let accountID, let path, let title):
             WebDAVBrowserView(model: model, accountID: accountID, path: path, title: title)
         case .cloudTracks: CloudTracksView(model: model)
+        case .coverFlow: CoverFlowAlbumsView(model: model)
         }
     }
 
@@ -1350,6 +1353,33 @@ struct HomeView: View {
                     ShelfSkeleton(title: "收藏专辑", side: layout.albumCardSide)
                     ShelfSkeleton(title: "最近播放", side: layout.albumCardSide)
                 }
+                if !model.allAlbums.isEmpty && !model.offlineMode {
+                    NavigationLink(value: EchoDestination.coverFlow) {
+                        HStack(spacing: EchoSpace.m) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.accentColor,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Cover Flow").font(.echoCardTitle)
+                                    .foregroundStyle(.primary)
+                                Text("横滑浏览 \(model.allAlbums.count) 张专辑封面")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(EchoSpace.m)
+                        .background(.quaternary.opacity(0.35),
+                                    in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, layout.pagePadding)
+                }
                 if model.groupHomeByServer && model.serverAccounts.count > 1
                     && !model.offlineMode {
                     ForEach(model.serverAccounts) { account in
@@ -1907,6 +1937,7 @@ struct LibraryView: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
                                  count: layout.libraryTwoColumn ? 1 : layout.libraryEntryColumns),
                   alignment: .leading, spacing: 0) {
+            entryRow(.coverFlow, "square.stack.3d.up.fill", "Cover Flow", model.allAlbums.count)
             entryRow(.playlists, "music.note.list", "歌单", model.playlists.count)
             entryRow(.albums, "square.stack", "专辑", model.allAlbums.count)
             entryRow(.artists, "music.mic", "歌手", model.allArtists.count)
