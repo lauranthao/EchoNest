@@ -378,9 +378,9 @@ public struct PlayerView: View {
         }
     }
 
-    private func lyricsView(fullscreen: Bool) -> some View {
+    private func lyricsView(fullscreen: Bool, closable: Bool = true) -> some View {
         LyricsPage(model: model,
-                   onClose: closeLyrics,
+                   onClose: closable ? closeLyrics : nil,
                    isFullscreen: fullscreen,
                    onToggleFullscreen: toggleLyricsFullscreen)
     }
@@ -549,7 +549,7 @@ public struct PlayerView: View {
                 if page == .queue {
                     queuePage
                 } else {
-                    lyricsView(fullscreen: false)
+                    lyricsView(fullscreen: false, closable: false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1245,11 +1245,83 @@ struct QueueRow: View {
 
 struct LyricsPage: View {
     @ObservedObject var model: AppModel
+    /// 关闭歌词回封面（nil 时不显示关闭键，如独立预览）。
+    var onClose: (() -> Void)? = nil
+    var isFullscreen = false
+    var onToggleFullscreen: (() -> Void)? = nil
     @State private var autoScroll = true
     @State private var userScrollingUntil: Date?
     @State private var resumeTask: Task<Void, Never>?
 
     var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            content
+        }
+    }
+
+    /// 歌词工具栏常显（加载中/无歌词也能关）：静态标记 / 自动滚动 /
+    /// 全屏切换 / 关闭回封面。整条可下拉关闭，不与歌词滚动抢手势。
+    private var toolbar: some View {
+        HStack(spacing: EchoSpace.s) {
+            if let lyrics = model.lyrics, !lyrics.lines.isEmpty, !lyrics.isSynced {
+                Label("静态歌词", systemImage: "doc.text")
+                    .font(.caption).foregroundStyle(.white.opacity(0.65))
+            }
+            Spacer()
+            if model.lyrics?.isSynced == true {
+                toolbarButton(autoScroll
+                              ? "arrow.up.arrow.down.circle.fill"
+                              : "arrow.up.arrow.down.circle",
+                              autoScroll ? "关闭自动滚动" : "开启自动滚动",
+                              active: autoScroll) {
+                    autoScroll.toggle()
+                    echoHaptic()
+                }
+            }
+            if let onToggleFullscreen {
+                toolbarButton(isFullscreen
+                              ? "arrow.down.right.and.arrow.up.left"
+                              : "arrow.up.left.and.arrow.down.right",
+                              isFullscreen ? "退出全屏歌词" : "全屏歌词",
+                              active: isFullscreen,
+                              action: onToggleFullscreen)
+            }
+            if let onClose {
+                toolbarButton("chevron.down.circle.fill", "关闭歌词，回到封面",
+                              active: false, action: onClose)
+            }
+        }
+        .padding(.horizontal, 32)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    // 工具栏下拉回封面（全屏时同样直接回封面）。
+                    if value.translation.height > 56,
+                       value.translation.height > abs(value.translation.width) {
+                        onClose?()
+                    }
+                })
+    }
+
+    private func toolbarButton(_ icon: String, _ label: String, active: Bool,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(active ? Color.accentColor : .white.opacity(0.85))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private var content: some View {
         Group {
             if model.isLoadingLyrics && model.lyrics == nil {
                 VStack(spacing: EchoSpace.l) {
@@ -1291,30 +1363,7 @@ struct LyricsPage: View {
         let synced = lyrics.isSynced
         let active = synced
             ? lines.last { $0.element.time <= model.position }?.offset : nil
-        return VStack(spacing: 0) {
-            HStack {
-                if !synced {
-                    Label("静态歌词", systemImage: "doc.text")
-                        .font(.caption).foregroundStyle(.white.opacity(0.65))
-                }
-                Spacer()
-                Button {
-                    autoScroll.toggle()
-                    echoHaptic()
-                } label: {
-                    Image(systemName: autoScroll
-                          ? "arrow.up.arrow.down.circle.fill"
-                          : "arrow.up.arrow.down.circle")
-                        .font(.title3)
-                        .foregroundStyle(autoScroll ? Color.accentColor
-                                         : .white.opacity(0.8))
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(autoScroll ? "关闭自动滚动" : "开启自动滚动")
-            }
-            .padding(.horizontal, 32)
-            ScrollViewReader { proxy in
+        return ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 32) {
                         ForEach(lines, id: \.offset) { item in
@@ -1359,7 +1408,6 @@ struct LyricsPage: View {
                         }
                     }
                 }
-            }
         }
     }
 
@@ -1400,7 +1448,8 @@ struct LyricsPage: View {
             }
         }()
         return Text(text.isEmpty ? " " : text)
-            .font(.system(.title, design: .rounded, weight: .bold))
+            .font(.system(isFullscreen ? .largeTitle : .title,
+                          design: .rounded, weight: .bold))
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(.white.opacity(opacity))
