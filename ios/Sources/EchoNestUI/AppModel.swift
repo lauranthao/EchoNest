@@ -20,23 +20,44 @@ public enum RepeatMode: String, CaseIterable, Sendable {
     }
 }
 
+/// 播放时钟单独发布：position 每 0.25 秒变一次，若挂在 AppModel 上，
+/// 所有 @ObservedObject 页面（TabView 四页常驻）都会跟着重渲染，
+/// 900 首列表每秒重排四次，整个 app 卡。只有播放页观察它。
+@MainActor
+public final class PlaybackClock: ObservableObject {
+    @Published public var position: Double = 0
+    @Published public var duration: Double = 0
+    public init() {}
+}
+
 /// App 层状态：接 PlaybackCore，不重写核心。密码只进 Keychain，
 /// UserDefaults 只存非秘密的服务器地址与偏好。
 @MainActor
 public final class AppModel: ObservableObject {
+    public let clock = PlaybackClock()
+    public var position: Double {
+        get { clock.position } set { clock.position = newValue }
+    }
+    public var duration: Double {
+        get { clock.duration } set { clock.duration = newValue }
+    }
     @Published public private(set) var currentTrack: Track?
     @Published public private(set) var isPlaying = false
     @Published public private(set) var isPreparing = false
     @Published public private(set) var isBuffering = false
-    @Published public private(set) var position: Double = 0
-    @Published public private(set) var duration: Double = 0
     @Published public private(set) var errorMessage: String?
     @Published public var importNotice: String?
     @Published public private(set) var searchResults: [Track] = []
     /// 搜索同歌多来源：preferred track.id -> 全部 variants（可切换来源）。
     @Published public private(set) var searchVariants: [String: [Track]] = [:]
     @Published public private(set) var activeDownloadTrack: Track?
-    @Published public var localTracks: [Track] = [] { didSet { invalidateDerivedLibrary() } }
+    @Published public var localTracks: [Track] = [] {
+        didSet {
+            localTrackSourceIDs = Set(localTracks.map(\.sourceTrackID))
+            invalidateDerivedLibrary()
+        }
+    }
+    private var localTrackSourceIDs: Set<String> = []
     /// 本地封面变更计数：封面视图 task id 带上它，换封面后列表立刻刷新。
     @Published public private(set) var localCoverRevision = 0
     @Published public private(set) var albums: [Album] = [] { didSet { invalidateDerivedLibrary() } }
@@ -65,7 +86,10 @@ public final class AppModel: ObservableObject {
     @Published public var onboardingDone: Bool {
         didSet { UserDefaults.standard.set(onboardingDone, forKey: Self.onboardingKey) }
     }
-    @Published public var favorites: [Track] = []
+    @Published public var favorites: [Track] = [] {
+        didSet { favoriteTrackIDs = Set(favorites.map(\.id)) }
+    }
+    private var favoriteTrackIDs: Set<String> = []
     @Published public var recent: [Track] = []
     @Published public var lyrics: Lyrics?
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
@@ -243,6 +267,7 @@ public final class AppModel: ObservableObject {
         let savedRate = defaults.double(forKey: Self.rateKey)
         playbackRate = savedRate > 0 ? savedRate : 1
         favorites = Self.loadTracks(Self.favoritesKey)
+        favoriteTrackIDs = Set(favorites.map(\.id))
         recent = Self.loadTracks(Self.recentKey)
         onboardingDone = defaults.bool(forKey: Self.onboardingKey)
         cloudAccounts = Self.loadCloudAccounts()
@@ -323,7 +348,7 @@ public final class AppModel: ObservableObject {
     }
     public var hasPrevious: Bool { queue.indices.contains(queueIndex - 1) || position > 3 }
 
-    public func isFavorite(_ track: Track) -> Bool { favorites.contains { $0.id == track.id } }
+    public func isFavorite(_ track: Track) -> Bool { favoriteTrackIDs.contains(track.id) }
 
     public func toggleFavorite(_ track: Track) {
         let nowFavorite = !isFavorite(track)
@@ -446,7 +471,7 @@ public final class AppModel: ObservableObject {
     public func isDownloaded(_ track: Track) -> Bool {
         if track.sourceID == localSource.id { return true }
         guard let localID = downloadMap[track.id] else { return false }
-        return localTracks.contains { $0.sourceTrackID == localID }
+        return localTrackSourceIDs.contains(localID)
     }
 
     // MARK: - 启动 / 服务器
@@ -905,6 +930,7 @@ public final class AppModel: ObservableObject {
         cloudAccounts.removeAll { $0.id == account.id }
         cloudSources[account.id] = nil
         removeSourceContent(sourceID: account.sourceID)
+        Self.cancelPendingSaveTracks(Self.cloudIndexPrefix + account.id)
         UserDefaults.standard.removeObject(forKey: Self.cloudIndexPrefix + account.id)
         if account.id == "primary" {
             UserDefaults.standard.removeObject(forKey: Self.webdavURLKey)
@@ -1327,6 +1353,8 @@ public final class AppModel: ObservableObject {
         }
         if Self.isCloudSourceID(track.sourceID) {
             if let matched = MatchedMetadataStore.shared.coverData(for: track.id) {
+                // 进两级缓存：不然每行出现都同步读一次匹配封面文件。
+                coverCache.store(matched, forKey: key)
                 return matched
             }
             guard let source = cloudSource(for: track) else { return nil }
@@ -1784,24 +1812,57 @@ public final class AppModel: ObservableObject {
     }
 
     /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
+    /// 自动匹配批量期：逐首改 cloudTracks 会让所有页面逐首重渲染
+    /// （900 首匹配期间整个 app 卡）。批量期只攒，结束一次套用。
+    var lastWidgetState: String?
+    private var matchedBatchDepth = 0
+    private var pendingMatchedCloud: [String: Track] = [:]
+    func beginMatchedBatch() { matchedBatchDepth += 1 }
+    func endMatchedBatch() {
+        matchedBatchDepth = max(0, matchedBatchDepth - 1)
+        guard matchedBatchDepth == 0, !pendingMatchedCloud.isEmpty else { return }
+        let updates = pendingMatchedCloud
+        pendingMatchedCloud = [:]
+        applyMatchedCloudTracks(updates)
+    }
+
     func applyMatchedCloudTrack(_ updated: Track) {
+        if matchedBatchDepth > 0 {
+            pendingMatchedCloud[updated.id] = updated
+            if currentTrack?.id == updated.id {
+                currentTrack = updated
+                publishNowPlaying()
+            }
+            return
+        }
+        applyMatchedCloudTracks([updated.id: updated])
+    }
+
+    private func applyMatchedCloudTracks(_ updates: [String: Track]) {
         func replace(in list: inout [Track]) {
-            for index in list.indices where list[index].id == updated.id {
-                list[index] = updated
+            for index in list.indices {
+                if let updated = updates[list[index].id] {
+                    list[index] = updated
+                }
             }
         }
         replace(in: &cloudTracks)
         replace(in: &favorites); Self.saveTracks(favorites, Self.favoritesKey)
         replace(in: &recent); Self.saveTracks(recent, Self.recentKey)
         replace(in: &searchResults)
-        playbackQueue.replace(updated); syncQueue()
-        if currentTrack?.id == updated.id {
+        for updated in updates.values { playbackQueue.replace(updated) }
+        syncQueue()
+        if let current = currentTrack, let updated = updates[current.id] {
             currentTrack = updated
             publishNowPlaying()
         }
-        if let account = cloudAccounts.first(where: { $0.sourceID == updated.sourceID }) {
-            Self.saveTracks(cloudTracks.filter { $0.sourceID == updated.sourceID },
-                            Self.cloudIndexPrefix + account.id)
+        var savedSourceIDs = Set<String>()
+        for updated in updates.values
+        where savedSourceIDs.insert(updated.sourceID).inserted {
+            if let account = cloudAccounts.first(where: { $0.sourceID == updated.sourceID }) {
+                Self.saveTracks(cloudTracks.filter { $0.sourceID == updated.sourceID },
+                                Self.cloudIndexPrefix + account.id)
+            }
         }
         saveQueueSnapshot(force: true)
     }
@@ -2328,18 +2389,38 @@ public final class AppModel: ObservableObject {
         var seenIDs = Set<String>()
         return tracks.filter { seenIDs.insert($0.id).inserted }
     }
+    /// 合并写：自动匹配逐首更新索引时，每首排一次全量编码+校验
+    /// （900 首）会把后台队列堵满。只留每个 key 的最新一份，
+    /// 停手 1 秒后写一次；校验只在每 key 首次写时做。
+    private static var pendingSaveTracks: [String: [Track]] = [:]
+    private static var saveTracksScheduled = false
+    private static var validatedSaveKeys: Set<String> = []
     static func saveTracks(_ tracks: [Track], _ key: String) {
-        // 云盘索引上万首，编码+校验在主线程会卡住界面，放后台串行队列。
         saveTracksQueue.async {
-            // 覆盖前若现有数据解不出来，先备份原数据。
-            if let existing = UserDefaults.standard.data(forKey: key),
-               (try? JSONDecoder().decode([Track].self, from: existing)) == nil {
-                backupCorruptData(existing, forKey: key)
-            }
-            if let data = try? JSONEncoder().encode(tracks) {
-                UserDefaults.standard.set(data, forKey: key)
+            pendingSaveTracks[key] = tracks
+            guard !saveTracksScheduled else { return }
+            saveTracksScheduled = true
+            saveTracksQueue.asyncAfter(deadline: .now() + 1) {
+                saveTracksScheduled = false
+                let pending = pendingSaveTracks
+                pendingSaveTracks = [:]
+                for (pendingKey, pendingTracks) in pending {
+                    if !validatedSaveKeys.contains(pendingKey) {
+                        validatedSaveKeys.insert(pendingKey)
+                        if let existing = UserDefaults.standard.data(forKey: pendingKey),
+                           (try? JSONDecoder().decode([Track].self, from: existing)) == nil {
+                            backupCorruptData(existing, forKey: pendingKey)
+                        }
+                    }
+                    if let data = try? JSONEncoder().encode(pendingTracks) {
+                        UserDefaults.standard.set(data, forKey: pendingKey)
+                    }
+                }
             }
         }
+    }
+    static func cancelPendingSaveTracks(_ key: String) {
+        saveTracksQueue.async { pendingSaveTracks[key] = nil }
     }
     private static let saveTracksQueue = DispatchQueue(
         label: "echonest.saveTracks", qos: .utility)

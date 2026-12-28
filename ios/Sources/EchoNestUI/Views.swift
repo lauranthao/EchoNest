@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
+import ImageIO
 #endif
 #if canImport(AVKit)
 import AVKit
@@ -130,12 +131,43 @@ func echoClock(_ seconds: Int?) -> String? {
 }
 
 /// 中文拼音首字母（字母索引）：转拉丁去声调取首字母，非字母归 #。
+/// CFStringTransform 很贵，900 首分组每次渲染全跑一遍必卡，结果缓存。
+private var echoInitialCache: [String: String] = [:]
 func echoInitial(_ text: String) -> String {
+    if let cached = echoInitialCache[text] { return cached }
     let mutable = NSMutableString(string: text)
     CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
     CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
-    guard let first = (mutable as String).first, first.isLetter else { return "#" }
-    return String(first).uppercased()
+    let result: String
+    if let first = (mutable as String).first, first.isLetter {
+        result = String(first).uppercased()
+    } else {
+        result = "#"
+    }
+    if echoInitialCache.count > 5000 { echoInitialCache.removeAll() }
+    echoInitialCache[text] = result
+    return result
+}
+
+/// 列表排序/分组缓存盒：body 每次重渲染不重排 900 首。
+/// 输入指纹（id+标题+歌手）没变就返回同一份。
+final class EchoListMemo<Value>: ObservableObject {
+    private var key: Int?
+    private var value: Value?
+    func get(key newKey: Int, build: () -> Value) -> Value {
+        if key == newKey, let value { return value }
+        let built = build()
+        key = newKey
+        value = built
+        return built
+    }
+}
+func echoListKey(_ parts: [String], sort: String) -> Int {
+    var hasher = Hasher()
+    hasher.combine(sort)
+    hasher.combine(parts.count)
+    for part in parts { hasher.combine(part) }
+    return hasher.finalize()
 }
 
 // MARK: - Root
@@ -493,36 +525,71 @@ struct CoverView: View {
     let track: Track?
     var cornerRadius: CGFloat = EchoRadius.row
     @State private var data: Data?
+    #if canImport(UIKit)
+    @State private var decoded: UIImage?
+    #endif
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let effectiveData, let image = platformImage(effectiveData) {
-                image.resizable().scaledToFill()
+            #if canImport(UIKit)
+            if let decoded {
+                Image(uiImage: decoded).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note").font(.title2)
                     .foregroundStyle(.white.opacity(0.85))
             }
+            #else
+            Image(systemName: "music.note").font(.title2)
+                .foregroundStyle(.white.opacity(0.85))
+            #endif
         }
         .echoCoverStyle(cornerRadius)
         .task(id: "\(track?.id ?? "")|\(model.hasServer)|\(model.localCoverRevision)") {
             data = nil
+            #if canImport(UIKit)
+            decoded = nil
+            #endif
             guard let track else { return }
             data = await model.coverData(for: track)
+        }
+        .task(id: coverDecodeKey) {
+            #if canImport(UIKit)
+            guard let effectiveData else { decoded = nil; return }
+            // 后台缩略图解码：原图可能几 MB，行里只要小图，
+            // 主线程全尺寸解码+每帧新建 UIImage 是滚动卡顿主因。
+            let image = await Task.detached(priority: .utility) {
+                echoThumbnail(effectiveData, maxPixel: 360)
+            }.value
+            if !Task.isCancelled { decoded = image }
+            #endif
         }
     }
     private var isCurrent: Bool { track != nil && track?.id == model.currentTrack?.id }
     private var effectiveData: Data? { data ?? (isCurrent ? model.coverData : nil) }
-    private func platformImage(_ data: Data) -> Image? {
-        #if canImport(UIKit)
-        guard let ui = UIImage(data: data) else { return nil }
-        return Image(uiImage: ui)
-        #else
-        return nil
-        #endif
+    private var coverDecodeKey: String {
+        guard let effectiveData else { return "none" }
+        return "\(effectiveData.count)-\(effectiveData.prefix(32).hashValue)"
     }
 }
+
+#if canImport(UIKit)
+/// ImageIO 缩略图解码，不把全尺寸位图塞进列表行。
+func echoThumbnail(_ data: Data, maxPixel: Int) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+        return UIImage(data: data)
+    }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+    ]
+    guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    else { return UIImage(data: data) }
+    return UIImage(cgImage: cg)
+}
+#endif
 
 struct AlbumCoverView: View {
     @ObservedObject var model: AppModel
@@ -563,22 +630,43 @@ struct ArtistCoverView: View {
     }
 }
 
+struct DecodedCoverView: View {
+    let data: Data?
+    let icon: String
+    let cornerRadius: CGFloat
+    #if canImport(UIKit)
+    @State private var decoded: UIImage?
+    #endif
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            #if canImport(UIKit)
+            if let decoded {
+                Image(uiImage: decoded).resizable().scaledToFill()
+            } else {
+                Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
+            }
+            #else
+            Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
+            #endif
+        }
+        .echoCoverStyle(cornerRadius)
+        .task(id: data.map { "\($0.count)-\($0.prefix(32).hashValue)" } ?? "none") {
+            #if canImport(UIKit)
+            guard let data else { decoded = nil; return }
+            let image = await Task.detached(priority: .utility) {
+                echoThumbnail(data, maxPixel: 480)
+            }.value
+            if !Task.isCancelled { decoded = image }
+            #endif
+        }
+    }
+}
+
 @ViewBuilder
 func coverImage(data: Data?, icon: String, cornerRadius: CGFloat) -> some View {
-    ZStack {
-        LinearGradient(colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-        #if canImport(UIKit)
-        if let data, let ui = UIImage(data: data) {
-            Image(uiImage: ui).resizable().scaledToFill()
-        } else {
-            Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
-        }
-        #else
-        Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
-        #endif
-    }
-    .echoCoverStyle(cornerRadius)
+    DecodedCoverView(data: data, icon: icon, cornerRadius: cornerRadius)
 }
 
 #if canImport(AVKit) && os(iOS)
@@ -2187,25 +2275,32 @@ struct AlbumsListView: View {
     let title: String
     @AppStorage("echonest.albumsSort") private var sortRaw = EchoSort.title.rawValue
     @AppStorage("echonest.albumsGrid") private var isGrid = true
+    @StateObject private var memo = EchoListMemo<(
+        sorted: [Album], groups: [(letter: String, albums: [Album])])>()
     private var sort: EchoSort { EchoSort(rawValue: sortRaw) ?? .title }
-
-    private var sorted: [Album] {
-        switch sort {
-        case .title:
-            return albums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        case .artist:
-            return albums.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
-        case .year:
-            return albums.sorted { ($0.year ?? 0) > ($1.year ?? 0) }
-        case .recent, .count:
-            return albums
+    private var prepared: (sorted: [Album], groups: [(letter: String, albums: [Album])]) {
+        memo.get(key: echoListKey(
+            albums.map { "\($0.id)|\($0.title)|\($0.artist)" },
+            sort: sortRaw)) {
+            let sorted: [Album]
+            switch sort {
+            case .title:
+                sorted = albums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            case .artist:
+                sorted = albums.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+            case .year:
+                sorted = albums.sorted { ($0.year ?? 0) > ($1.year ?? 0) }
+            case .recent, .count:
+                sorted = albums
+            }
+            let groups = Dictionary(grouping: sorted) { echoInitial($0.title) }
+                .map { (letter: $0.key, albums: $0.value) }
+                .sorted { $0.letter < $1.letter }
+            return (sorted, groups)
         }
     }
-    private var groups: [(letter: String, albums: [Album])] {
-        Dictionary(grouping: sorted) { echoInitial($0.title) }
-            .map { (letter: $0.key, albums: $0.value) }
-            .sorted { $0.letter < $1.letter }
-    }
+    private var sorted: [Album] { prepared.sorted }
+    private var groups: [(letter: String, albums: [Album])] { prepared.groups }
 
     var body: some View {
         Group {
@@ -2289,22 +2384,31 @@ struct ArtistsListView: View {
     @ObservedObject var model: AppModel
     @AppStorage("echonest.artistsSort") private var sortRaw = EchoSort.title.rawValue
     @AppStorage("echonest.artistsGrid") private var isGrid = false
+    @StateObject private var memo = EchoListMemo<(
+        sorted: [Artist], groups: [(letter: String, artists: [Artist])])>()
     private var sort: EchoSort { EchoSort(rawValue: sortRaw) ?? .title }
-    private var sorted: [Artist] {
-        switch sort {
-        case .count:
-            return model.allArtists.sorted { ($0.albumCount ?? 0) > ($1.albumCount ?? 0) }
-        default:
-            return model.allArtists.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+    private var prepared: (sorted: [Artist], groups: [(letter: String, artists: [Artist])]) {
+        let all = model.allArtists
+        return memo.get(key: echoListKey(
+            all.map { "\($0.id)|\($0.name)|\($0.albumCount ?? 0)" },
+            sort: sortRaw)) {
+            let sorted: [Artist]
+            switch sort {
+            case .count:
+                sorted = all.sorted { ($0.albumCount ?? 0) > ($1.albumCount ?? 0) }
+            default:
+                sorted = all.sorted {
+                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
             }
+            let groups = Dictionary(grouping: sorted) { echoInitial($0.name) }
+                .map { (letter: $0.key, artists: $0.value) }
+                .sorted { $0.letter < $1.letter }
+            return (sorted, groups)
         }
     }
-    private var groups: [(letter: String, artists: [Artist])] {
-        Dictionary(grouping: sorted) { echoInitial($0.name) }
-            .map { (letter: $0.key, artists: $0.value) }
-            .sorted { $0.letter < $1.letter }
-    }
+    private var sorted: [Artist] { prepared.sorted }
+    private var groups: [(letter: String, artists: [Artist])] { prepared.groups }
 
     var body: some View {
         Group {
@@ -2476,22 +2580,30 @@ struct SongsListView: View {
     let title: String
     @AppStorage("echonest.songsSort") private var sortRaw = EchoSort.title.rawValue
     @State private var addTarget: Track?
+    @StateObject private var memo = EchoListMemo<(
+        sorted: [Track], groups: [(letter: String, tracks: [Track])])>()
     private var sort: EchoSort { EchoSort(rawValue: sortRaw) ?? .title }
-    private var sorted: [Track] {
-        switch sort {
-        case .artist:
-            return tracks.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
-        case .recent:
-            return tracks
-        default:
-            return tracks.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    private var prepared: (sorted: [Track], groups: [(letter: String, tracks: [Track])]) {
+        memo.get(key: echoListKey(
+            tracks.map { "\($0.id)|\($0.title)|\($0.artist)" },
+            sort: sortRaw)) {
+            let sorted: [Track]
+            switch sort {
+            case .artist:
+                sorted = tracks.sorted { $0.artist.localizedCaseInsensitiveCompare($1.artist) == .orderedAscending }
+            case .recent:
+                sorted = tracks
+            default:
+                sorted = tracks.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            }
+            let groups = Dictionary(grouping: sorted) { echoInitial($0.title) }
+                .map { (letter: $0.key, tracks: $0.value) }
+                .sorted { $0.letter < $1.letter }
+            return (sorted, groups)
         }
     }
-    private var groups: [(letter: String, tracks: [Track])] {
-        Dictionary(grouping: sorted) { echoInitial($0.title) }
-            .map { (letter: $0.key, tracks: $0.value) }
-            .sorted { $0.letter < $1.letter }
-    }
+    private var sorted: [Track] { prepared.sorted }
+    private var groups: [(letter: String, tracks: [Track])] { prepared.groups }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -3893,6 +4005,7 @@ struct PlaylistDetailView: View {
     @State private var coverData: Data?
     @State private var heroTitleVisible = true
     @State private var lastLoadedAt: Date?
+    @StateObject private var displayedMemo = EchoListMemo<[Track]>()
 
     private var sorted: [Track] {
         switch sort {
@@ -3916,7 +4029,11 @@ struct PlaylistDetailView: View {
         }
     }
     private var displayed: [Track] {
-        sorted.filter { detailMatches($0, filter: filter) }
+        displayedMemo.get(key: echoListKey(
+            tracks.map { "\($0.id)|\($0.title)|\($0.artist)" },
+            sort: sort.rawValue + "|" + filter)) {
+            sorted.filter { detailMatches($0, filter: filter) }
+        }
     }
     private var canEdit: Bool {
         model.account(forSourceID: playlist.sourceID) != nil

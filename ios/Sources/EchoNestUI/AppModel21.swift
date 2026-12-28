@@ -75,6 +75,11 @@ extension AppModel {
     }
     // 小组件数据（App Group；自签剥权限时读不到，只显示占位）
     public func publishWidgetState() {
+        // tick 每 0.25 秒调一次：内容没变不写 defaults、不刷小组件，
+        // 不然 WidgetCenter 每秒被刷四次，系统和 app 一起卡。
+        let state = "\(currentTrack?.title ?? "")|\(currentTrack?.artist ?? "")|\(isPlaying)"
+        guard state != lastWidgetState else { return }
+        lastWidgetState = state
         let defaults = UserDefaults(suiteName: "group.com.haostudio.echonest")
         defaults?.set(currentTrack?.title ?? "", forKey: "echonest.widget.title")
         defaults?.set(currentTrack?.artist ?? "", forKey: "echonest.widget.artist")
@@ -252,10 +257,13 @@ extension AppModel {
         MatchedMetadataStore.shared.enqueueAutoMatch(eligible) { [weak self] batch in
             guard let self else { return 0 }
             var matched = 0
+            self.beginMatchedBatch()
             for track in batch {
                 if await self.autoMatch(track) { matched += 1 }
                 try? await Task.sleep(nanoseconds: 350_000_000)
             }
+            self.endMatchedBatch()
+            MatchedMetadataStore.shared.flushPersist()
             if matched > 0, batch.count > 1 {
                 self.importNotice = "自动匹配完成：\(matched) 首已补封面/歌词/信息"
             }
@@ -361,6 +369,7 @@ extension AppModel {
         MatchedMetadataStore.shared.save(MatchedMetadata(
             candidate: candidate, lyricsText: lyricsText,
             coverFile: coverFile, auto: auto, date: Date()), for: track.id)
+        if !quiet { MatchedMetadataStore.shared.flushPersist() }
         if currentTrack?.id == track.id {
             applyMatchedToCurrent(trackID: track.id,
                                   coverData: coverImageData,
@@ -421,9 +430,31 @@ final class MatchedMetadataStore {
         }
     }
 
+    /// 落盘合并+后台：自动匹配逐首 recordAttempt/save，若每首在
+    /// 主线程全量编码写盘（记录带歌词，900 首越写越大）界面必卡。
+    private var persistTask: Task<Void, Never>?
+    private let persistQueue = DispatchQueue(
+        label: "echonest.matched-persist", qos: .utility)
     private func persist() {
-        if let raw = try? JSONEncoder().encode(data) {
-            try? raw.write(to: Self.fileURL, options: .atomic)
+        persistTask?.cancel()
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.writePersisted()
+        }
+    }
+    func flushPersist() {
+        persistTask?.cancel()
+        persistTask = nil
+        writePersisted()
+    }
+    private func writePersisted() {
+        let snapshot = data
+        let url = Self.fileURL
+        persistQueue.async {
+            if let raw = try? JSONEncoder().encode(snapshot) {
+                try? raw.write(to: url, options: .atomic)
+            }
         }
     }
 

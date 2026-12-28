@@ -516,6 +516,7 @@ private struct EchoAirPlayButton: UIViewRepresentable {
 public struct PlayerView: View {
     public init(model: AppModel) {
         self.model = model
+        self._playbackClock = ObservedObject(wrappedValue: model.clock)
         self.namespace = nil
         self.onClose = nil
         self.onNavigate = nil
@@ -524,6 +525,7 @@ public struct PlayerView: View {
          onClose: @escaping () -> Void,
          onNavigate: @escaping (EchoDestination) -> Void) {
         self.model = model
+        self._playbackClock = ObservedObject(wrappedValue: model.clock)
         self.namespace = namespace
         self.onClose = onClose
         self.onNavigate = onNavigate
@@ -534,6 +536,8 @@ public struct PlayerView: View {
     private static let sharedCIContext = CIContext()
 
     @ObservedObject var model: AppModel
+    /// 只播放页观察时钟，进度刷新不拖全 app 重渲染。
+    @ObservedObject private var playbackClock: PlaybackClock
     private let namespace: Namespace.ID?
     private let onClose: (() -> Void)?
     private let onNavigate: ((EchoDestination) -> Void)?
@@ -891,7 +895,7 @@ public struct PlayerView: View {
                 startPoint: .topLeading, endPoint: .bottomTrailing)
             #if canImport(UIKit)
             if let backgroundImage {
-                TimelineView(.animation(minimumInterval: 1.0 / 20.0,
+                TimelineView(.animation(minimumInterval: 1.0 / 10.0,
                                         paused: !model.isPlaying || reduceMotion)) { timeline in
                     let t = timeline.date.timeIntervalSinceReferenceDate
                     Image(uiImage: backgroundImage)
