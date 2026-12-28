@@ -55,10 +55,10 @@ public final class CoverCache: @unchecked Sendable {
             return hit as Data
         }
         let file = fileURL(forKey: key)
-        lock.lock(); let gen = generation; lock.unlock()
+        let gen = currentGeneration()
         let data: Data? = await withCheckedContinuation { continuation in
             queue.async { [self] in
-                lock.lock(); let stale = generation != gen; lock.unlock()
+                let stale = isStale(gen)
                 if stale { continuation.resume(returning: nil); return }
                 let loaded = try? Data(contentsOf: file)
                 if let loaded, !loaded.isEmpty {
@@ -72,8 +72,7 @@ public final class CoverCache: @unchecked Sendable {
             }
         }
         if let data {
-            lock.lock(); let stale = generation != gen; lock.unlock()
-            if stale { return nil }
+            if isStale(gen) { return nil }
             memory.setObject(data as NSData, forKey: key as NSString, cost: data.count)
         }
         return data
@@ -82,15 +81,7 @@ public final class CoverCache: @unchecked Sendable {
     /// 该 key 是否在负缓存期内（刚失败过，先别重试）。
     /// 磁盘检查走后台队列，不在主线程做 IO。
     public func isNegativeCached(forKey key: String) async -> Bool {
-        lock.lock()
-        if let until = negativeMemory[key] {
-            if until > Date() {
-                lock.unlock()
-                return true
-            }
-            negativeMemory.removeValue(forKey: key)
-        }
-        lock.unlock()
+        if consumeNegativeMemory(forKey: key) { return true }
         let miss = missURL(forKey: key)
         let ttl = negativeTTL
         let until: Date? = await withCheckedContinuation { continuation in
@@ -109,9 +100,7 @@ public final class CoverCache: @unchecked Sendable {
             }
         }
         if let until {
-            lock.lock()
-            negativeMemory[key] = until
-            lock.unlock()
+            rememberNegative(until, forKey: key)
             return true
         }
         return false
@@ -184,10 +173,7 @@ public final class CoverCache: @unchecked Sendable {
     /// 清空内存、负缓存和磁盘全部封面（设置里的清除按钮）。
     public func clear() async {
         memory.removeAllObjects()
-        lock.lock()
-        generation += 1
-        negativeMemory.removeAll()
-        lock.unlock()
+        bumpGenerationAndClearNegative()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async { [self] in
                 try? FileManager.default.removeItem(at: directory)
@@ -204,9 +190,7 @@ public final class CoverCache: @unchecked Sendable {
         guard !keys.isEmpty else { return }
         for key in keys {
             memory.removeObject(forKey: key as NSString)
-            lock.lock()
-            negativeMemory.removeValue(forKey: key)
-            lock.unlock()
+            removeNegative(forKey: key)
         }
         let files = keys.flatMap { key in
             [fileURL(forKey: key), missURL(forKey: key),
@@ -256,6 +240,39 @@ public final class CoverCache: @unchecked Sendable {
     }
 
     // MARK: - 内部（Locked = 在 queue 上执行）
+
+    // NSLock 不能在 async 上下文直接用，锁操作全收进同步助手。
+    private func currentGeneration() -> Int {
+        lock.withLock { generation }
+    }
+
+    private func isStale(_ gen: Int) -> Bool {
+        lock.withLock { generation != gen }
+    }
+
+    private func consumeNegativeMemory(forKey key: String) -> Bool {
+        lock.withLock {
+            guard let until = negativeMemory[key] else { return false }
+            if until > Date() { return true }
+            negativeMemory.removeValue(forKey: key)
+            return false
+        }
+    }
+
+    private func rememberNegative(_ until: Date, forKey key: String) {
+        lock.withLock { negativeMemory[key] = until }
+    }
+
+    private func removeNegative(forKey key: String) {
+        _ = lock.withLock { negativeMemory.removeValue(forKey: key) }
+    }
+
+    private func bumpGenerationAndClearNegative() {
+        lock.withLock {
+            generation += 1
+            negativeMemory.removeAll()
+        }
+    }
 
     private func fileURL(forKey key: String) -> URL {
         directory.appendingPathComponent(Self.fileName(forKey: key) + ".img")
