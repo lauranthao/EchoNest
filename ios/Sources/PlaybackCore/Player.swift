@@ -163,7 +163,9 @@ public actor PlaybackCoordinator: Player {
         // 手动操作清除中断恢复标志，之后中断结束不自动恢复。
         resumeAfterInterruption = false
         guard case let .playing(trackID) = stateMachine.state else { return false }
+        let attempt = activeAttempt
         let didPause = await engine.pause()
+        guard activeAttempt == attempt, currentTrackID == trackID else { return false }
         if didPause {
             stateMachine.force(.paused(trackID: trackID))
         }
@@ -174,7 +176,9 @@ public actor PlaybackCoordinator: Player {
     public func resume() async -> Bool {
         resumeAfterInterruption = false
         guard case let .paused(trackID) = stateMachine.state else { return false }
+        let attempt = activeAttempt
         let didResume = await engine.resume()
+        guard activeAttempt == attempt, currentTrackID == trackID else { return false }
         if didResume {
             stateMachine.force(.playing(trackID: trackID))
         }
@@ -182,7 +186,9 @@ public actor PlaybackCoordinator: Player {
     }
 
     public func seek(to seconds: Double) async {
+        let attempt = activeAttempt
         let duration = await engine.duration
+        guard activeAttempt == attempt else { return }
         var target = max(0, seconds.isFinite ? seconds : 0)
         if duration > 0 { target = min(target, duration) }
         await engine.seek(to: target)

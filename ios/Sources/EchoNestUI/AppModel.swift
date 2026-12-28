@@ -180,6 +180,7 @@ public final class AppModel: ObservableObject {
     private var playGeneration = 0
     private var playHistory: [String] = []
     private var shuffleBag: [String] = []
+    private var pauseWhenReady = false
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
     private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
@@ -1832,10 +1833,11 @@ public final class AppModel: ObservableObject {
 
     public func toggle() async {
         guard let coordinator, let currentTrack else { return }
-        if isPreparing { return }
+        if isPreparing { pauseWhenReady.toggle(); return }
         if let restoredPosition, !isPlaying {
             self.restoredPosition = nil
-            await playCurrent(currentTrack, startAt: restoredPosition)
+            let start = (duration > 0 && restoredPosition >= duration - 0.5) ? 0 : restoredPosition
+            await playCurrent(currentTrack, startAt: start)
             return
         }
         if !isPlaying, duration > 0, position >= duration - 0.5 {
@@ -1894,6 +1896,7 @@ public final class AppModel: ObservableObject {
         var target = max(0, seconds.isFinite ? seconds : 0)
         if duration > 0 { target = min(target, duration) }
         position = target
+        if restoredPosition != nil { restoredPosition = target }
         await coordinator?.seek(to: target)
         saveQueueSnapshot(force: true)
         publishNowPlaying()
@@ -1960,6 +1963,10 @@ public final class AppModel: ObservableObject {
                 track, token: String(generation), startAt: startAt)
             guard generation == playGeneration else { return }
             isPlaying = true
+            if pauseWhenReady {
+                pauseWhenReady = false
+                if await coordinator.pause() { isPlaying = false }
+            }
             statsStore.record(track: track); statsRevision += 1
             recent.removeAll { $0.id == track.id }
             recent.insert(track, at: 0)
@@ -1974,6 +1981,8 @@ public final class AppModel: ObservableObject {
         } catch {
             guard generation == playGeneration else { return }
             isPlaying = false
+            pauseWhenReady = false
+            if startAt > 0 { restoredPosition = startAt }
             errorMessage = Self.humanError(error)
         }
         if generation == playGeneration { isPreparing = false }

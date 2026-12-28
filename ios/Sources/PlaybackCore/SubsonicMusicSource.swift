@@ -63,6 +63,10 @@ public actor SubsonicMusicSource: ServerMusicSource {
         try Self.validateEnvelope(data)
     }
 
+    public func cacheVersion(for track: Track) async -> String? {
+        "endpoint:\(baseURL.absoluteString)"
+    }
+
     public func search(_ query: String) async throws -> [Track] {
         try await searchCatalog(query).tracks
     }

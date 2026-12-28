@@ -42,19 +42,16 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     private var fadeInTask: Task<Void, Never>?
     private var preparedItem: AVPlayerItem?
     private var preparedURL: URL?
+    private var preparedHeaders: [String: String] = [:]
     public func prepare(url: URL, headers: [String: String]) {
-        guard preparedURL != url else { return }
+        guard preparedURL != url || preparedHeaders != headers else { return }
         let asset = headers.isEmpty || url.isFileURL ? AVURLAsset(url: url)
             : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item: AVPlayerItem
-        if let preparedItem, preparedURL == url {
-            item = preparedItem; self.preparedItem = nil; preparedURL = nil
-        } else {
-            item = AVPlayerItem(asset: asset)
-            item.preferredForwardBufferDuration = 10
-        }
+        item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 10
         if eqSettings.enabled { _ = eqTap.apply(to: item, settings: eqSettings) }
-        preparedItem = item; preparedURL = url
+        preparedItem = item; preparedURL = url; preparedHeaders = headers
         Task { _ = try? await asset.load(.duration) }
     }
 
@@ -100,8 +97,8 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             ])
         }
         let item: AVPlayerItem
-        if let preparedItem, preparedURL == url {
-            item = preparedItem; self.preparedItem = nil; preparedURL = nil
+        if let preparedItem, preparedURL == url, preparedHeaders == headers {
+            item = preparedItem; self.preparedItem = nil; preparedURL = nil; preparedHeaders = [:]
         } else {
             item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 10

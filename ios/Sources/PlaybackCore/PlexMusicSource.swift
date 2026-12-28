@@ -318,6 +318,10 @@ public actor PlexMusicSource: ServerMusicSource {
 
     // MARK: - 搜索
 
+    public func cacheVersion(for track: Track) async -> String? {
+        "endpoint:\(baseURL.absoluteString)"
+    }
+
     public func search(_ query: String) async throws -> [Track] {
         try await searchCatalog(query).tracks
     }
