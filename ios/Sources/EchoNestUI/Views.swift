@@ -1393,6 +1393,9 @@ struct SettingsView: View {
     @State private var addingServer = false
     @State private var addingCloud = false
     @State private var pickingAccount: CloudAccount?
+    @State private var checkingUpdate = false
+    @State private var updateStatus: String?
+    @State private var updatePageURL: URL?
     var body: some View {
         NavigationStack {
             Form {
@@ -1515,10 +1518,55 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Section {
+                Section("关于") {
+                    NavigationLink {
+                        AboutView()
+                    } label: {
+                        Label("关于 EchoNest", systemImage: "info.circle")
+                    }
+                    HStack {
+                        Label("当前版本", systemImage: "number")
+                        Spacer()
+                        Text("\(AboutView.currentVersion) build \(AboutView.currentBuild)")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        checkingUpdate = true
+                        updateStatus = nil
+                        updatePageURL = nil
+                        Task {
+                            let result = await UpdateChecker.check(
+                                currentVersion: AboutView.currentVersion,
+                                currentBuild: AboutView.currentBuild)
+                            switch result {
+                            case .upToDate(let tag):
+                                updateStatus = "已是最新，公开源最新为 \(tag)。"
+                            case .updateAvailable(let tag, let pageURL):
+                                updateStatus = "有新版本 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
+                                updatePageURL = pageURL ?? UpdateSource.releasesPageURL
+                            case .unavailable(let reason):
+                                updateStatus = reason
+                            }
+                            checkingUpdate = false
+                        }
+                    } label: {
+                        HStack {
+                            Label("检测更新", systemImage: "arrow.triangle.2.circlepath")
+                            if checkingUpdate {
+                                Spacer()
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(checkingUpdate)
+                    if let updateStatus {
+                        Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if let updatePageURL {
+                        Link("打开下载页", destination: updatePageURL)
+                    }
                     Text("密码只存在这台设备的钥匙串里，不上传。公网服务器要用 https，局域网可用 http。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Text("EchoNest 0.1.0 build 13").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
