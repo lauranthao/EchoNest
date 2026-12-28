@@ -202,7 +202,7 @@ public final class PlayStatsStore: @unchecked Sendable {
         lock.lock()
         snapshot.events.append(event)
         lock.unlock()
-        if autoSaves { try? save() }
+        if autoSaves { scheduleSave() }
         return event.id
     }
 
@@ -219,7 +219,7 @@ public final class PlayStatsStore: @unchecked Sendable {
         let shouldSave = autoSaves && unsavedListenedSeconds >= 10
         if shouldSave { unsavedListenedSeconds = 0 }
         lock.unlock()
-        if shouldSave { try? save() }
+        if shouldSave { scheduleSave() }
     }
 
     /// 一次播放结束（切歌/播完/停止）：落盘。
@@ -228,7 +228,7 @@ public final class PlayStatsStore: @unchecked Sendable {
         lock.lock()
         unsavedListenedSeconds = 0
         lock.unlock()
-        if autoSaves { try? save() }
+        if autoSaves { scheduleSave() }
     }
 
     /// 一次性记录一个完整事件（测试/演示注入用）。listenedSeconds 是实际听的秒数，
@@ -240,7 +240,7 @@ public final class PlayStatsStore: @unchecked Sendable {
         lock.lock()
         snapshot.events.append(event)
         lock.unlock()
-        if autoSaves { try? save() }
+        if autoSaves { scheduleSave() }
     }
 
     // MARK: 查询
@@ -348,12 +348,37 @@ public final class PlayStatsStore: @unchecked Sendable {
         self.snapshot = snapshot
         unsavedListenedSeconds = 0
         lock.unlock()
-        if autoSaves { try? save() }
+        if autoSaves { scheduleSave() }
     }
 
     public func reset() {
         restore(PlayStatsSnapshot())
         legacyStatsDiscarded = false
+    }
+
+    /// 自动落盘走后台串行队列合并：播放中每 10 秒在主线程全量
+    /// 编码事件写盘会顿一下。手动 save() 仍同步。
+    private let saveQueue = DispatchQueue(
+        label: "echonest.stats-save", qos: .utility)
+    private var saveScheduled = false
+    private func scheduleSave() {
+        lock.lock()
+        guard !saveScheduled else { lock.unlock(); return }
+        saveScheduled = true
+        lock.unlock()
+        saveQueue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.saveScheduled = false
+            let snapshot = self.snapshot
+            self.lock.unlock()
+            guard let fileURL = self.fileURL,
+                  let data = try? Self.makeEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
     }
 
     public func save() throws {
