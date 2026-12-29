@@ -8,7 +8,7 @@
 
 EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的本地歌曲、你自己架的音乐服务器、你自己的云盘，合并成一个曲库来听。没有账号、没有订阅、不做跟踪，也不提供任何在线曲库——能听什么，取决于你自己的文件、服务器和云盘里有什么。
 
-- 最新发布：**0.1.0 build60**（[下载 IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build60)）
+- 最新发布：**0.1.0 build65**（[下载 IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build65)）
 - 系统要求：iOS 18 或更高版本（iPhone / iPad，大屏与折叠形态自适应布局）
 - Bundle ID：`com.haostudio.echonest`
 - 发行人：HAo Studio
@@ -46,7 +46,7 @@ EchoNest 是一个 iOS 本地与自有服务器音乐播放器：把你自己的
 
 EchoNest 不上架 App Store，发布的是未签名 IPA，需要自签安装：
 
-1. 下载最新 Release 里的 `EchoNest-0.1.0-build60.ipa`：https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build60
+1. 下载最新 Release 里的 `EchoNest-0.1.0-build65.ipa`：https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build65
 2. 用你自己的 Apple ID / 开发者证书，通过任意自签工具（如 AltStore、SideStore、Feather、KSign 等）签名后安装。
 3. 免费 Apple ID 自签有 7 天有效期和同时安装数量限制，到期需重新签名；付费开发者账号有效期更长。具体以 Apple 与自签工具的规则为准。
 
