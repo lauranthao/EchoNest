@@ -520,6 +520,14 @@ extension View {
 // MARK: - 封面
 // 下载走 AppModel.coverData（缓存+重试+id 兜底），不用 AsyncImage 静默占位。
 
+#if canImport(UIKit)
+private let echoRowImageCache: NSCache<NSString, UIImage> = {
+    let cache = NSCache<NSString, UIImage>()
+    cache.totalCostLimit = 32 * 1024 * 1024
+    return cache
+}()
+#endif
+
 struct CoverView: View {
     @ObservedObject var model: AppModel
     let track: Track?
@@ -549,22 +557,32 @@ struct CoverView: View {
         .task(id: "\(track?.id ?? "")|\(model.hasServer)|\(model.localCoverRevision)") {
             data = nil
             #if canImport(UIKit)
-            decoded = nil
+            decoded = track.flatMap { echoRowImageCache.object(forKey: imageKey($0) as NSString) }
+            if decoded != nil { return }
             #endif
             guard let track else { return }
             data = await model.coverData(for: track)
         }
         .task(id: coverDecodeKey) {
             #if canImport(UIKit)
-            guard let effectiveData else { decoded = nil; return }
+            guard let effectiveData else { return }
             // 后台缩略图解码：原图可能几 MB，行里只要小图，
             // 主线程全尺寸解码+每帧新建 UIImage 是滚动卡顿主因。
             let image = await Task.detached(priority: .utility) {
                 echoThumbnail(effectiveData, maxPixel: 360)
             }.value
-            if !Task.isCancelled { decoded = image }
+            if !Task.isCancelled {
+                decoded = image
+                if let image, let track {
+                    let cost = Int(image.size.width * image.size.height * 4)
+                    echoRowImageCache.setObject(image, forKey: imageKey(track) as NSString, cost: cost)
+                }
+            }
             #endif
         }
+    }
+    private func imageKey(_ track: Track) -> String {
+        "\(track.sourceID)|\(track.id)|\(model.localCoverRevision)"
     }
     private var isCurrent: Bool { track != nil && track?.id == model.currentTrack?.id }
     private var effectiveData: Data? { data ?? (isCurrent ? model.coverData : nil) }
@@ -2596,9 +2614,14 @@ struct SongsListView: View {
             default:
                 sorted = tracks.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
             }
-            let groups = Dictionary(grouping: sorted) { echoInitial($0.title) }
-                .map { (letter: $0.key, tracks: $0.value) }
-                .sorted { $0.letter < $1.letter }
+            let groups: [(letter: String, tracks: [Track])]
+            if sort == .artist || sort == .recent {
+                groups = [(letter: "", tracks: sorted)]
+            } else {
+                groups = Dictionary(grouping: sorted) { echoInitial($0.title) }
+                    .map { (letter: $0.key, tracks: $0.value) }
+                    .sorted { $0.letter < $1.letter }
+            }
             return (sorted, groups)
         }
     }
@@ -2614,16 +2637,26 @@ struct SongsListView: View {
                             HStack(spacing: EchoSpace.m) {
                                 Button {
                                     Task { await model.play(sorted[0], in: sorted) }
-                                } label: { Label("播放全部", systemImage: "play.fill") }
+                                } label: {
+                                    Label("播放全部", systemImage: "play.fill")
+                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                }
                                 Button {
                                     Task { await model.playShuffled(sorted) }
-                                } label: { Label("随机播放", systemImage: "shuffle") }
+                                } label: {
+                                    Label("随机播放", systemImage: "shuffle")
+                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                }
                             }
-                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.large)
+                            .font(.body.weight(.semibold))
+                            .listRowSeparator(.hidden)
                         }
                     }
                     ForEach(groups, id: \.letter) { group in
-                        Section(group.letter) {
+                        Section {
                             ForEach(group.tracks) { track in
                                 TrackRow(model: model, track: track,
                                          isCurrent: track.id == model.currentTrack?.id) {
@@ -2633,12 +2666,14 @@ struct SongsListView: View {
                                     addTarget = track
                                 }
                             }
+                        } header: {
+                            if !group.letter.isEmpty { Text(group.letter) }
                         }
                         .id(group.letter)
                     }
                 }
                 .listStyle(.plain)
-                AlphabetIndexBar(letters: groups.map(\.letter)) { letter in
+                AlphabetIndexBar(letters: groups.map(\.letter).filter { !$0.isEmpty }) { letter in
                     withAnimation { proxy.scrollTo(letter, anchor: .top) }
                 }
             }
@@ -2941,7 +2976,6 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: {}) {
                 Group {
                     if isLoading {
                         DetailSkeletonBlock(cornerRadius: 12)
@@ -2951,10 +2985,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                 }
                 .frame(width: coverSize, height: coverSize)
                 .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
-            }
-            .buttonStyle(DetailPressButtonStyle(scale: 0.98))
-            .disabled(isLoading)
-            .accessibilityHidden(true)
+                .accessibilityHidden(true)
 
             Group {
                 if isLoading {
