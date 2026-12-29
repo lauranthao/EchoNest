@@ -150,7 +150,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var localCoverRevision = 0
     @Published public private(set) var albums: [Album] = [] { didSet { invalidateDerivedLibrary() } }
     @Published public private(set) var artists: [Artist] = [] { didSet { invalidateDerivedLibrary() } }
-    @Published public private(set) var discoverSongs: [Track] = [] { didSet { cachedAllSongs = nil } }
+    @Published public private(set) var discoverSongs: [Track] = [] { didSet { cachedAllSongs = nil; cachedShufflePool = nil } }
     @Published public private(set) var searchAlbums: [Album] = []
     @Published public private(set) var searchArtists: [Artist] = []
     @Published public private(set) var searchPlaylists: [Playlist] = []
@@ -162,7 +162,7 @@ public final class AppModel: ObservableObject {
         didSet { cachedFavoriteAlbums = nil }
     }
     @Published public private(set) var starredArtists: [Artist] = [] {
-        didSet { cachedFavoriteArtists = nil }
+        didSet { cachedFavoriteArtists = nil; cachedStationArtists = nil }
     }
     /// 曲库刷新失败提示（主页横幅+重试），成功刷新后清空。
     @Published public private(set) var libraryError: String?
@@ -172,11 +172,13 @@ public final class AppModel: ObservableObject {
         didSet { cachedFavoriteAlbums = nil }
     }
     @Published public private(set) var favoriteArtistIDs: Set<String> = [] {
-        didSet { cachedFavoriteArtists = nil }
+        didSet { cachedFavoriteArtists = nil; cachedStationArtists = nil }
     }
     /// 离线模式：只显示/播放本地与已下载内容。
     @Published public var offlineMode: Bool {
         didSet {
+            cachedShufflePool = nil
+            cachedStationArtists = nil
             UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey)
             // 关离线立刻补拉，不等用户下拉。
             if !offlineMode && restoreStarted {
@@ -192,10 +194,11 @@ public final class AppModel: ObservableObject {
         didSet {
             favoriteTrackIDs = Set(favorites.map(\.id))
             cachedAllSongs = nil
+            cachedShufflePool = nil
         }
     }
     private var favoriteTrackIDs: Set<String> = []
-    @Published public var recent: [Track] = [] { didSet { cachedAllSongs = nil } }
+    @Published public var recent: [Track] = [] { didSet { cachedAllSongs = nil; cachedStationArtists = nil } }
     @Published public var lyrics: Lyrics? {
         didSet {
             lyricsStage.updateLyrics(
@@ -442,6 +445,10 @@ public final class AppModel: ObservableObject {
     private var cachedDownloadedTracks: [Track]?
     private var cachedFavoriteAlbums: [Album]?
     private var cachedFavoriteArtists: [Artist]?
+    private var cachedRawArtistVariants: [Artist]?
+    private var cachedStationArtists: [Artist]?
+    private var cachedShufflePool: [Track]?
+    private var cachedArtistAlbums: [String: [Album]] = [:]
     /// 高频货架缓存：输入（服务器 frequent / 最近播放 / 收藏）没变就
     /// 返回同一份，播放进度每 0.25 秒重渲染不重排，货架不乱跳。
     private var cachedFrequentShelf: [Album]?
@@ -453,6 +460,10 @@ public final class AppModel: ObservableObject {
         cachedDownloadedTracks = nil
         cachedFavoriteAlbums = nil
         cachedFavoriteArtists = nil
+        cachedRawArtistVariants = nil
+        cachedStationArtists = nil
+        cachedShufflePool = nil
+        cachedArtistAlbums = [:]
     }
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
@@ -1843,6 +1854,16 @@ public final class AppModel: ObservableObject {
     }
 
     public func artistAlbums(_ artist: Artist) async -> [Album] {
+        // 电台卡封面兜底每次进发现页都会问一遍，缓存住，
+        // 不重复全表扫描+逐来源问服务器。曲库刷新时失效。
+        let cacheKey = "\(artist.id)|\(artist.name)"
+        if let cached = cachedArtistAlbums[cacheKey] { return cached }
+        let value = await computeArtistAlbums(artist)
+        cachedArtistAlbums[cacheKey] = value
+        return value
+    }
+
+    private func computeArtistAlbums(_ artist: Artist) async -> [Album] {
         // 简繁/多来源归一聚合：陈奕迅与陳奕迅的专辑进同一歌手页，
         // 同名专辑（简繁标题）只出一条。
         let key = Self.simplifiedNormalized(artist.name)
@@ -2182,9 +2203,20 @@ public final class AppModel: ObservableObject {
     private var appleCoverMissUntil: [String: Date] = [:]
     private var appleArtistIDCache: [String: Int] = [:]
 
+    /// 繁转简+折叠很贵（Hant-Hans transform），发现页每次渲染
+    /// 都对全部歌手/专辑名跑一遍必卡（build57 简繁归一引入）。
+    /// 结果按原文缓存，同一名字只算一次。
+    private static var normalizedCache: [String: String] = [:]
+    private static var displayNameCache: [String: String] = [:]
+
     private static func simplifiedNormalized(_ text: String?) -> String {
-        OnlineMetadataService.normalizedForMatching(text ?? "")
+        let raw = text ?? ""
+        if let hit = normalizedCache[raw] { return hit }
+        let value = OnlineMetadataService.normalizedForMatching(raw)
             .replacingOccurrences(of: " ", with: "")
+        if normalizedCache.count > 30000 { normalizedCache.removeAll() }
+        normalizedCache[raw] = value
+        return value
     }
 
     /// 歌手身份键：简繁归一（陈奕迅 = 陳奕迅），全 app 歌手
@@ -2195,8 +2227,12 @@ public final class AppModel: ObservableObject {
 
     /// 显示名简体化（陳奕迅 -> 陈奕迅），英文名不变。
     static func simplifiedDisplayName(_ name: String) -> String {
-        name.applyingTransform(StringTransform(rawValue: "Hant-Hans"),
-                               reverse: false) ?? name
+        if let hit = displayNameCache[name] { return hit }
+        let value = name.applyingTransform(
+            StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? name
+        if displayNameCache.count > 30000 { displayNameCache.removeAll() }
+        displayNameCache[name] = value
+        return value
     }
 
     /// 同一歌手多来源/简繁写法合并成一条：代表条目优先有封面、
@@ -2210,22 +2246,28 @@ public final class AppModel: ObservableObject {
             if groups[groupKey] == nil { order.append(groupKey) }
             groups[groupKey, default: []].append(artist)
         }
+        // 专辑名按歌手键一遍扫完建表：旧版每个歌手组都全表
+        // filter allAlbums 并逐张繁转简，歌手×专辑平方级，
+        // 发现页一进来算电台就卡主线程。
+        var titlesByArtist: [String: Set<String>] = [:]
+        for album in allAlbums {
+            titlesByArtist[Self.simplifiedNormalized(album.artist),
+                           default: []]
+                .insert(Self.simplifiedNormalized(album.title))
+        }
         return order.compactMap { groupKey in
             guard let variants = groups[groupKey], !variants.isEmpty
             else { return nil }
-            let representative = variants.sorted { lhs, rhs in
-                let lhsScore = (lhs.coverArtID != nil ? 4 : 0)
-                    + (lhs.name == Self.simplifiedDisplayName(lhs.name) ? 2 : 0)
-                    + min(lhs.albumCount ?? 0, 99) / 100
-                let rhsScore = (rhs.coverArtID != nil ? 4 : 0)
-                    + (rhs.name == Self.simplifiedDisplayName(rhs.name) ? 2 : 0)
-                    + min(rhs.albumCount ?? 0, 99) / 100
-                if lhsScore != rhsScore { return lhsScore > rhsScore }
-                return lhs.id < rhs.id
-            }.first!
-            let albumTitles = Set(allAlbums.filter {
-                Self.simplifiedNormalized($0.artist) == groupKey
-            }.map { Self.simplifiedNormalized($0.title) })
+            let representative = variants.map { artist in
+                (artist, (artist.coverArtID != nil ? 4 : 0)
+                    + (artist.name == Self.simplifiedDisplayName(artist.name)
+                       ? 2 : 0)
+                    + min(artist.albumCount ?? 0, 99) / 100)
+            }.sorted { lhs, rhs in
+                if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                return lhs.0.id < rhs.0.id
+            }.first!.0
+            let albumTitles = titlesByArtist[groupKey] ?? []
             let count = albumTitles.isEmpty
                 ? variants.compactMap(\.albumCount).max()
                 : albumTitles.count
@@ -2241,6 +2283,7 @@ public final class AppModel: ObservableObject {
 
     /// 未合并的歌手变体（各来源原始条目），收藏/详情聚合用。
     var rawArtistVariants: [Artist] {
+        if let cachedRawArtistVariants { return cachedRawArtistVariants }
         var result = artists + localArtists
         var seen = Set<String>()
         for track in cloudTracks {
@@ -2252,7 +2295,51 @@ public final class AppModel: ObservableObject {
                 name: track.artist,
                 coverArtID: track.coverArtID))
         }
+        cachedRawArtistVariants = result
         return result
+    }
+
+    /// 发现页电台歌手（收藏歌手 + 最近播放歌手派生，去重前 10）。
+    /// 结果缓存：页面每次重渲染只读缓存，不再对全部歌手逐个
+    /// 繁转简线性查找（build57 起发现页卡的主因）。
+    public var discoverStationArtists: [Artist] {
+        if let cachedStationArtists { return cachedStationArtists }
+        var seen = Set<String>()
+        var result: [Artist] = []
+        for artist in favoriteArtists {
+            if result.count >= 10 { break }
+            if seen.insert(artistIdentityKey(artist.name)).inserted {
+                result.append(artist)
+            }
+        }
+        if result.count < 10 {
+            let byKey = Dictionary(
+                allArtists.map { (artistIdentityKey($0.name), $0) },
+                uniquingKeysWith: { first, _ in first })
+            for track in recent {
+                if result.count >= 10 { break }
+                let key = artistIdentityKey(track.artist)
+                guard seen.insert(key).inserted else { continue }
+                result.append(byKey[key] ?? Artist(
+                    sourceID: track.sourceID,
+                    sourceArtistID: track.artistID ?? track.artist,
+                    name: track.artist, coverArtID: track.coverArtID))
+            }
+        }
+        cachedStationArtists = result
+        return result
+    }
+
+    /// 发现页智能随机池（去重）。缓存同上，渲染不重拼大数组。
+    public var discoverShufflePool: [Track] {
+        if let cachedShufflePool { return cachedShufflePool }
+        let pool = offlineMode
+            ? localTracks + downloadedTracks
+            : discoverSongs + favorites + localTracks
+        var seen = Set<String>()
+        let value = pool.filter { seen.insert($0.id).inserted }
+        cachedShufflePool = value
+        return value
     }
 
     private func appleMusicITunesCover(

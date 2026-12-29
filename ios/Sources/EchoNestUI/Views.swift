@@ -1798,37 +1798,11 @@ struct DiscoverView: View {
     @State private var startingShuffle = false
     @State private var startingStationID: String?
 
-    private var shufflePool: [Track] {
-        let pool = model.offlineMode
-            ? model.localTracks + model.downloadedTracks
-            : model.discoverSongs + model.favorites + model.localTracks
-        var seen = Set<String>()
-        return pool.filter { seen.insert($0.id).inserted }
-    }
+    private var shufflePool: [Track] { model.discoverShufflePool }
 
-    /// Stations：收藏歌手 + 最近播放歌手派生，去重取前 10。
-    private var stationArtists: [Artist] {
-        var seen = Set<String>()
-        var result: [Artist] = []
-        for artist in model.favoriteArtists where
-            seen.insert(model.artistIdentityKey(artist.name)).inserted {
-            result.append(artist)
-        }
-        for track in model.recent where
-            seen.insert(model.artistIdentityKey(track.artist)).inserted {
-            if let artist = model.allArtists.first(where: {
-                model.artistIdentityKey($0.name)
-                    == model.artistIdentityKey(track.artist)
-            }) {
-                result.append(artist)
-            } else {
-                result.append(Artist(sourceID: track.sourceID,
-                                     sourceArtistID: track.artistID ?? track.artist,
-                                     name: track.artist, coverArtID: track.coverArtID))
-            }
-        }
-        return Array(result.prefix(10))
-    }
+    /// Stations：收藏歌手 + 最近播放歌手派生（模型层缓存，
+    /// 渲染时不再全表繁转简查找，build57 起卡发现页的主因）。
+    private var stationArtists: [Artist] { model.discoverStationArtists }
 
     var body: some View {
         EchoAdaptiveReader { layout in
