@@ -26,6 +26,7 @@ actor MotionArtworkService {
     private var cache: [String: (url: URL?, at: Date)] = [:]
     private var inFlight: [String: Task<(url: URL?, definitive: Bool), Never>] = [:]
     private var editorialCache: [String: (value: ArtistEditorial?, at: Date)] = [:]
+    private var biographyCache: [String: (value: String?, at: Date)] = [:]
 
     /// 歌手写真 + 最新发行（amp-api artist editorial artwork）。
     struct ArtistEditorial: Sendable {
@@ -40,6 +41,10 @@ actor MotionArtworkService {
             let notes: String?
         }
         let imageURL: URL
+        /// 写真底色/文字色（amp-api artwork bgColor/textColor1），
+        /// 歌手页背景渐变跟写真走，不固定黑。
+        let backgroundColorHex: String?
+        let accentColorHex: String?
         let latest: LatestRelease?
         /// 推荐专辑（view/featured-albums 首张，带简介）。
         let featured: LatestRelease?
@@ -119,9 +124,11 @@ actor MotionArtworkService {
                     }
                     let latest = await albumCard("latest-release")
                     let featured = await albumCard("featured-albums")
-                    result = ArtistEditorial(imageURL: imageURL,
-                                             latest: latest,
-                                             featured: featured)
+                    result = ArtistEditorial(
+                        imageURL: imageURL,
+                        backgroundColorHex: artwork["bgColor"] as? String,
+                        accentColorHex: artwork["textColor1"] as? String,
+                        latest: latest, featured: featured)
                     break outer
                 }
                 if !rejected { break }
@@ -129,6 +136,71 @@ actor MotionArtworkService {
         }
         editorialCache[key] = (result, Date())
         return result
+    }
+
+
+    /// 歌手简介（amp-api editorialNotes）：美区优先带简中
+    /// （us?l=zh-Hans 实测陈奕迅有中文 standard），再 cn/tw/hk，
+    /// 最后美区原文。standard 优先于 short；只有推广短句
+    /// （Favorite ... artist page）不冒充简介，如实返回 nil。
+    func artistBiography(name: String, sourceArtistID: String) async -> String? {
+        let key = Self.simplified(name)
+        if let hit = biographyCache[key] {
+            let ttl: TimeInterval = hit.value == nil ? 600 : 7 * 24 * 3600
+            if Date().timeIntervalSince(hit.at) < ttl { return hit.value }
+        }
+        var ids: [String] = []
+        if let searched = await iTunesSearchArtistID(name: name) {
+            ids.append(searched)
+        }
+        let parts = sourceArtistID.split(separator: ":").map(String.init)
+        if parts.count == 2, parts[0] == "catalog",
+           parts[1].allSatisfy(\.isNumber), !ids.contains(parts[1]) {
+            ids.append(parts[1])
+        }
+        // (storefront, language)：美区简中第一。
+        let routes: [(String, String?)] = [
+            ("us", "zh-Hans"), ("cn", nil), ("tw", "zh-Hant"),
+            ("hk", "zh-Hant"), ("us", nil),
+        ]
+        var shortFallback: String?
+        outer: for id in ids {
+            for attempt in 0..<2 {
+                guard let token = await webToken(forceRefresh: attempt > 0)
+                else { break outer }
+                var rejected = false
+                for (storefront, language) in routes {
+                    var path = "catalog/\(storefront)/artists/\(id)"
+                    if let language { path += "?l=\(language)" }
+                    guard let artist = await ampJSON(path: path, token: token)
+                    else { continue }
+                    if artist.rejected { rejected = true; break }
+                    guard let attrs = (artist.json["data"] as? [[String: Any]])?
+                            .first?["attributes"] as? [String: Any],
+                          let notes = attrs["editorialNotes"] as? [String: Any]
+                    else { continue }
+                    if let standard = notes["standard"] as? String {
+                        let text = Self.plainText(standard)
+                        if !text.isEmpty {
+                            biographyCache[key] = (text, Date())
+                            return text
+                        }
+                    }
+                    if shortFallback == nil,
+                       let short = notes["short"] as? String {
+                        let text = Self.plainText(short)
+                        let lower = text.lowercased()
+                        if !text.isEmpty,
+                           !lower.contains("artist page for updates") {
+                            shortFallback = text
+                        }
+                    }
+                }
+                if !rejected { break }
+            }
+        }
+        biographyCache[key] = (shortFallback, Date())
+        return shortFallback
     }
 
     private func iTunesSearchArtistID(name: String) async -> String? {
@@ -180,6 +252,9 @@ actor MotionArtworkService {
     /// 简介去 HTML 标签与实体，只留纯文本。
     private static func plainText(_ raw: String) -> String {
         var text = raw
+            .replacingOccurrences(of: "<br />", with: "\n")
+            .replacingOccurrences(of: "<br/>", with: "\n")
+            .replacingOccurrences(of: "<br>", with: "\n")
         if let regex = try? NSRegularExpression(pattern: "<[^>]+>") {
             text = regex.stringByReplacingMatches(
                 in: text, range: NSRange(text.startIndex..., in: text),
@@ -213,22 +288,39 @@ actor MotionArtworkService {
 
     private func catalogAlbumIDs(for track: Track) async -> [String] {
         var ids: [String] = []
-        if let searched = await iTunesSearchAlbumID(
-            artist: track.artist, album: track.album ?? track.title) {
-            ids.append(searched)
+        func add(_ id: String?) {
+            if let id, id.allSatisfy(\.isNumber), !ids.contains(id) {
+                ids.append(id)
+            }
         }
+        // 目录歌 id 查专辑 id 最准，先试。
+        let parts = track.sourceTrackID.split(separator: ":").map(String.init)
+        if parts.count == 2, parts[0] == "catalog" {
+            add(await iTunesLookupCollectionID(trackID: parts[1]))
+        }
+        // 歌手+专辑严格对上。
+        add(await iTunesSearchAlbumID(
+            artist: track.artist, album: track.album ?? track.title))
+        // 歌手+歌名查到歌再查专辑（资料库歌 album 名缺失/是单曲名
+        // 时靠这条；旧版只在候选为空时才走，资料库本地 albumID
+        // 占位把这条堵死了，Lover 就是这么漏的）。
+        if let songID = await iTunesSearchSongID(artist: track.artist,
+                                                  title: track.title) {
+            add(await iTunesLookupCollectionID(trackID: songID))
+        }
+        // 原始 albumID 最后兜底（可能是目录 id，也可能是本地 id，
+        // 本地 id amp-api 404 后换下一个候选，不缓存死）。
         if let albumID = track.albumID,
-           let raw = albumID.split(separator: ":").last,
-           raw.allSatisfy(\.isNumber), !ids.contains(String(raw)) {
-            ids.append(String(raw))
-        }
-        if ids.isEmpty,
-           let songID = await iTunesSearchSongID(artist: track.artist,
-                                                  title: track.title),
-           let collection = await iTunesLookupCollectionID(trackID: songID) {
-            ids.append(collection)
+           let raw = albumID.split(separator: ":").last {
+            add(String(raw))
         }
         return ids
+    }
+
+    /// 播放一开始就预热令牌+动态封面地址，开播放页时直接出，
+    /// 不等 2.6MB 页面 + 3.4MB JS 包现下。
+    func prefetch(for track: Track) async {
+        _ = await motionURL(for: track)
     }
 
     /// Apple Music 真实档位（amp-api audioTraits，实测 Blinding
@@ -508,9 +600,30 @@ actor MotionArtworkService {
             tokenExpiry = claims.expiry
             return cached
         }
-        // 1) 打开网页播放器页面，找 JS 包路径。
-        guard let pageURL = URL(string: "https://music.apple.com/us/browse"),
-              let html = await fetchText(pageURL) else { return nil }
+        // 1) 打开网页播放器页面，找 JS 包路径（多入口兜底）。
+        var html: String?
+        for page in ["https://music.apple.com/us/browse",
+                     "https://music.apple.com/browse",
+                     "https://music.apple.com/us/home"] {
+            if let pageURL = URL(string: page),
+               let text = await fetchText(pageURL),
+               text.contains("/assets/") { html = text; break }
+        }
+        guard let html else { return nil }
+        // 页面里直接嵌了令牌就不用再下 JS 包。
+        for candidate in Self.matches(
+            in: html,
+            pattern: "eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+") {
+            if let claims = Self.jwtClaims(candidate),
+               claims.kid == "WebPlayKid", claims.expiry > Date() {
+                token = candidate; tokenExpiry = claims.expiry
+                if let url = Self.tokenCacheURL {
+                    try? candidate.write(to: url, atomically: true,
+                                         encoding: .utf8)
+                }
+                return candidate
+            }
+        }
         let bundlePaths = Self.matches(
             in: html, pattern: "/assets/(?:index|index-legacy)[^\"']+\\.js")
         // 2) 逐个 JS 包找 WebPlayKid 的 JWT，验 exp 没过期。
@@ -542,6 +655,8 @@ actor MotionArtworkService {
                 + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
                 + "Version/18.0 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent")
+        request.setValue("en-US,en;q=0.9",
+                         forHTTPHeaderField: "Accept-Language")
         request.timeoutInterval = 30
         guard let (data, response) =
                 try? await URLSession.shared.data(for: request),
@@ -617,6 +732,8 @@ struct MotionCoverOverlay: View {
                 .animation(.easeInOut(duration: 0.35), value: ready)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius,
                                     style: .continuous))
         .allowsHitTesting(false)
@@ -629,6 +746,7 @@ struct MotionCoverOverlay: View {
         }
         .onDisappear { onActiveChange(false) }
         .task(id: "\(track.id):\(attempt)") {
+            guard attempt <= 3 else { return }
             // 取不到动态版地址就退避重试（令牌/网络抖动），
             // 不一首歌只试一次。
             for delay in [0.0, 4, 12, 30] {
@@ -671,8 +789,10 @@ private struct LoopingVideoView: UIViewRepresentable {
         context.coordinator.player = player
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspectFill
-        context.coordinator.observe(item: item)
-        if isPlaying { player.play() }
+        context.coordinator.observe(item: item, player: player)
+        // 先播起来加载首帧（暂停态也要出画面），
+        // updateUIView 再按 isPlaying 停住。
+        player.play()
         return view
     }
 
@@ -680,7 +800,7 @@ private struct LoopingVideoView: UIViewRepresentable {
         guard let player = context.coordinator.player else { return }
         if isPlaying {
             if player.rate == 0 { player.play() }
-        } else {
+        } else if context.coordinator.reportedReady {
             player.pause()
         }
     }
@@ -690,6 +810,10 @@ private struct LoopingVideoView: UIViewRepresentable {
         coordinator.player?.pause()
         coordinator.player = nil
         coordinator.observation?.invalidate()
+        coordinator.keepUpObservation?.invalidate()
+        if let timeObserver = coordinator.timeObserver {
+            coordinator.player?.removeTimeObserver(timeObserver)
+        }
         if let endObserver = coordinator.endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
@@ -698,7 +822,10 @@ private struct LoopingVideoView: UIViewRepresentable {
     final class Coordinator {
         var player: AVPlayer?
         var observation: NSKeyValueObservation?
+        var keepUpObservation: NSKeyValueObservation?
+        var timeObserver: Any?
         var endObserver: NSObjectProtocol?
+        var reportedReady = false
         private let onReady: () -> Void
         private let onFailure: () -> Void
         private var reported = false
@@ -709,17 +836,34 @@ private struct LoopingVideoView: UIViewRepresentable {
             self.onFailure = onFailure
         }
 
-        func observe(item: AVPlayerItem) {
+        func observe(item: AVPlayerItem, player: AVPlayer) {
+            func ready() {
+                guard !self.reported else { return }
+                self.reported = true
+                self.reportedReady = true
+                DispatchQueue.main.async { self.onReady() }
+            }
+            // HLS 真机 status 可能迟迟不转 readyToPlay，
+            // likelyToKeepUp / 真正出帧任一成立就上屏。
             observation = item.observe(\.status, options: [.initial, .new]) {
                 [weak self] item, _ in
                 guard let self, !self.reported else { return }
                 if item.status == .readyToPlay {
-                    self.reported = true
-                    DispatchQueue.main.async { self.onReady() }
+                    ready()
                 } else if item.status == .failed {
                     self.reported = true
                     DispatchQueue.main.async { self.onFailure() }
                 }
+            }
+            keepUpObservation = item.observe(
+                \.isPlaybackLikelyToKeepUp, options: [.initial, .new]) {
+                item, _ in
+                if item.isPlaybackLikelyToKeepUp { ready() }
+            }
+            timeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+                queue: .main) { time in
+                if time.seconds > 0.05 { ready() }
             }
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,

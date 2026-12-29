@@ -13,6 +13,9 @@ import AVKit
 #if canImport(CoreImage)
 import CoreImage
 #endif
+#if canImport(Vision)
+import Vision
+#endif
 
 // EchoNest UI（build15 第二批）：对照 Minidisc 逐页逐功能自写，iOS 16。
 // 设计令牌数值照 Minidisc DesignSystem：边距16/区块24/货架内距12、
@@ -443,35 +446,27 @@ public struct RootView: View {
     /// 旧系统 safeAreaInset 留出底栏高度。播放页 overlay 打开时隐藏。
     @ViewBuilder
     private var tabsWithMiniPlayer: some View {
-        if #available(iOS 26.1, *) {
-            tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil && !showPlayer && !model.miniPlayerHidden) {
-                if let track = model.currentTrack {
-                    MiniAccessoryContent(model: model, track: track,
-                                         namespace: playerNamespace) {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                            showPlayer = true
-                        }
+        // 不走 iOS 26 tabViewBottomAccessory：系统容器吞下滑手势，
+        // 迷你条收不起来（build56 真机）。自有 safeAreaInset 容器，
+        // 下滑手势必达；位置仍在底栏上方。
+        tabs.safeAreaInset(edge: .bottom) {
+            if let track = model.currentTrack, !showPlayer,
+               !model.miniPlayerHidden {
+                MiniPlayerBar(model: model, track: track,
+                              namespace: playerNamespace) {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        showPlayer = true
                     }
                 }
-            }
-        } else {
-            tabs.safeAreaInset(edge: .bottom) {
-                if let track = model.currentTrack, !showPlayer,
-                   !model.miniPlayerHidden {
-                    MiniPlayerBar(model: model, track: track,
-                                  namespace: playerNamespace) {
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                            showPlayer = true
-                        }
-                    }
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 56)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 56)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.spring(response: 0.38, dampingFraction: 0.85),
+                   value: model.miniPlayerHidden)
     }
 }
 
@@ -1831,11 +1826,16 @@ struct DiscoverView: View {
     private var stationArtists: [Artist] {
         var seen = Set<String>()
         var result: [Artist] = []
-        for artist in model.favoriteArtists where seen.insert(artist.name).inserted {
+        for artist in model.favoriteArtists where
+            seen.insert(model.artistIdentityKey(artist.name)).inserted {
             result.append(artist)
         }
-        for track in model.recent where seen.insert(track.artist).inserted {
-            if let artist = model.allArtists.first(where: { $0.name == track.artist }) {
+        for track in model.recent where
+            seen.insert(model.artistIdentityKey(track.artist)).inserted {
+            if let artist = model.allArtists.first(where: {
+                model.artistIdentityKey($0.name)
+                    == model.artistIdentityKey(track.artist)
+            }) {
                 result.append(artist)
             } else {
                 result.append(Artist(sourceID: track.sourceID,
@@ -3662,6 +3662,19 @@ extension View {
     }
 }
 
+extension Color {
+    /// amp-api artwork 颜色 hex（rrggbb）转 Color。
+    init?(echoHex hex: String) {
+        let cleaned = hex.trimmingCharacters(
+            in: CharacterSet(charactersIn: "# "))
+        guard cleaned.count == 6,
+              let value = UInt64(cleaned, radix: 16) else { return nil }
+        self.init(red: Double((value >> 16) & 0xff) / 255,
+                  green: Double((value >> 8) & 0xff) / 255,
+                  blue: Double(value & 0xff) / 255)
+    }
+}
+
 // MARK: - 歌手页（居中 hero / 热门单曲横滑货架 / 专辑 / EP与单曲）
 
 struct ArtistDetailView: View {
@@ -3670,6 +3683,7 @@ struct ArtistDetailView: View {
     @State private var albums: [Album] = []
     @State private var topTracks: [Track] = []
     @State private var biography: String?
+    @State private var biographyLoaded = false
     @State private var loading = true
     @State private var loadFailed = false
     @State private var showInfo = false
@@ -3678,6 +3692,8 @@ struct ArtistDetailView: View {
     @State private var lastLoadedAt: Date?
     @State private var editorial: MotionArtworkService.ArtistEditorial?
     @State private var editorialImage: Data?
+    @State private var editorialTint: Color?
+    @State private var nameInImage = false
 
     /// EP 与单曲：曲目数 <=6 的专辑归 EP 与单曲架，其余专辑架。
     /// 服务器没给曲目数时全部进专辑架，不猜。
@@ -3715,8 +3731,8 @@ struct ArtistDetailView: View {
             }
             .coordinateSpace(name: "echoDetailScroll")
             .navigationTitle(wide || !heroTitleVisible ? artist.name : "")
-            // 参考图整页深色沉浸：不用封面取色浅背景。
-            .background(Color.black.ignoresSafeArea())
+            // 背景跟歌手写真取色走（底色+采样色渐变），不固定黑。
+            .background(artistPageBackground.ignoresSafeArea())
             .environment(\.colorScheme, .dark)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
@@ -3789,9 +3805,93 @@ struct ArtistDetailView: View {
             if let url = editorial?.imageURL,
                let (data, _) = try? await URLSession.shared.data(from: url) {
                 editorialImage = data
+                editorialTint = Self.dominantColor(data)
+                // 写真自带名字排版才不叠名字；OCR 没认出/拿不准
+                // 就叠（陈奕迅写真没名字，build56 名字没了就是这因）。
+                nameInImage = await Self.imageContainsArtistName(
+                    data, name: artist.name)
             }
         }
         .sheet(isPresented: $showInfo) { infoSheet }
+    }
+
+    /// 写真取色：采样主色优先，amp-api bgColor 兜底，
+    /// 压暗保白字可读，色相跟写真走。
+    private var artistPageBaseColor: Color {
+        if let editorialTint { return editorialTint }
+        if let hex = editorial?.backgroundColorHex,
+           let color = Color(echoHex: hex) { return color }
+        return .black
+    }
+    private var artistPageBackground: LinearGradient {
+        LinearGradient(
+            colors: [artistPageBaseColor.opacity(0.85),
+                     artistPageBaseColor.opacity(0.55),
+                     Color.black.opacity(0.92)],
+            startPoint: .top, endPoint: .bottom)
+    }
+
+    /// 采样写真主色（缩到 24x24 取平均，压暗到深色区间）。
+    private static func dominantColor(_ data: Data) -> Color? {
+        #if canImport(UIKit)
+        guard let image = UIImage(data: data),
+              let cg = image.cgImage else { return nil }
+        let width = 24, height = 24
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        guard let context = CGContext(
+            data: &pixels, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        var r = 0.0, g = 0.0, b = 0.0, count = 0.0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            r += Double(pixels[index]); g += Double(pixels[index + 1])
+            b += Double(pixels[index + 2]); count += 1
+        }
+        guard count > 0 else { return nil }
+        // 压暗：最亮通道不超过 0.45，保白字对比。
+        let scale = 0.45 / max(r / count / 255, g / count / 255,
+                               b / count / 255, 0.45)
+        return Color(red: r / count / 255 * scale,
+                     green: g / count / 255 * scale,
+                     blue: b / count / 255 * scale)
+        #else
+        return nil
+        #endif
+    }
+
+    /// OCR 认写真里的歌手名（简繁/大小写归一后包含才算自带排版）。
+    private static func imageContainsArtistName(
+        _ data: Data, name: String
+    ) async -> Bool {
+        #if canImport(Vision) && canImport(UIKit)
+        guard let image = UIImage(data: data),
+              let cg = image.cgImage else { return false }
+        let recognized: [String] = await Task.detached(
+            priority: .userInitiated
+        ) {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+            request.usesLanguageCorrection = false
+            let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+            try? handler.perform([request])
+            return (request.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+        }.value
+        let needle = OnlineMetadataService.normalizedForMatching(name)
+            .replacingOccurrences(of: " ", with: "")
+        guard !needle.isEmpty else { return false }
+        return recognized.contains {
+            OnlineMetadataService.normalizedForMatching($0)
+                .replacingOccurrences(of: " ", with: "")
+                .contains(needle)
+        }
+        #else
+        return false
+        #endif
     }
 
     private func sidebar(width: CGFloat, height: CGFloat) -> some View {
@@ -3833,12 +3933,15 @@ struct ArtistDetailView: View {
                 ArtistCoverView(model: model, artist: artist, cornerRadius: 0)
             }
             #endif
-            LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.75)],
-                           startPoint: .center, endPoint: .bottom)
+            LinearGradient(
+                colors: [.clear,
+                         (editorialTint ?? .black).opacity(0.35),
+                         artistPageBaseColor.opacity(0.92)],
+                startPoint: .center, endPoint: .bottom)
             VStack(spacing: 10) {
-                // 写真自带名字排版时不再叠名字遮挡；
-                // 回落封面图时才叠名字。
-                if editorialImage == nil {
+                // 只有 OCR 确认写真自带名字排版才不叠；
+                // 没自带/拿不准必须叠名字。
+                if !nameInImage {
                     Text(artist.name)
                         .font(.system(size: 40, weight: .bold))
                         .foregroundStyle(.white)
@@ -4251,11 +4354,16 @@ struct ArtistDetailView: View {
                     ArtistCoverView(model: model, artist: artist)
                         .frame(width: 120, height: 120)
                     Text(artist.name).font(.echoDetailTitle)
-                    if let biography {
+                    if let biography, !biography.isEmpty {
                         Text(biography).font(.body).foregroundStyle(.primary)
                         .textSelection(.enabled)
+                    } else if !biographyLoaded {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("正在加载简介…").foregroundStyle(.secondary)
+                        }
                     } else {
-                        Text("服务器没有提供这个歌手的简介。")
+                        Text("暂无这个歌手的简介。")
                             .foregroundStyle(.secondary)
                     }
                     if let count = artist.albumCount {
@@ -4285,9 +4393,10 @@ struct ArtistDetailView: View {
             return
         }
         loading = true
+        async let biographyTask = model.artistBiography(artist)
         let newAlbums = await model.artistAlbums(artist)
         let newTop = await model.artistTopTracks(artist, albums: newAlbums)
-        let newBiography = await model.artistBiography(artist)
+        let newBiography = await biographyTask
         let failed = newAlbums.isEmpty && newTop.isEmpty
             && model.errorMessage != nil
         if !(failed && hasContent) {
@@ -4295,6 +4404,7 @@ struct ArtistDetailView: View {
             topTracks = newTop
         }
         biography = newBiography ?? biography
+        biographyLoaded = true
         loadFailed = failed
         if !failed { lastLoadedAt = Date() }
         loading = false
@@ -5314,10 +5424,11 @@ struct SearchView: View {
         case track(Track), album(Album), artist(Artist), playlist(Playlist)
     }
     private var topResult: TopResult? {
-        let needle = trimmed.lowercased()
+        // 简繁归一打分：搜陈奕迅，陳奕迅也是精确命中。
+        let needle = model.artistIdentityKey(trimmed)
         guard !needle.isEmpty else { return nil }
         func score(_ text: String) -> Int {
-            let value = text.lowercased()
+            let value = model.artistIdentityKey(text)
             if value == needle { return 100 }
             if value.hasPrefix(needle) { return 80 }
             if value.contains(needle) { return 50 }

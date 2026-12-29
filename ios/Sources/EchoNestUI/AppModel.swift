@@ -606,7 +606,7 @@ public final class AppModel: ObservableObject {
         playlists.filter { $0.sourceID == account.sourceID }
     }
     public func serverArtists(_ account: ServerAccount) -> [Artist] {
-        artists.filter { $0.sourceID == account.sourceID }
+        mergedArtists(artists.filter { $0.sourceID == account.sourceID })
     }
     public func serverSongs(_ account: ServerAccount) -> [Track] {
         discoverSongs.filter { $0.sourceID == account.sourceID }
@@ -664,11 +664,16 @@ public final class AppModel: ObservableObject {
         var counts: [String: Int] = [:]
         for track in localTracks {
             let title = track.album ?? "未知专辑"
-            let key = "\(track.artist)|\(title)"
+            // 简繁归一：陳奕迅/陈奕迅 同一张专辑只出一条。
+            let key = Self.simplifiedNormalized(track.artist)
+                + "|" + Self.simplifiedNormalized(title)
             counts[key, default: 0] += 1
             if seen[key] == nil {
-                seen[key] = Album(sourceID: localSource.id, sourceAlbumID: key,
-                                  title: title, artist: track.artist, year: track.year)
+                seen[key] = Album(
+                    sourceID: localSource.id, sourceAlbumID: key,
+                    title: Self.simplifiedDisplayName(title),
+                    artist: Self.simplifiedDisplayName(track.artist),
+                    year: track.year)
             }
         }
         return seen.values.map {
@@ -680,11 +685,18 @@ public final class AppModel: ObservableObject {
 
     public var localArtists: [Artist] {
         var albumKeys: [String: Set<String>] = [:]
+        var displayNames: [String: String] = [:]
         for track in localTracks {
-            albumKeys[track.artist, default: []].insert(track.album ?? "未知专辑")
+            let key = Self.simplifiedNormalized(track.artist)
+            albumKeys[key, default: []].insert(
+                Self.simplifiedNormalized(track.album ?? "未知专辑"))
+            if displayNames[key] == nil {
+                displayNames[key] = Self.simplifiedDisplayName(track.artist)
+            }
         }
         return albumKeys.map {
-            Artist(sourceID: localSource.id, sourceArtistID: $0.key, name: $0.key,
+            Artist(sourceID: localSource.id, sourceArtistID: $0.key,
+                   name: displayNames[$0.key] ?? $0.key,
                    albumCount: $0.value.count)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -694,11 +706,15 @@ public final class AppModel: ObservableObject {
         var counts: [String: Int] = [:]
         for track in cloudTracks {
             let title = track.album ?? "云盘"
-            let key = "\(track.sourceID)|\(track.artist)|\(title)"
+            let key = "\(track.sourceID)|"
+                + Self.simplifiedNormalized(track.artist)
+                + "|" + Self.simplifiedNormalized(title)
             counts[key, default: 0] += 1
             if seen[key] == nil {
-                seen[key] = Album(sourceID: track.sourceID, sourceAlbumID: key,
-                                  title: title, artist: track.artist)
+                seen[key] = Album(
+                    sourceID: track.sourceID, sourceAlbumID: key,
+                    title: Self.simplifiedDisplayName(title),
+                    artist: Self.simplifiedDisplayName(track.artist))
             }
         }
         return seen.values.map {
@@ -715,25 +731,10 @@ public final class AppModel: ObservableObject {
     }
     public var allArtists: [Artist] {
         if let cachedAllArtists { return cachedAllArtists }
-        var merged = artists
-        for artist in localArtists where !merged.contains(where: { $0.name == artist.name }) {
-            merged.append(artist)
+        // 简繁/多来源同一歌手只出一条（陈奕迅 = 陳奕迅）。
+        let value = mergedArtists(rawArtistVariants).sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
-        // 多云盘歌手带各自 sourceID，不再写死 webdav 串账号。
-        var cloudArtistAlbums: [String: Set<String>] = [:]
-        for track in cloudTracks {
-            cloudArtistAlbums["\(track.sourceID)|\(track.artist)", default: []]
-                .insert(track.album ?? "云盘")
-        }
-        for (key, albumSet) in cloudArtistAlbums {
-            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-            guard parts.count == 2,
-                  !merged.contains(where: { $0.sourceID == parts[0] && $0.name == parts[1] })
-            else { continue }
-            merged.append(Artist(sourceID: parts[0], sourceArtistID: parts[1],
-                                 name: parts[1], albumCount: albumSet.count))
-        }
-        let value = merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         cachedAllArtists = value
         return value
     }
@@ -1844,72 +1845,79 @@ public final class AppModel: ObservableObject {
     }
 
     public func artistAlbums(_ artist: Artist) async -> [Album] {
-        if artist.sourceID == localSource.id {
-            return localAlbums.filter { $0.artist == artist.name }
+        // 简繁/多来源归一聚合：陈奕迅与陳奕迅的专辑进同一歌手页，
+        // 同名专辑（简繁标题）只出一条。
+        let key = Self.simplifiedNormalized(artist.name)
+        var result: [Album] = []
+        var seen = Set<String>()
+        func append(_ album: Album) {
+            let albumKey = Self.simplifiedNormalized(album.title)
+                + "|" + Self.simplifiedNormalized(album.artist)
+            if seen.insert(albumKey).inserted { result.append(album) }
         }
-        if Self.isCloudSourceID(artist.sourceID) {
-            return cloudAlbums.filter { $0.artist == artist.name }
+        for album in allAlbums where
+            Self.simplifiedNormalized(album.artist) == key {
+            append(album)
         }
-        if Self.isAppleMusicSourceID(artist.sourceID) {
-            // 自签 MusicKit 曲库请求要开发者令牌必失败：歌手页只用
-            // 本地资料库已加载内容聚合 + 来源的资料库/iTunes 兜底，
-            // 失败不报错、不整页加载失败。
-            var result: [Album] = []
-            var seen = Set<String>()
-            func append(_ album: Album) {
-                let key = Self.simplifiedNormalized(album.title)
-                    + "|" + Self.simplifiedNormalized(album.artist)
-                if seen.insert(key).inserted { result.append(album) }
-            }
-            for album in albums where album.sourceID == artist.sourceID
-                && Self.simplifiedNormalized(album.artist)
-                    == Self.simplifiedNormalized(artist.name) {
-                append(album)
-            }
-            var counts: [String: Int] = [:]
-            var synthesized: [String: Album] = [:]
-            for track in allSongs where track.sourceID == artist.sourceID
-                && Self.simplifiedNormalized(track.artist)
-                    == Self.simplifiedNormalized(artist.name) {
-                let title = track.album ?? "未知专辑"
-                counts[title, default: 0] += 1
-                if synthesized[title] == nil {
-                    synthesized[title] = Album(
-                        sourceID: artist.sourceID,
-                        sourceAlbumID: track.albumID ?? "library:\(title)",
-                        title: title, artist: track.artist,
-                        year: track.year, coverArtID: track.coverArtID)
-                }
-            }
-            for (title, album) in synthesized {
-                append(Album(
-                    sourceID: album.sourceID,
-                    sourceAlbumID: album.sourceAlbumID, title: album.title,
-                    artist: album.artist, year: album.year,
-                    coverArtID: album.coverArtID,
-                    songCount: counts[title]))
-            }
-            if let source = serverSource(forSourceID: artist.sourceID),
-               let remote = try? await source.artistAlbums(artist) {
+        // 各来源变体逐个问服务器补齐（本地/云盘已在 allAlbums 里）。
+        var variants = rawArtistVariants.filter {
+            Self.simplifiedNormalized($0.name) == key
+        }
+        if !variants.contains(where: { $0.id == artist.id }) {
+            variants.append(artist)
+        }
+        for variant in variants
+        where variant.sourceID != localSource.id
+            && !Self.isCloudSourceID(variant.sourceID) {
+            if let source = serverSource(forSourceID: variant.sourceID),
+               let remote = try? await source.artistAlbums(variant) {
                 for album in remote { append(album) }
             }
-            return result
         }
-        guard let source = serverSource(forSourceID: artist.sourceID) else { return [] }
-        do { return try await source.artistAlbums(artist) }
-        catch { reportError(error); return [] }
+        // 歌曲反推专辑兜底（专辑列表没拉到的来源也补上）。
+        var counts: [String: Int] = [:]
+        var synthesized: [String: Album] = [:]
+        for track in allSongs where
+            Self.simplifiedNormalized(track.artist) == key {
+            let title = track.album ?? "未知专辑"
+            let albumKey = Self.simplifiedNormalized(title)
+            counts[albumKey, default: 0] += 1
+            if synthesized[albumKey] == nil {
+                synthesized[albumKey] = Album(
+                    sourceID: track.sourceID,
+                    sourceAlbumID: track.albumID ?? "library:\(title)",
+                    title: Self.simplifiedDisplayName(title),
+                    artist: Self.simplifiedDisplayName(track.artist),
+                    year: track.year, coverArtID: track.coverArtID)
+            }
+        }
+        for (albumKey, album) in synthesized {
+            append(Album(
+                sourceID: album.sourceID,
+                sourceAlbumID: album.sourceAlbumID, title: album.title,
+                artist: album.artist, year: album.year,
+                coverArtID: album.coverArtID,
+                songCount: counts[albumKey]))
+        }
+        return result
     }
 
     public func albumTracks(_ album: Album) async -> [Track] {
         if album.sourceID == localSource.id {
             return localTracks.filter {
-                $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
+                Self.simplifiedNormalized($0.artist)
+                    == Self.simplifiedNormalized(album.artist)
+                    && Self.simplifiedNormalized($0.album ?? "未知专辑")
+                        == Self.simplifiedNormalized(album.title)
             }.sorted { ($0.trackNumber ?? 0) < ($1.trackNumber ?? 0) }
         }
         if Self.isCloudSourceID(album.sourceID) {
             return cloudTracks.filter {
-                $0.sourceID == album.sourceID && $0.artist == album.artist
-                    && ($0.album ?? "云盘") == album.title
+                $0.sourceID == album.sourceID
+                    && Self.simplifiedNormalized($0.artist)
+                        == Self.simplifiedNormalized(album.artist)
+                    && Self.simplifiedNormalized($0.album ?? "云盘")
+                        == Self.simplifiedNormalized(album.title)
             }
         }
         guard let source = serverSource(forSourceID: album.sourceID) else { return [] }
@@ -2066,7 +2074,10 @@ public final class AppModel: ObservableObject {
     public func coverData(for album: Album, size: Int = 300) async -> Data? {
         if album.sourceID == localSource.id {
             if let track = localTracks.first(where: {
-                $0.artist == album.artist && ($0.album ?? "未知专辑") == album.title
+                Self.simplifiedNormalized($0.artist)
+                    == Self.simplifiedNormalized(album.artist)
+                    && Self.simplifiedNormalized($0.album ?? "未知专辑")
+                        == Self.simplifiedNormalized(album.title)
             }) {
                 return await coverData(for: track, size: size)
             }
@@ -2074,8 +2085,11 @@ public final class AppModel: ObservableObject {
         }
         if Self.isCloudSourceID(album.sourceID),
            let track = cloudTracks.first(where: {
-               $0.sourceID == album.sourceID && $0.artist == album.artist
-                   && ($0.album ?? "云盘") == album.title
+               $0.sourceID == album.sourceID
+                   && Self.simplifiedNormalized($0.artist)
+                       == Self.simplifiedNormalized(album.artist)
+                   && Self.simplifiedNormalized($0.album ?? "云盘")
+                       == Self.simplifiedNormalized(album.title)
            }) {
             return await coverData(for: track, size: size)
         }
@@ -2173,6 +2187,74 @@ public final class AppModel: ObservableObject {
     private static func simplifiedNormalized(_ text: String?) -> String {
         OnlineMetadataService.normalizedForMatching(text ?? "")
             .replacingOccurrences(of: " ", with: "")
+    }
+
+    /// 歌手身份键：简繁归一（陈奕迅 = 陳奕迅），全 app 歌手
+    /// 列表/搜索/详情/收藏都认这个键，不重复出现同一个人。
+    public func artistIdentityKey(_ name: String) -> String {
+        Self.simplifiedNormalized(name)
+    }
+
+    /// 显示名简体化（陳奕迅 -> 陈奕迅），英文名不变。
+    static func simplifiedDisplayName(_ name: String) -> String {
+        name.applyingTransform(StringTransform(rawValue: "Hant-Hans"),
+                               reverse: false) ?? name
+    }
+
+    /// 同一歌手多来源/简繁写法合并成一条：代表条目优先有封面、
+    /// 专辑多、名字已是简体的；专辑数按归一专辑名去重数。
+    func mergedArtists(_ input: [Artist]) -> [Artist] {
+        var groups: [String: [Artist]] = [:]
+        var order: [String] = []
+        for artist in input {
+            let key = Self.simplifiedNormalized(artist.name)
+            let groupKey = key.isEmpty ? artist.id : key
+            if groups[groupKey] == nil { order.append(groupKey) }
+            groups[groupKey, default: []].append(artist)
+        }
+        return order.compactMap { groupKey in
+            guard let variants = groups[groupKey], !variants.isEmpty
+            else { return nil }
+            let representative = variants.sorted { lhs, rhs in
+                let lhsScore = (lhs.coverArtID != nil ? 4 : 0)
+                    + (lhs.name == Self.simplifiedDisplayName(lhs.name) ? 2 : 0)
+                    + min(lhs.albumCount ?? 0, 99) / 100
+                let rhsScore = (rhs.coverArtID != nil ? 4 : 0)
+                    + (rhs.name == Self.simplifiedDisplayName(rhs.name) ? 2 : 0)
+                    + min(rhs.albumCount ?? 0, 99) / 100
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                return lhs.id < rhs.id
+            }.first!
+            let albumTitles = Set(allAlbums.filter {
+                Self.simplifiedNormalized($0.artist) == groupKey
+            }.map { Self.simplifiedNormalized($0.title) })
+            let count = albumTitles.isEmpty
+                ? variants.compactMap(\.albumCount).max()
+                : albumTitles.count
+            return Artist(
+                sourceID: representative.sourceID,
+                sourceArtistID: representative.sourceArtistID,
+                name: Self.simplifiedDisplayName(representative.name),
+                albumCount: count,
+                coverArtID: representative.coverArtID
+                    ?? variants.first(where: { $0.coverArtID != nil })?.coverArtID)
+        }
+    }
+
+    /// 未合并的歌手变体（各来源原始条目），收藏/详情聚合用。
+    var rawArtistVariants: [Artist] {
+        var result = artists + localArtists
+        var seen = Set<String>()
+        for track in cloudTracks {
+            let key = "\(track.sourceID)|\(Self.simplifiedNormalized(track.artist))"
+            guard seen.insert(key).inserted else { continue }
+            result.append(Artist(
+                sourceID: track.sourceID,
+                sourceArtistID: track.artist,
+                name: track.artist,
+                coverArtID: track.coverArtID))
+        }
+        return result
     }
 
     private func appleMusicITunesCover(
@@ -2490,32 +2572,42 @@ public final class AppModel: ObservableObject {
         } else {
             results = serverTracks
         }
-        let needle = q.lowercased()
+        // 简繁归一搜：搜陈奕迅能找到陳奕迅，反之亦然。
+        let needle = Self.simplifiedNormalized(q)
+        func matches(_ text: String) -> Bool {
+            !needle.isEmpty
+                && Self.simplifiedNormalized(text).contains(needle)
+        }
         foundAlbums += localAlbums.filter {
-            $0.title.lowercased().contains(needle) || $0.artist.lowercased().contains(needle)
+            matches($0.title) || matches($0.artist)
         }
         foundAlbums += cloudAlbums.filter {
-            $0.title.lowercased().contains(needle) || $0.artist.lowercased().contains(needle)
+            matches($0.title) || matches($0.artist)
         }
-        foundArtists += localArtists.filter { $0.name.lowercased().contains(needle) }
-        var seenCloudArtists = Set<String>()
-        for track in cloudTracks where track.artist.lowercased().contains(needle)
-            && seenCloudArtists.insert("\(track.sourceID)|\(track.artist)").inserted
-            && !foundArtists.contains(where: {
-                $0.sourceID == track.sourceID && $0.name == track.artist
-            }) {
-            foundArtists.append(Artist(sourceID: track.sourceID,
-                                       sourceArtistID: track.artist,
-                                       name: track.artist))
+        foundAlbums += allAlbums.filter {
+            matches($0.title) || matches($0.artist)
+        }
+        foundArtists += allArtists.filter { matches($0.name) }
+        // 歌曲也归一补齐（服务器/本地按原文搜不到简繁另一写法时）。
+        var resultIDs = Set(results.map(\.id))
+        for track in allSongs where matches(track.title)
+            || matches(track.artist) || matches(track.album ?? "") {
+            if resultIDs.insert(track.id).inserted {
+                results.append(track)
+            }
         }
         guard searchGeneration == generation, !Task.isCancelled else { return }
         searchResults = results
         searchVariants = variants
-        searchAlbums = foundAlbums
-        searchArtists = foundArtists
-        searchPlaylists = playlists.filter {
-            $0.name.lowercased().contains(needle)
+        // 专辑简繁同名只出一条。
+        var seenAlbumKeys = Set<String>()
+        searchAlbums = foundAlbums.filter {
+            seenAlbumKeys.insert(
+                Self.simplifiedNormalized($0.title) + "|"
+                    + Self.simplifiedNormalized($0.artist)).inserted
         }
+        searchArtists = mergedArtists(foundArtists)
+        searchPlaylists = playlists.filter { matches($0.name) }
         if results.isEmpty && foundAlbums.isEmpty && foundArtists.isEmpty
             && searchPlaylists.isEmpty && searchErrorMessage == nil {
             searchErrorMessage = hasServer ? "没搜到" : "没搜到。先在设置里配服务器，或导入本地歌曲"
@@ -3282,6 +3374,11 @@ public final class AppModel: ObservableObject {
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int,
                                       allowAutoMatch: Bool = true) async {
+        // Apple Music 动态封面预热：令牌+地址提前取，
+        // 开播放页直接全屏动，不现等网页包下载。
+        if track.sourceID.hasPrefix("appleMusic:") {
+            Task { await MotionArtworkService.shared.prefetch(for: track) }
+        }
         isLoadingLyrics = true
         defer { if generation == playGeneration { isLoadingLyrics = false } }
         if track.sourceID == localSource.id {
@@ -3691,10 +3788,12 @@ extension AppModel {
 
     public var favoriteArtists: [Artist] {
         if let cachedFavoriteArtists { return cachedFavoriteArtists }
-        var seen = Set<String>()
-        let value = (starredArtists
-            + allArtists.filter { favoriteArtistIDs.contains($0.id) })
-            .filter { seen.insert($0.id).inserted }
+        // 简繁变体收藏的是同一个人，只出一条。
+        let value = mergedArtists(
+            starredArtists
+                + rawArtistVariants.filter {
+                    favoriteArtistIDs.contains($0.id)
+                })
         cachedFavoriteArtists = value
         return value
     }
@@ -3767,7 +3866,16 @@ extension AppModel {
     }
 
     public func isFavorite(album: Album) -> Bool { favoriteAlbumIDs.contains(album.id) }
-    public func isFavorite(artist: Artist) -> Bool { favoriteArtistIDs.contains(artist.id) }
+    public func isFavorite(artist: Artist) -> Bool {
+        if favoriteArtistIDs.isEmpty { return false }
+        if favoriteArtistIDs.contains(artist.id) { return true }
+        // 任一简繁/来源变体收藏过，就是收藏了这个歌手。
+        let key = Self.simplifiedNormalized(artist.name)
+        return rawArtistVariants.contains {
+            Self.simplifiedNormalized($0.name) == key
+                && favoriteArtistIDs.contains($0.id)
+        }
+    }
 
     func saveFavoriteIDs() {
         UserDefaults.standard.set(Array(favoriteAlbumIDs), forKey: Self.favoriteAlbumsKey)
@@ -3793,11 +3901,27 @@ extension AppModel {
 
     public func toggleFavorite(artist: Artist) {
         let now = !isFavorite(artist: artist)
-        if now { favoriteArtistIDs.insert(artist.id) } else { favoriteArtistIDs.remove(artist.id) }
-        if now, !starredArtists.contains(where: { $0.id == artist.id }) {
+        let key = Self.simplifiedNormalized(artist.name)
+        if now {
+            favoriteArtistIDs.insert(artist.id)
+        } else {
+            // 取消时简繁各变体的收藏记录一起清，不留影子收藏。
+            for variant in rawArtistVariants where
+                Self.simplifiedNormalized(variant.name) == key {
+                favoriteArtistIDs.remove(variant.id)
+            }
+            favoriteArtistIDs.remove(artist.id)
+        }
+        if now, !starredArtists.contains(where: {
+            Self.simplifiedNormalized($0.name) == key
+        }) {
             starredArtists.insert(artist, at: 0)
         }
-        if !now { starredArtists.removeAll { $0.id == artist.id } }
+        if !now {
+            starredArtists.removeAll {
+                Self.simplifiedNormalized($0.name) == key
+            }
+        }
         saveFavoriteIDs()
         syncStar(sourceID: artist.sourceID, itemID: artist.sourceArtistID,
                  kind: .artist, starred: now) { [weak self] in
@@ -3832,10 +3956,14 @@ extension AppModel {
     /// 按来源路由解析歌手：有 artistID 直接用，没有按名在已拉歌手里找，
     /// 再没有走服务器搜索精确匹配，最后构造同名歌手页（本地/云盘按名聚合）。
     public func resolveArtist(for track: Track) async -> Artist {
+        // 简繁归一：陳奕迅的歌也进陈奕迅歌手页（同来源优先）。
+        let artistKey = Self.simplifiedNormalized(track.artist)
         if let found = allArtists.first(where: {
             $0.sourceID == track.sourceID
                 && (track.artistID != nil && $0.sourceArtistID == track.artistID
-                    || $0.name == track.artist)
+                    || Self.simplifiedNormalized($0.name) == artistKey)
+        }) ?? allArtists.first(where: {
+            Self.simplifiedNormalized($0.name) == artistKey
         }) { return found }
         if let artistID = track.artistID, !artistID.isEmpty {
             return Artist(sourceID: track.sourceID, sourceArtistID: artistID,
@@ -3844,13 +3972,16 @@ extension AppModel {
         if !Self.isAppleMusicSourceID(track.sourceID),
            let source = serverSource(forSourceID: track.sourceID),
            let catalog = try? await source.searchCatalog(track.artist),
-           let exact = catalog.artists.first(where: { $0.name == track.artist }) {
-            return exact
+           let exact = catalog.artists.first(where: {
+               Self.simplifiedNormalized($0.name) == artistKey
+           }) {
+            return mergedArtists([exact]).first ?? exact
         }
         return Artist(sourceID: track.sourceID,
                       sourceArtistID: Self.isAppleMusicSourceID(track.sourceID)
                           ? "library:\(track.artist)" : track.artist,
-                      name: track.artist, coverArtID: track.coverArtID)
+                      name: Self.simplifiedDisplayName(track.artist),
+                      coverArtID: track.coverArtID)
     }
 
     public func resolveAlbum(for track: Track) async -> Album? {
@@ -3858,7 +3989,15 @@ extension AppModel {
         if let found = allAlbums.first(where: {
             $0.sourceID == track.sourceID
                 && (track.albumID != nil && $0.sourceAlbumID == track.albumID
-                    || $0.title == title && $0.artist == track.artist)
+                    || Self.simplifiedNormalized($0.title)
+                        == Self.simplifiedNormalized(title)
+                        && Self.simplifiedNormalized($0.artist)
+                            == Self.simplifiedNormalized(track.artist))
+        }) ?? allAlbums.first(where: {
+            Self.simplifiedNormalized($0.title)
+                == Self.simplifiedNormalized(title)
+                && Self.simplifiedNormalized($0.artist)
+                    == Self.simplifiedNormalized(track.artist)
         }) { return found }
         if track.sourceID == localSource.id {
             return Album(sourceID: track.sourceID,
@@ -3878,7 +4017,10 @@ extension AppModel {
         if let source = serverSource(forSourceID: track.sourceID),
            let catalog = try? await source.searchCatalog(title),
            let exact = catalog.albums.first(where: {
-               $0.title == title && $0.artist == track.artist
+               Self.simplifiedNormalized($0.title)
+                   == Self.simplifiedNormalized(title)
+                   && Self.simplifiedNormalized($0.artist)
+                       == Self.simplifiedNormalized(track.artist)
            }) {
             return exact
         }
@@ -3888,72 +4030,91 @@ extension AppModel {
     }
 
     public func resolveArtist(for album: Album) async -> Artist {
+        let artistKey = Self.simplifiedNormalized(album.artist)
         if let found = allArtists.first(where: {
-            $0.sourceID == album.sourceID && $0.name == album.artist
+            $0.sourceID == album.sourceID
+                && Self.simplifiedNormalized($0.name) == artistKey
+        }) ?? allArtists.first(where: {
+            Self.simplifiedNormalized($0.name) == artistKey
         }) { return found }
         if !Self.isAppleMusicSourceID(album.sourceID),
            let source = serverSource(forSourceID: album.sourceID),
            let catalog = try? await source.searchCatalog(album.artist),
-           let exact = catalog.artists.first(where: { $0.name == album.artist }) {
-            return exact
+           let exact = catalog.artists.first(where: {
+               Self.simplifiedNormalized($0.name) == artistKey
+           }) {
+            return mergedArtists([exact]).first ?? exact
         }
         return Artist(sourceID: album.sourceID,
                       sourceArtistID: Self.isAppleMusicSourceID(album.sourceID)
                           ? "library:\(album.artist)" : album.artist,
-                      name: album.artist, coverArtID: album.coverArtID)
+                      name: Self.simplifiedDisplayName(album.artist),
+                      coverArtID: album.coverArtID)
     }
 
     /// 热门单曲：本地/云盘按歌手聚合；服务器先搜歌手名精确过滤，
     /// 搜不到再用专辑曲目兜底。不编播放量排序，顺序即服务器返回顺序。
     public func artistTopTracks(_ artist: Artist, albums: [Album]) async -> [Track] {
-        if artist.sourceID == localSource.id {
-            return localTracks.filter { $0.artist == artist.name }
+        // 简繁/多来源归一：同一歌手的歌全进一个列表，
+        // 同一首歌简繁标题重复只留一首（代表来源优先）。
+        let key = Self.simplifiedNormalized(artist.name)
+        var result: [Track] = []
+        var seenIDs = Set<String>()
+        var seenSongs = Set<String>()
+        func append(_ track: Track) {
+            let songKey = Self.simplifiedNormalized(track.title)
+                + "|" + Self.simplifiedNormalized(track.artist)
+            guard seenIDs.insert(track.id).inserted,
+                  seenSongs.insert(songKey).inserted else { return }
+            result.append(track)
         }
-        if Self.isCloudSourceID(artist.sourceID) {
-            return cloudTracks.filter {
-                $0.sourceID == artist.sourceID && $0.artist == artist.name
+        let matching = allSongs.filter {
+            Self.simplifiedNormalized($0.artist) == key
+        }
+        for track in matching where track.sourceID == artist.sourceID {
+            append(track)
+        }
+        for track in matching { append(track) }
+        // Apple Music iTunes 兜底补热门（美区优先，来源内已做）。
+        let variants = rawArtistVariants.filter {
+            Self.simplifiedNormalized($0.name) == key
+        }
+        let appleVariant = variants.first {
+            Self.isAppleMusicSourceID($0.sourceID)
+        } ?? (Self.isAppleMusicSourceID(artist.sourceID) ? artist : nil)
+        if let appleVariant,
+           let source = serverSource(forSourceID: appleVariant.sourceID),
+           let catalog = try? await source.searchCatalog(artist.name) {
+            let albumTitles = Set(albums.map {
+                Self.simplifiedNormalized($0.title)
+            })
+            for track in catalog.tracks {
+                let sameArtist = Self.simplifiedNormalized(track.artist) == key
+                let sameAlbum = track.album.map {
+                    albumTitles.contains(Self.simplifiedNormalized($0))
+                } ?? false
+                if sameArtist || sameAlbum || result.isEmpty {
+                    append(track)
+                }
             }
         }
-        if Self.isAppleMusicSourceID(artist.sourceID) {
-            var result: [Track] = []
-            var seen = Set<String>()
-            for track in allSongs where track.sourceID == artist.sourceID
-                && Self.simplifiedNormalized(track.artist)
-                    == Self.simplifiedNormalized(artist.name)
-                && seen.insert(track.id).inserted {
-                result.append(track)
-            }
-            // iTunes 兜底补热门（美区优先，来源内已做，不走曲库令牌）：
-            // 歌手英文名也认——搜索词是歌手名且专辑/歌名来自其结果集，
-            // 只取歌手简体相等或与已聚合专辑同名的，避免串歌手。
-            if let source = serverSource(forSourceID: artist.sourceID),
-               let catalog = try? await source.searchCatalog(artist.name) {
-                let albumTitles = Set(albums.map {
-                    Self.simplifiedNormalized($0.title)
-                })
-                for track in catalog.tracks where seen.insert(track.id).inserted {
-                    let sameArtist = Self.simplifiedNormalized(track.artist)
-                        == Self.simplifiedNormalized(artist.name)
-                    let sameAlbum = track.album.map {
-                        albumTitles.contains(Self.simplifiedNormalized($0))
-                    } ?? false
-                    if sameArtist || sameAlbum || result.isEmpty {
-                        result.append(track)
-                    }
+        if !result.isEmpty { return result }
+        // 服务器搜歌手名兜底（本地没聚合到时）。
+        for variant in variants + [artist]
+        where variant.sourceID != localSource.id
+            && !Self.isCloudSourceID(variant.sourceID)
+            && !Self.isAppleMusicSourceID(variant.sourceID) {
+            if let source = serverSource(forSourceID: variant.sourceID),
+               let catalog = try? await source.searchCatalog(variant.name) {
+                for track in catalog.tracks where
+                    Self.simplifiedNormalized(track.artist) == key {
+                    append(track)
                 }
             }
             if !result.isEmpty { return result }
-        } else if let source = serverSource(forSourceID: artist.sourceID),
-           let catalog = try? await source.searchCatalog(artist.name) {
-            let exact = catalog.tracks.filter { $0.artist == artist.name }
-            if !exact.isEmpty { return exact }
         }
-        var seen = Set<String>()
-        var result: [Track] = []
         for album in albums.prefix(3) {
-            for track in await albumTracks(album) where seen.insert(track.id).inserted {
-                result.append(track)
-            }
+            for track in await albumTracks(album) { append(track) }
         }
         return result
     }
@@ -3993,13 +4154,21 @@ extension AppModel {
             cacheKey: key, size: size)
     }
 
-    /// 歌手简介：Subsonic getArtistInfo2 / Jellyfin 歌手 Overview，没有就 nil。
+    /// 歌手简介：服务器简介优先，没有再 amp-api editorialNotes
+    /// （美区优先简中，Apple Music/本地/云盘歌手也都有得查），
+    /// 都没有就 nil，界面如实空态，不编简介。
     public func artistBiography(_ artist: Artist) async -> String? {
-        if Self.isAppleMusicSourceID(artist.sourceID) { return nil }
-        guard let account = serverAccounts.first(where: { $0.sourceID == artist.sourceID })
-        else { return nil }
-        return try? await Self.serverArtistBiography(
-            account: account, store: credentialStore, artist: artist)
+        if let account = serverAccounts.first(where: {
+            $0.sourceID == artist.sourceID
+        }) {
+            let server = try? await Self.serverArtistBiography(
+                account: account, store: credentialStore, artist: artist)
+            if let server = server ?? nil, !server.isEmpty {
+                return server
+            }
+        }
+        return await MotionArtworkService.shared.artistBiography(
+            name: artist.name, sourceArtistID: artist.sourceArtistID)
     }
 
     // MARK: 队列小接口（撤销移除 / 插入）

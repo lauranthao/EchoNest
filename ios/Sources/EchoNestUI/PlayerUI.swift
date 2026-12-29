@@ -91,8 +91,12 @@ struct MiniPlayerBar: View {
         .opacity(1 - min(abs(drag) / 200, 0.4)
                  - min(max(dragY, 0) / 160, 0.5))
         .contentShape(Rectangle())
-        // 横滑切歌与按钮并行识别（拖动满 10pt 才触发，不吃点按）。
-        .simultaneousGesture(swipeGesture)
+        // 高优先级拖动：tab accessory 系统容器/按钮会吞 simultaneous
+        // 手势，下滑收不起来的根因。拖动满 8pt 才认，不吃点按播控。
+        .highPriorityGesture(swipeGesture)
+        .accessibilityAction(named: "收起迷你播放器") {
+            model.miniPlayerHidden = true
+        }
         .accessibilityElement(children: .contain)
     }
 
@@ -113,7 +117,7 @@ struct MiniPlayerBar: View {
 
     /// 整条横滑切歌：跟手、过阈值飞出飞入 + 触感。
     private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
+        DragGesture(minimumDistance: 8)
             .onChanged { value in
                 guard !flying else { return }
                 if abs(value.translation.height)
@@ -130,8 +134,8 @@ struct MiniPlayerBar: View {
             .onEnded { value in
                 // 下滑收起迷你条（播放继续，点右下小封面或重新
                 // 点歌恢复），不触发切歌。
-                if dragY > 36
-                    || value.predictedEndTranslation.height > 120 {
+                if value.translation.height > 24
+                    || value.predictedEndTranslation.height > 80 {
                     echoHaptic()
                     withAnimation(.spring(response: 0.38,
                                           dampingFraction: 0.85)) {
@@ -616,7 +620,10 @@ public struct PlayerView: View {
 
     /// 动态视频是否露面：封面页（或双栏）且非全屏歌词。
     private func motionVisible(twoColumn: Bool) -> Bool {
-        !lyricsFullscreen && (twoColumn || compactPage == .cover)
+        // 视频层在流动舞台之上（舞台不透明，在下面会被盖死），
+        // 歌词露面时藏视频，免得盖住歌词文字。
+        !lyricsFullscreen && !stageShowsLyrics(twoColumn: twoColumn)
+            && (twoColumn || compactPage == .cover)
     }
 
     private var hasLyricsLines: Bool {
@@ -782,6 +789,26 @@ public struct PlayerView: View {
                     || (phoneLandscape && panelPage == .lyrics))
             ZStack(alignment: .top) {
                 background
+                // 流动封面背景全屏铺满播放页，歌词只在占位区内；
+                // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
+                EchoFullscreenStageView(
+                    bridge: lyricsStage,
+                    lyricsFrame: lyricsFrame,
+                    showsLyrics: stageShowsLyrics(twoColumn: twoColumn),
+                    isFullscreen: lyricsFullscreen,
+                    autoScroll: lyricsAutoScroll,
+                    isPlaying: model.isPlaying,
+                    controlsVisible: !controlsCollapsed,
+                    onLineTap: { seekTime in
+                        Task {
+                            await model.seek(
+                                to: max(0, seekTime - model.lyricsTimeOffset),
+                                cascade: true)
+                        }
+                        registerControlsActivity()
+                    },
+                    onUserScroll: { scheduleControlsHide() })
+                    .allowsHitTesting(stageShowsLyrics(twoColumn: twoColumn))
                 // 动态封面：全屏视频铺满做背景（不是方形封面框），
                 // 歌名/进度/播控叠下半部；歌词/队列页藏视频，
                 // 流动背景舞台照常。无动态版什么都不画。
@@ -816,26 +843,6 @@ public struct PlayerView: View {
                         .transition(.opacity)
                     }
                 }
-                // 流动封面背景全屏铺满播放页，歌词只在占位区内；
-                // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
-                EchoFullscreenStageView(
-                    bridge: lyricsStage,
-                    lyricsFrame: lyricsFrame,
-                    showsLyrics: stageShowsLyrics(twoColumn: twoColumn),
-                    isFullscreen: lyricsFullscreen,
-                    autoScroll: lyricsAutoScroll,
-                    isPlaying: model.isPlaying,
-                    controlsVisible: !controlsCollapsed,
-                    onLineTap: { seekTime in
-                        Task {
-                            await model.seek(
-                                to: max(0, seekTime - model.lyricsTimeOffset),
-                                cascade: true)
-                        }
-                        registerControlsActivity()
-                    },
-                    onUserScroll: { scheduleControlsHide() })
-                    .allowsHitTesting(stageShowsLyrics(twoColumn: twoColumn))
                 content(size: geo.size, topInset: topInset, bottomInset: bottomInset,
                         leadingInset: leadingInset, trailingInset: trailingInset)
                     .offset(y: dismissDrag)
