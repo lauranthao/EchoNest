@@ -1737,9 +1737,19 @@ public final class AppModel: ObservableObject {
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
-        return await coverData(sourceID: track.sourceID,
-                               candidates: [track.coverArtID, track.sourceTrackID, track.albumID],
-                               cacheKey: key, size: size)
+        let candidates: [String?] = Self.isAppleMusicSourceID(track.sourceID)
+            ? [track.coverArtID, "am-song:\(track.sourceTrackID)",
+               track.albumID.map { "am-album:\($0)" }]
+            : [track.coverArtID, track.sourceTrackID, track.albumID]
+        if let data = await coverData(sourceID: track.sourceID,
+                                      candidates: candidates,
+                                      cacheKey: key, size: size) {
+            return data
+        }
+        guard Self.isAppleMusicSourceID(track.sourceID) else { return nil }
+        return await appleMusicITunesCover(
+            title: track.title, artist: track.artist, album: track.album,
+            cacheKey: key, size: size)
     }
 
     public func coverData(for album: Album, size: Int = 300) async -> Data? {
@@ -1760,17 +1770,37 @@ public final class AppModel: ObservableObject {
         }
         let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
                                 fallbackID: album.sourceAlbumID, kind: "album", size: size)
-        return await coverData(sourceID: album.sourceID,
-                               candidates: [album.coverArtID, album.sourceAlbumID],
-                               cacheKey: key, size: size)
+        let candidates: [String?] = Self.isAppleMusicSourceID(album.sourceID)
+            ? [album.coverArtID, "am-album:\(album.sourceAlbumID)"]
+            : [album.coverArtID, album.sourceAlbumID]
+        if let data = await coverData(sourceID: album.sourceID,
+                                      candidates: candidates,
+                                      cacheKey: key, size: size) {
+            return data
+        }
+        guard Self.isAppleMusicSourceID(album.sourceID) else { return nil }
+        return await appleMusicITunesCover(
+            title: album.title, artist: album.artist, album: album.title,
+            cacheKey: key, size: size)
     }
 
     public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {
         let key = coverCacheKey(sourceID: playlist.sourceID, artID: playlist.coverArtID,
                                 fallbackID: playlist.sourcePlaylistID, kind: "playlist", size: size)
-        return await coverData(sourceID: playlist.sourceID,
-                               candidates: [playlist.coverArtID, playlist.sourcePlaylistID],
-                               cacheKey: key, size: size)
+        let candidates: [String?] = Self.isAppleMusicSourceID(playlist.sourceID)
+            ? [playlist.coverArtID, "am-playlist:\(playlist.sourcePlaylistID)"]
+            : [playlist.coverArtID, playlist.sourcePlaylistID]
+        if let data = await coverData(sourceID: playlist.sourceID,
+                                      candidates: candidates,
+                                      cacheKey: key, size: size) {
+            return data
+        }
+        // Apple Music 自建歌单常无封面：用歌单第一首歌的封面。
+        guard Self.isAppleMusicSourceID(playlist.sourceID),
+              let first = await playlistTracks(playlist).first,
+              let data = await coverData(for: first, size: size) else { return nil }
+        coverCache.store(data, forKey: key)
+        return data
     }
 
     /// 服务器封面下载：coverArtID 为空/失效时依次用歌曲 id、专辑 id 兜底
@@ -1802,6 +1832,88 @@ public final class AppModel: ObservableObject {
             }
         }
         coverCache.storeNegative(forKey: cacheKey)
+        return nil
+    }
+
+
+    private static func isAppleMusicSourceID(_ sourceID: String) -> Bool {
+        sourceID.hasPrefix("appleMusic:")
+    }
+
+    /// Apple Music 封面 iTunes Search 兜底（美区优先）：MusicKit
+    /// artwork 为空、负缓存期内也走这里；严格对上歌名/专辑+歌手
+    /// 才用，失败只记 10 分钟，不永久没封面。
+    private var appleCoverMissUntil: [String: Date] = [:]
+
+    private func appleMusicITunesCover(
+        title: String?, artist: String, album: String?,
+        cacheKey: String, size: Int
+    ) async -> Data? {
+        if let until = appleCoverMissUntil[cacheKey], until > Date() {
+            return nil
+        }
+        struct Response: Decodable {
+            struct Item: Decodable {
+                let trackName: String?
+                let collectionName: String?
+                let artistName: String?
+                let artworkUrl100: String?
+            }
+            let results: [Item]
+        }
+        func normalized(_ text: String?) -> String {
+            (text ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let term = [artist, title ?? album].compactMap { $0 }
+            .joined(separator: " ")
+        for country in ["US", "TW", "HK", "CN", "JP", "SG"] {
+            var components = URLComponents(
+                string: "https://itunes.apple.com/search")
+            components?.queryItems = [
+                URLQueryItem(name: "term", value: term),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "25"),
+                URLQueryItem(name: "country", value: country),
+            ]
+            guard let url = components?.url,
+                  let (data, response) = try? await SecureURLSession.shared
+                    .data(from: url),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let decoded = try? JSONDecoder().decode(
+                    Response.self, from: data) else { continue }
+            let match = decoded.results.first { item in
+                guard normalized(item.artistName) == normalized(artist)
+                else { return false }
+                if let title {
+                    return normalized(item.trackName) == normalized(title)
+                        || normalized(item.collectionName) == normalized(title)
+                }
+                if let album {
+                    return normalized(item.collectionName) == normalized(album)
+                }
+                return true
+            }
+            guard let artwork = match?.artworkUrl100 else { continue }
+            var text = artwork
+            if let range = text.range(of: "[0-9]+x[0-9]+bb",
+                                      options: .regularExpression) {
+                let px = max(60, size)
+                text.replaceSubrange(range, with: "\(px)x\(px)bb")
+            }
+            guard let artworkURL = URL(string: text),
+                  let (imageData, imageResponse) = try? await SecureURLSession
+                    .shared.data(from: artworkURL),
+                  let imageHTTP = imageResponse as? HTTPURLResponse,
+                  (200..<300).contains(imageHTTP.statusCode),
+                  imageData.count > 100, Self.isImageData(imageData)
+            else { continue }
+            coverCache.store(imageData, forKey: cacheKey)
+            appleCoverMissUntil[cacheKey] = nil
+            return imageData
+        }
+        appleCoverMissUntil[cacheKey] = Date().addingTimeInterval(10 * 60)
         return nil
     }
 
@@ -3260,23 +3372,34 @@ extension AppModel {
 
     /// 歌手封面：歌手 coverArtID 优先，没有用其专辑封面（真封面，不用灰圆）。
     public func coverData(for artist: Artist, size: Int = 600) async -> Data? {
-        if let coverArtID = artist.coverArtID, !coverArtID.isEmpty,
-           let source = serverSource(forSourceID: artist.sourceID),
-           let url = await source.coverURL(coverArtID: coverArtID, size: size),
-           let (data, response) = try? await SecureURLSession.shared.data(from: url),
-           let http = response as? HTTPURLResponse,
-           (200..<300).contains(http.statusCode), data.count > 100 {
+        let key = coverCacheKey(sourceID: artist.sourceID, artID: artist.coverArtID,
+                                fallbackID: artist.sourceArtistID,
+                                kind: "artist", size: size)
+        if let cached = await coverCache.data(forKey: key) { return cached }
+        let candidates: [String?] = Self.isAppleMusicSourceID(artist.sourceID)
+            ? [artist.coverArtID, "am-artist:\(artist.sourceArtistID)"]
+            : [artist.coverArtID]
+        if let data = await coverData(sourceID: artist.sourceID,
+                                      candidates: candidates,
+                                      cacheKey: key, size: size) {
             return data
         }
         let albums = await artistAlbums(artist)
-        if let first = albums.first {
-            return await coverData(for: first, size: size)
+        if let first = albums.first,
+           let data = await coverData(for: first, size: size) {
+            coverCache.store(data, forKey: key)
+            return data
         }
-        if let track = (localTracks + cloudTracks + favorites + recent)
-            .first(where: { $0.artist == artist.name }) {
-            return await coverData(for: track, size: size)
+        if let track = (localTracks + cloudTracks + favorites + recent
+            + discoverSongs).first(where: { $0.artist == artist.name }),
+           let data = await coverData(for: track, size: size) {
+            coverCache.store(data, forKey: key)
+            return data
         }
-        return nil
+        guard Self.isAppleMusicSourceID(artist.sourceID) else { return nil }
+        return await appleMusicITunesCover(
+            title: nil, artist: artist.name, album: nil,
+            cacheKey: key, size: size)
     }
 
     /// 歌手简介：Subsonic getArtistInfo2 / Jellyfin 歌手 Overview，没有就 nil。

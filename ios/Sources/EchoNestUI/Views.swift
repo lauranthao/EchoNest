@@ -571,7 +571,7 @@ struct CoverView: View {
             #endif
         }
         .echoCoverStyle(cornerRadius)
-        .task(id: "\(track?.id ?? "")|\(model.hasServer)|\(model.localCoverRevision)") {
+        .task(id: "\(track?.id ?? "")|\(track?.coverArtID ?? "")|\(model.hasServer)|\(model.localCoverRevision)") {
             data = nil
             #if canImport(UIKit)
             decoded = track.flatMap { echoRowImageCache.object(forKey: imageKey($0) as NSString) }
@@ -633,7 +633,7 @@ struct AlbumCoverView: View {
     @State private var data: Data?
     var body: some View {
         coverImage(data: data, icon: "opticaldisc", cornerRadius: cornerRadius)
-            .task(id: "\(album.id)|\(model.hasServer)") {
+            .task(id: "\(album.id)|\(album.coverArtID ?? "")|\(model.hasServer)") {
                 data = await model.coverData(for: album)
             }
     }
@@ -646,7 +646,7 @@ struct PlaylistCoverView: View {
     @State private var data: Data?
     var body: some View {
         coverImage(data: data, icon: "music.note.list", cornerRadius: cornerRadius)
-            .task(id: "\(playlist.id)|\(model.hasServer)") {
+            .task(id: "\(playlist.id)|\(playlist.coverArtID ?? "")|\(model.hasServer)") {
                 data = await model.coverData(for: playlist)
             }
     }
@@ -659,7 +659,7 @@ struct ArtistCoverView: View {
     @State private var data: Data?
     var body: some View {
         coverImage(data: data, icon: "music.mic", cornerRadius: cornerRadius)
-            .task(id: "\(artist.id)|\(model.hasServer)") {
+            .task(id: "\(artist.id)|\(artist.coverArtID ?? "")|\(model.hasServer)") {
                 data = await model.coverData(for: artist)
             }
     }

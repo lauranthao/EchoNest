@@ -106,7 +106,8 @@ public actor AppleMusicSource: ServerMusicSource {
             title: song.title, artist: song.artistName,
             album: song.albumTitle,
             durationSeconds: song.duration.map { Int($0) },
-            coverArtID: song.artwork?.url(width: 600, height: 600)?.absoluteString,
+            coverArtID: song.artwork?.url(width: 600, height: 600)?.absoluteString
+                ?? "am-song:\(origin):\(song.id.rawValue)",
             albumID: song.albums?.first.map { "\(origin):\($0.id.rawValue)" },
             artistID: song.artists?.first.map { "\(origin):\($0.id.rawValue)" },
             trackNumber: song.trackNumber,
@@ -124,7 +125,8 @@ public actor AppleMusicSource: ServerMusicSource {
             year: album.releaseDate.map {
                 Calendar.current.component(.year, from: $0)
             },
-            coverArtID: album.artwork?.url(width: 600, height: 600)?.absoluteString,
+            coverArtID: album.artwork?.url(width: 600, height: 600)?.absoluteString
+                ?? "am-album:\(origin):\(album.id.rawValue)",
             songCount: album.trackCount)
     }
 
@@ -133,7 +135,8 @@ public actor AppleMusicSource: ServerMusicSource {
         return PlaybackCore.Artist(
             sourceID: id, sourceArtistID: "\(origin):\(artist.id.rawValue)",
             name: artist.name,
-            coverArtID: artist.artwork?.url(width: 600, height: 600)?.absoluteString)
+            coverArtID: artist.artwork?.url(width: 600, height: 600)?.absoluteString
+                ?? "am-artist:\(origin):\(artist.id.rawValue)")
     }
 
     private func mapPlaylist(_ playlist: MKPlaylist, origin: String)
@@ -142,7 +145,8 @@ public actor AppleMusicSource: ServerMusicSource {
         return PlaybackCore.Playlist(
             sourceID: id, sourcePlaylistID: "\(origin):\(playlist.id.rawValue)",
             name: playlist.name,
-            coverArtID: playlist.artwork?.url(width: 600, height: 600)?.absoluteString)
+            coverArtID: playlist.artwork?.url(width: 600, height: 600)?.absoluteString
+                ?? "am-playlist:\(origin):\(playlist.id.rawValue)")
     }
 
     private static func splitID(_ text: String) -> (origin: String, raw: String) {
@@ -313,8 +317,185 @@ public actor AppleMusicSource: ServerMusicSource {
         #endif
     }
 
+    // 封面兜底缓存：成功 URL 长缓存，失败只记 10 分钟后重试，
+    // 不让一次没读到就永久没封面。
+    private var coverURLCache: [String: URL] = [:]
+    private var coverMissUntil: [String: Date] = [:]
+
+    private static func resizedArtworkURL(_ url: URL, size: Int) -> URL {
+        var text = url.absoluteString
+        if let range = text.range(of: "[0-9]+x[0-9]+bb",
+                                  options: .regularExpression) {
+            text.replaceSubrange(range, with: "\(max(60, size))x\(max(60, size))bb")
+        }
+        return URL(string: text) ?? url
+    }
+
     public func coverURL(coverArtID: String, size: Int) async -> URL? {
-        coverArtID.hasPrefix("http") ? URL(string: coverArtID) : nil
+        if coverArtID.hasPrefix("http"), let url = URL(string: coverArtID) {
+            return Self.resizedArtworkURL(url, size: size)
+        }
+        if let cached = coverURLCache[coverArtID] {
+            return Self.resizedArtworkURL(cached, size: size)
+        }
+        if let until = coverMissUntil[coverArtID], until > Date() { return nil }
+        let resolved = await resolveArtworkURL(coverArtID: coverArtID, size: size)
+        if let resolved {
+            coverURLCache[coverArtID] = resolved
+            coverMissUntil[coverArtID] = nil
+        } else {
+            coverMissUntil[coverArtID] = Date().addingTimeInterval(10 * 60)
+        }
+        return resolved
+    }
+
+    /// artwork 为空时按类型回 MusicKit 取详情：歌曲用专辑图、
+    /// 专辑/歌单用首曲图、歌手用专辑图；曲库 id 再走 iTunes lookup。
+    private func resolveArtworkURL(coverArtID: String, size: Int) async -> URL? {
+        #if canImport(MusicKit) && os(iOS)
+        let parts = coverArtID.split(separator: ":", maxSplits: 2).map(String.init)
+        guard parts.count == 3 else { return nil }
+        let (kind, origin, raw) = (parts[0], parts[1], parts[2])
+        let px = max(60, size)
+        do {
+            switch kind {
+            case "am-song":
+                let song = try await fetchSong(origin: origin, raw: raw)
+                if let url = song?.artwork?.url(width: px, height: px) { return url }
+                if let song, let detailed = try? await song.with([.albums]),
+                   let url = detailed.albums?.first?.artwork?
+                    .url(width: px, height: px) { return url }
+            case "am-album":
+                let album = try await fetchAlbum(origin: origin, raw: raw)
+                if let url = album?.artwork?.url(width: px, height: px) { return url }
+                if let album, let detailed = try? await album.with([.tracks]) {
+                    for item in detailed.tracks ?? [] {
+                        if case .song(let song) = item,
+                           let url = song.artwork?.url(width: px, height: px) {
+                            return url
+                        }
+                    }
+                }
+            case "am-artist":
+                let artist = try await fetchArtist(origin: origin, raw: raw)
+                if let url = artist?.artwork?.url(width: px, height: px) { return url }
+                if let artist, let detailed = try? await artist.with([.albums]),
+                   let url = detailed.albums?.first?.artwork?
+                    .url(width: px, height: px) { return url }
+                // 资料库歌手常无 artwork：按名字搜曲库歌手。
+                if let name = artist?.name {
+                    var request = MusicCatalogSearchRequest(
+                        term: name, types: [MKArtist.self])
+                    request.limit = 5
+                    if let found = try? await request.response().artists
+                        .first(where: { $0.name == name }),
+                       let url = found.artwork?.url(width: px, height: px) {
+                        return url
+                    }
+                }
+            case "am-playlist":
+                let playlist = try await fetchPlaylist(origin: origin, raw: raw)
+                if let url = playlist?.artwork?.url(width: px, height: px) {
+                    return url
+                }
+                // 自建歌单常无 artwork：用第一首歌的封面。
+                if let playlist,
+                   let detailed = try? await playlist.with([.tracks]) {
+                    for item in detailed.tracks ?? [] {
+                        if case .song(let song) = item,
+                           let url = song.artwork?.url(width: px, height: px) {
+                            return url
+                        }
+                    }
+                }
+            default:
+                return nil
+            }
+        } catch {
+            // 落到 iTunes lookup 兜底。
+        }
+        if origin == "catalog" {
+            return await Self.iTunesLookupArtwork(id: raw, size: px)
+        }
+        return nil
+        #else
+        return nil
+        #endif
+    }
+
+    #if canImport(MusicKit) && os(iOS)
+    private func fetchSong(origin: String, raw: String) async throws -> MKSong? {
+        if let cached = songsByID["\(origin):\(raw)"] { return cached }
+        if origin == "library" {
+            var request = MusicLibraryRequest<MKSong>()
+            request.filter(matching: \.id, equalTo: MusicItemID(raw))
+            return try await request.response().items.first
+        }
+        var request = MusicCatalogResourceRequest<MKSong>(
+            matching: \.id, equalTo: MusicItemID(raw))
+        return try await request.response().items.first
+    }
+
+    private func fetchAlbum(origin: String, raw: String) async throws -> MKAlbum? {
+        if let cached = albumsByID["\(origin):\(raw)"] { return cached }
+        if origin == "library" {
+            var request = MusicLibraryRequest<MKAlbum>()
+            request.filter(matching: \.id, equalTo: MusicItemID(raw))
+            return try await request.response().items.first
+        }
+        var request = MusicCatalogResourceRequest<MKAlbum>(
+            matching: \.id, equalTo: MusicItemID(raw))
+        return try await request.response().items.first
+    }
+
+    private func fetchArtist(origin: String, raw: String) async throws -> MKArtist? {
+        if let cached = artistsByID["\(origin):\(raw)"] { return cached }
+        if origin == "library" {
+            var request = MusicLibraryRequest<MKArtist>()
+            request.filter(matching: \.id, equalTo: MusicItemID(raw))
+            return try await request.response().items.first
+        }
+        var request = MusicCatalogResourceRequest<MKArtist>(
+            matching: \.id, equalTo: MusicItemID(raw))
+        return try await request.response().items.first
+    }
+
+    private func fetchPlaylist(origin: String, raw: String) async throws -> MKPlaylist? {
+        if let cached = playlistsByID["\(origin):\(raw)"] { return cached }
+        if origin == "library" {
+            var request = MusicLibraryRequest<MKPlaylist>()
+            request.filter(matching: \.id, equalTo: MusicItemID(raw))
+            return try await request.response().items.first
+        }
+        var request = MusicCatalogResourceRequest<MKPlaylist>(
+            matching: \.id, equalTo: MusicItemID(raw))
+        return try await request.response().items.first
+    }
+    #endif
+
+    /// iTunes lookup 兜底（美区优先，依次 TW/HK/CN/JP/SG）。
+    private static func iTunesLookupArtwork(id: String, size: Int) async -> URL? {
+        guard id.allSatisfy(\.isNumber) else { return nil }
+        struct Response: Decodable {
+            struct Item: Decodable { let artworkUrl100: String? }
+            let results: [Item]
+        }
+        for country in ["US", "TW", "HK", "CN", "JP", "SG"] {
+            var components = URLComponents(string: "https://itunes.apple.com/lookup")
+            components?.queryItems = [
+                URLQueryItem(name: "id", value: id),
+                URLQueryItem(name: "country", value: country),
+            ]
+            guard let url = components?.url,
+                  let (data, response) = try? await URLSession.shared.data(from: url),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let decoded = try? JSONDecoder().decode(Response.self, from: data),
+                  let artwork = decoded.results.first?.artworkUrl100,
+                  let artworkURL = URL(string: artwork) else { continue }
+            return resizedArtworkURL(artworkURL, size: size)
+        }
+        return nil
     }
 
     /// 播放一首 Apple Music 歌（系统播放器）。返回是否真正开始播。
