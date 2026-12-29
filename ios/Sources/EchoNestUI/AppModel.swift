@@ -235,9 +235,40 @@ public final class AppModel: ObservableObject {
         guard LyricsTranslator.needsTranslation(lines: missing) else {
             return
         }
+        // 播放即触发源译文快取（网易云/QQ 并行），不等整首匹配
+        // 队列串行搜八源；当前行附近优先机翻，先出看得见的译文。
+        let trackSnapshot = currentTrack
+        let lyricsSnapshot = lyrics
+        let activeIndex = lyrics.activeLineIndex(
+            at: position + lyricsTimeOffset) ?? 0
+        let orderedMissing = missing.sorted { a, b in
+            let ia = lines.firstIndex(of: a) ?? 0
+            let ib = lines.firstIndex(of: b) ?? 0
+            return abs(ia - activeIndex) < abs(ib - activeIndex)
+        }
         translationTask = Task { [weak self] in
+            if native.isEmpty, let trackSnapshot {
+                if let raw = await OnlineMetadataService()
+                    .fastTranslatedLyrics(
+                        title: trackSnapshot.title,
+                        artist: trackSnapshot.artist,
+                        album: trackSnapshot.album,
+                        duration: trackSnapshot.durationSeconds.map(Double.init)),
+                   let self, !Task.isCancelled,
+                   self.translationFingerprint == fingerprint,
+                   self.lyricsTranslationEnabled {
+                    let fast = LyricsTranslator.nativeMap(
+                        for: lyricsSnapshot.withTranslatedRawText(raw))
+                    if !fast.isEmpty {
+                        var merged = fast
+                        for (k, v) in self.translatedLyricLines { merged[k] = v }
+                        self.translatedLyricLines = merged
+                        self.lyricsStage.applyTranslations(merged, enabled: true)
+                    }
+                }
+            }
             let map = await LyricsTranslator.translate(
-                lines: missing,
+                lines: orderedMissing,
                 onPartial: { partial in
                     Task { @MainActor [weak self] in
                         guard let self,
@@ -2963,6 +2994,13 @@ public final class AppModel: ObservableObject {
         errorMessage = nil
         publishNowPlaying()
         Task { await loadArtworkAndLyrics(track, generation: generation) }
+        // 预热：当前歌立刻匹配（不等批量队列），下一首提前排队，
+        // 切歌时歌词/译文/封面已缓存。
+        Task { [weak self] in _ = await self?.autoMatch(track) }
+        if let next = queue.indices.contains(queueIndex + 1)
+            ? queue[queueIndex + 1] : nil {
+            scheduleAutoMatch([next])
+        }
         if track.sourceID.hasPrefix("appleMusic:") {
             await playAppleMusic(track, startAt: startAt, generation: generation)
             return

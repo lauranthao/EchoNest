@@ -3659,21 +3659,23 @@ struct ArtistDetailView: View {
     }
 
 
-    /// Apple Music 式歌手大图头：全幅照片、底部渐变、左下大标题、播放/随机胶囊。
+    /// Apple Music 歌手页头（照参考图）：全屏大图、名字居中、
+    /// 大圆形播放键、左右 i 与星标。
     private func artistHeader(pageWidth: CGFloat) -> some View {
-        let height = min(max(pageWidth * 1.08, 400), 540)
-        return ZStack(alignment: .bottomLeading) {
+        let height = min(max(pageWidth * 1.15, 440), 580)
+        return ZStack(alignment: .bottom) {
             if loading && !hasContent {
                 DetailSkeletonBlock(cornerRadius: 0)
             } else {
                 ArtistCoverView(model: model, artist: artist, cornerRadius: 0)
             }
-            LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.72)],
+            LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.75)],
                            startPoint: .center, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 10) {
                 Text(artist.name)
-                    .font(.largeTitle.weight(.bold)).foregroundStyle(.white)
-                    .lineLimit(2)
+                    .font(.system(size: 40, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center).lineLimit(2)
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -3686,13 +3688,50 @@ struct ArtistDetailView: View {
                     Text(metadata).font(.subheadline.weight(.medium))
                         .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
                 }
-                artistActions(horizontalPadding: 0)
-                    .padding(.top, 10)
-                    .environment(\.colorScheme, .dark)
+                HStack(spacing: 28) {
+                    Button { showInfo = true } label: {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 26))
+                            .frame(width: 48, height: 48)
+                            .background(.white.opacity(0.18), in: Circle())
+                    }
+                    .accessibilityLabel("歌手信息")
+                    Button {
+                        echoHaptic()
+                        Task {
+                            if let first = topTracks.first {
+                                await model.play(first, in: topTracks)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 72, height: 72)
+                            .background(.white, in: Circle())
+                            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+                    }
+                    .disabled(topTracks.isEmpty)
+                    .accessibilityLabel("播放热门单曲")
+                    Button {
+                        echoHaptic(); model.toggleFavorite(artist: artist)
+                    } label: {
+                        Image(systemName: model.isFavorite(artist: artist)
+                              ? "star.fill" : "star")
+                            .font(.system(size: 24))
+                            .frame(width: 48, height: 48)
+                            .background(.white.opacity(0.18), in: Circle())
+                    }
+                    .accessibilityLabel(model.isFavorite(artist: artist)
+                                        ? "取消收藏歌手" : "收藏歌手")
+                }
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 26)
+            .frame(maxWidth: .infinity)
         }
         .frame(width: pageWidth, height: height)
         .clipped()
@@ -3805,7 +3844,7 @@ struct ArtistDetailView: View {
             NavigationLink(value: EchoDestination.album(album)) {
                 HStack(spacing: 16) {
                     AlbumCoverView(model: model, album: album, cornerRadius: 10)
-                        .frame(width: 100, height: 100)
+                        .frame(width: 140, height: 140)
                         .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
                     VStack(alignment: .leading, spacing: 4) {
                         if let year = album.year {
@@ -3823,7 +3862,7 @@ struct ArtistDetailView: View {
                         .font(.body.weight(.semibold)).foregroundStyle(.tertiary)
                 }
                 .padding(.horizontal, 20)
-                .frame(minHeight: 100)
+                .frame(minHeight: 140)
                 .contentShape(Rectangle())
             }
             .buttonStyle(DetailPressButtonStyle())
@@ -3839,11 +3878,17 @@ struct ArtistDetailView: View {
             VStack(spacing: 0) {
                 ForEach(Array(topTracks.prefix(5).enumerated()),
                         id: \.element.id) { index, track in
-                    TrackRow(model: model, track: track,
-                             isCurrent: track.id == model.currentTrack?.id,
-                             secondaryOverride: track.album ?? artist.name,
-                             detailStyle: true) {
-                        Task { await model.play(track, in: topTracks) }
+                    HStack(spacing: 4) {
+                        Text("\(index + 1)")
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28)
+                        TrackRow(model: model, track: track,
+                                 isCurrent: track.id == model.currentTrack?.id,
+                                 secondaryOverride: track.album ?? artist.name,
+                                 detailStyle: true) {
+                            Task { await model.play(track, in: topTracks) }
+                        }
                     }
                     if index < min(5, topTracks.count) - 1 {
                         Divider().padding(.leading, 60)

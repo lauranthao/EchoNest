@@ -28,9 +28,116 @@ actor MotionArtworkService {
 
     func motionURL(for track: Track) async -> URL? {
         guard track.sourceID.hasPrefix("appleMusic:") else { return nil }
-        guard let albumID = await catalogAlbumID(for: track) else { return nil }
+        // 资料库 albumID 是本地数字 id 不是目录 id，旧版直接拿去
+        // amp-api 必 404 还缓存无动态版。逐个候选试，404 换下一个。
+        for albumID in await catalogAlbumIDs(for: track) {
+            if let url = await motionURL(albumID: albumID) { return url }
+        }
+        return nil
+    }
+
+    private func catalogAlbumIDs(for track: Track) async -> [String] {
+        var ids: [String] = []
+        if let searched = await iTunesSearchAlbumID(
+            artist: track.artist, album: track.album ?? track.title) {
+            ids.append(searched)
+        }
+        if let albumID = track.albumID,
+           let raw = albumID.split(separator: ":").last,
+           raw.allSatisfy(\.isNumber), !ids.contains(String(raw)) {
+            ids.append(String(raw))
+        }
+        return ids
+    }
+
+    /// Apple Music 真实档位（amp-api audioTraits，实测 Blinding
+    /// Lights 返回 atmos/lossless/lossy-stereo/spatial）。
+    func audioTraitsText(for track: Track) async -> String? {
+        guard track.sourceID.hasPrefix("appleMusic:") else { return nil }
+        var songIDs: [String] = []
+        let parts = track.sourceTrackID.split(separator: ":").map(String.init)
+        if parts.count == 2, parts[0] == "catalog" { songIDs.append(parts[1]) }
+        if let searched = await iTunesSearchSongID(
+            artist: track.artist, title: track.title),
+           !songIDs.contains(searched) { songIDs.append(searched) }
+        for songID in songIDs {
+            if let traits = await fetchAudioTraits(songID: songID) {
+                var parts = ["Apple Music"]
+                if traits.contains("atmos") || traits.contains("spatial") {
+                    parts.append("杜比全景声可用")
+                }
+                if traits.contains("hi-res-lossless") {
+                    parts.append("高解析无损可用")
+                } else if traits.contains("lossless") {
+                    parts.append("无损可用")
+                }
+                if parts.count == 1 { parts.append("AAC") }
+                return parts.joined(separator: " · ")
+            }
+        }
+        return nil
+    }
+
+    private func iTunesSearchSongID(artist: String, title: String) async -> String? {
+        struct Item: Decodable { let trackId: Int?; let trackName: String?
+            let artistName: String? }
+        struct Response: Decodable { let results: [Item] }
+        for country in ["US", "TW", "HK"] {
+            var c = URLComponents(string: "https://itunes.apple.com/search")
+            c?.queryItems = [URLQueryItem(name: "term", value: "\(artist) \(title)"),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "10"),
+                URLQueryItem(name: "country", value: country)]
+            guard let url = c?.url,
+                  let (data, resp) = try? await URLSession.shared.data(from: url),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let decoded = try? JSONDecoder().decode(Response.self, from: data)
+            else { continue }
+            for item in decoded.results {
+                if let id = item.trackId,
+                   Self.simplified(item.trackName ?? "") == Self.simplified(title),
+                   Self.simplified(item.artistName ?? "") == Self.simplified(artist) {
+                    return String(id)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func fetchAudioTraits(songID: String) async -> [String]? {
+        for attempt in 0..<2 {
+            guard let token = await webToken(forceRefresh: attempt > 0)
+            else { return nil }
+            for storefront in ["us", "tw", "hk"] {
+                guard let url = URL(string:
+                    "https://amp-api.music.apple.com/v1/catalog/"
+                    + "\(storefront)/songs/\(songID)") else { continue }
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+                req.timeoutInterval = 12
+                guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                      let http = resp as? HTTPURLResponse else { continue }
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    self.token = nil; tokenExpiry = .distantPast; break
+                }
+                guard (200..<300).contains(http.statusCode),
+                      let root = try? JSONSerialization.jsonObject(with: data)
+                        as? [String: Any],
+                      let attrs = (root["data"] as? [[String: Any]])?.first?["attributes"]
+                        as? [String: Any],
+                      let traits = attrs["audioTraits"] as? [String]
+                else { continue }
+                return traits
+            }
+        }
+        return nil
+    }
+
+    private func motionURL(albumID: String) async -> URL? {
         if let hit = cache[albumID] {
-            let ttl: TimeInterval = hit.url == nil ? 24 * 3600 : 30 * 24 * 3600
+            let ttl: TimeInterval = hit.url == nil ? 3600 : 30 * 24 * 3600
             if Date().timeIntervalSince(hit.at) < ttl { return hit.url }
         }
         if let running = inFlight[albumID] { return await running.value }

@@ -267,7 +267,7 @@ extension AppModel {
     private nonisolated static var rowQualityCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory,
                                  in: .userDomainMask).first?
-            .appendingPathComponent("row-quality-v54.json")
+            .appendingPathComponent("row-quality-v55.json")
     }
 
     private func loadRowQualityCache() {
@@ -302,6 +302,10 @@ extension AppModel {
 
     private func probeQualityText(for track: Track) async -> String? {
         if track.sourceID.hasPrefix("appleMusic:") {
+            // MusicKit audioVariants 自签常为空，amp-api audioTraits
+            // 实测有真实档位，优先它。
+            if let text = await MotionArtworkService.shared
+                .audioTraitsText(for: track) { return text }
             if let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource {
                 let text = await source.qualityText(
@@ -598,7 +602,7 @@ extension AppModel {
              || (matched.auto && matched.lyricsTranslationText == nil
                  && matched.lyricsText != nil)) { return false }
         let duration = durationOverride ?? track.durationSeconds.map(Double.init)
-        let fingerprint = "v54-cover|\(query.artist)|\(query.title)|\(track.album ?? "")|\(duration.map { Int($0.rounded()) } ?? -1)"
+        let fingerprint = "v55-cover|\(query.artist)|\(query.title)|\(track.album ?? "")|\(duration.map { Int($0.rounded()) } ?? -1)"
         if MatchedMetadataStore.shared.recentlyAttempted(
             trackID: track.id, fingerprint: fingerprint) { return false }
         MatchedMetadataStore.shared.recordAttempt(

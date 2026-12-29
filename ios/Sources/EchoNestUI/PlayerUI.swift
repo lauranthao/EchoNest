@@ -2134,8 +2134,6 @@ struct LyricsPage: View {
                     echoHaptic()
                     onControlsInteract?()
                 }
-                .opacity(controlsVisible ? 1 : 0)
-                .allowsHitTesting(controlsVisible)
             }
             if model.lyrics?.lines.isEmpty == false {
                 toolbarButton("translate",
@@ -2146,8 +2144,6 @@ struct LyricsPage: View {
                     echoHaptic()
                     onControlsInteract?()
                 }
-                .opacity(controlsVisible ? 1 : 0)
-                .allowsHitTesting(controlsVisible)
             }
             if let onToggleFullscreen {
                 toolbarButton(isFullscreen
