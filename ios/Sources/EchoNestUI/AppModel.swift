@@ -2090,47 +2090,78 @@ public final class AppModel: ObservableObject {
             cacheKey: key, size: size, forceRetry: forceRetry)
     }
 
+    /// 专辑封面统一入口（列表/详情/歌手页都走这里）：
+    /// 本地/云盘先借同专辑歌曲的封面，服务器/Apple Music 用
+    /// 自带封面，都没有再全网按专辑名+歌手严判补图并缓存。
     public func coverData(for album: Album, size: Int = 300) async -> Data? {
+        let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
+                                fallbackID: album.sourceAlbumID, kind: "album",
+                                size: size,
+                                identity: "\(album.title)|\(album.artist)")
+        if let cached = await coverCache.data(forKey: key) { return cached }
         if album.sourceID == localSource.id {
             if let track = localTracks.first(where: {
                 Self.simplifiedNormalized($0.artist)
                     == Self.simplifiedNormalized(album.artist)
                     && Self.simplifiedNormalized($0.album ?? "未知专辑")
                         == Self.simplifiedNormalized(album.title)
-            }) {
-                return await coverData(for: track, size: size)
+            }), let data = await coverData(for: track, size: size) {
+                coverCache.store(data, forKey: key)
+                return data
             }
-            return nil
+        } else if Self.isCloudSourceID(album.sourceID) {
+            if let track = cloudTracks.first(where: {
+                $0.sourceID == album.sourceID
+                    && Self.simplifiedNormalized($0.artist)
+                        == Self.simplifiedNormalized(album.artist)
+                    && Self.simplifiedNormalized($0.album ?? "云盘")
+                        == Self.simplifiedNormalized(album.title)
+            }), let data = await coverData(for: track, size: size) {
+                coverCache.store(data, forKey: key)
+                return data
+            }
+        } else {
+            let candidates: [String?] = Self.isAppleMusicSourceID(album.sourceID)
+                ? (album.coverArtID?.hasPrefix("http") == true
+                    ? [album.coverArtID]
+                    : [album.coverArtID, "am-album:\(album.sourceAlbumID)"])
+                : (album.coverArtID?.isEmpty == false
+                    ? [album.coverArtID] : [album.sourceAlbumID])
+            if let data = await coverData(sourceID: album.sourceID,
+                                          candidates: candidates,
+                                          cacheKey: key, size: size) {
+                return data
+            }
+            if Self.isAppleMusicSourceID(album.sourceID),
+               let data = await appleMusicITunesCover(
+                title: album.title, artist: album.artist, album: album.title,
+                albumOnly: true, cacheKey: key, size: size) {
+                return data
+            }
         }
-        if Self.isCloudSourceID(album.sourceID),
-           let track = cloudTracks.first(where: {
-               $0.sourceID == album.sourceID
-                   && Self.simplifiedNormalized($0.artist)
-                       == Self.simplifiedNormalized(album.artist)
-                   && Self.simplifiedNormalized($0.album ?? "云盘")
-                       == Self.simplifiedNormalized(album.title)
-           }) {
-            return await coverData(for: track, size: size)
-        }
-        let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
-                                fallbackID: album.sourceAlbumID, kind: "album",
-                                size: size,
-                                identity: "\(album.title)|\(album.artist)")
-        let candidates: [String?] = Self.isAppleMusicSourceID(album.sourceID)
-            ? (album.coverArtID?.hasPrefix("http") == true
-                ? [album.coverArtID]
-                : [album.coverArtID, "am-album:\(album.sourceAlbumID)"])
-            : (album.coverArtID?.isEmpty == false
-                ? [album.coverArtID] : [album.sourceAlbumID])
-        if let data = await coverData(sourceID: album.sourceID,
-                                      candidates: candidates,
-                                      cacheKey: key, size: size) {
+        // 自带封面没有/失效：全网补（专辑名+歌手严判，见
+        // OnlineMetadataService.albumArtworkURL）。单独负缓存
+        // key + 单飞，列表滚动不反复全网搜同一张专辑。
+        let webKey = key + "|web62"
+        if await coverCache.isNegativeCached(forKey: webKey) { return nil }
+        if let existing = coverInFlight[webKey] { return await existing.value }
+        let task = Task<Data?, Never> {
+            guard let url = await OnlineMetadataService()
+                .albumArtworkURL(album: album.title, artist: album.artist),
+                  let (data, response) = try? await SecureURLSession.shared
+                    .data(from: url),
+                  (response as? HTTPURLResponse).map(
+                    { (200..<300).contains($0.statusCode) }) ?? false,
+                  data.count > 100, data.count < 5_000_000,
+                  Self.isImageData(data) else { return nil }
             return data
         }
-        guard Self.isAppleMusicSourceID(album.sourceID) else { return nil }
-        return await appleMusicITunesCover(
-            title: album.title, artist: album.artist, album: album.title,
-            albumOnly: true, cacheKey: key, size: size)
+        coverInFlight[webKey] = task
+        let data = await task.value
+        coverInFlight[webKey] = nil
+        if let data { coverCache.store(data, forKey: key) }
+        else { coverCache.storeNegative(forKey: webKey) }
+        return data
     }
 
     public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {

@@ -567,7 +567,9 @@ struct MatchSongView: View {
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(candidate.title).lineLimit(1)
-                                Text("\(candidate.artist) · \(candidate.album ?? "")")
+                                Text(candidate.artist
+                                     + (candidate.album.map { " · \($0)" }
+                                        ?? ""))
                                     .font(.caption).foregroundStyle(.secondary)
                                     .lineLimit(1)
                                 Text(candidate.source.displayName
@@ -600,7 +602,8 @@ struct MatchSongView: View {
             do {
                 candidates = try await OnlineMetadataService().searchCandidates(
                     title: queryTitle, artist: queryArtist,
-                    duration: track.durationSeconds.map(Double.init))
+                    duration: track.durationSeconds.map(Double.init),
+                    album: track.album)
                 if candidates.isEmpty { message = "没找到候选" }
             } catch {
                 message = "搜索失败，检查网络再试"

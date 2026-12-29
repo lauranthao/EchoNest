@@ -713,18 +713,27 @@ extension AppModel {
                let url = cover.artworkURL {
                 coverImageData = await downloadCover(url)
             }
-        } else if let url = candidate.artworkURL {
-            coverImageData = await downloadCover(url)
+        } else {
+            // 手动选的候选没封面（LRCLIB 等）或封面下载失败：
+            // 按候选歌名+歌手+专辑+时长全网找同歌封面补上。
+            if let url = candidate.artworkURL {
+                coverImageData = await downloadCover(url)
+            }
             if coverImageData == nil,
                let candidates = try? await service.searchCandidates(
                     title: candidate.title, artist: candidate.artist,
-                    duration: candidate.durationSeconds, album: track.album),
-               let cover = OnlineMetadataService.coverCandidate(
-                    title: candidate.title, artist: candidate.artist,
-                    duration: candidate.durationSeconds, album: track.album,
-                    from: candidates),
-               let url = cover.artworkURL {
-                coverImageData = await downloadCover(url)
+                    duration: candidate.durationSeconds,
+                    album: candidate.album ?? track.album) {
+                let cover = OnlineMetadataService.coverCandidate(
+                        title: candidate.title, artist: candidate.artist,
+                        duration: candidate.durationSeconds,
+                        album: candidate.album ?? track.album,
+                        from: candidates)
+                    ?? OnlineMetadataService.artworkDonor(
+                        for: candidate, from: candidates)
+                if let url = cover?.artworkURL {
+                    coverImageData = await downloadCover(url)
+                }
             }
         }
         var coverFile: String? = existing?.coverFile
