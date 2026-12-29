@@ -30,6 +30,11 @@ final class MelismaLyricsBridge: ObservableObject {
     @Published private(set) var hasDocument = false
     /// 当前文档是否逐字扫光（真实逐字或行级拆字后为 true）。
     @Published private(set) var isWordTimed = false
+    /// 歌词翻译开关与译文（原文行 -> 译文），舞台配置与文档层都用。
+    @Published private(set) var showsTranslation = true
+    private var translationMap: [String: String] = [:]
+    private var lastDocument: MelismaModel.LyricsDocument?
+    private var lastDuration: Double = 0
 
     private var lyricsGeneration = 0
     private var artworkGeneration = 0
@@ -49,11 +54,14 @@ final class MelismaLyricsBridge: ObservableObject {
         lastPlaying = playing
         lastRate = rate
         lastOffset = offset
+        lastDuration = duration
+        translationMap = [:]
         lyricsGeneration += 1
         let generation = lyricsGeneration
         parseTask?.cancel()
         guard let lyrics, let text = Self.parseText(for: lyrics) else {
             controller.clear(time: max(0, position + offset), playing: playing)
+            lastDocument = nil
             hasDocument = false
             isWordTimed = false
             return
@@ -68,6 +76,7 @@ final class MelismaLyricsBridge: ObservableObject {
                 self.controller.clear(
                     time: max(0, self.lastPosition + self.lastOffset),
                     playing: self.lastPlaying)
+                self.lastDocument = nil
                 self.hasDocument = false
                 self.isWordTimed = false
                 return
@@ -75,7 +84,9 @@ final class MelismaLyricsBridge: ObservableObject {
             let time = max(0, self.lastPosition + self.lastOffset)
             // 行级源（普通 LRC / LRCLIB / Jellyfin 等）整排一起亮：
             // 装入前按行时长拆字扫光；带真实逐字时间的行原样保留。
-            let document = Self.wordSwept(result.document)
+            let document = Self.applyingTranslations(
+                Self.wordSwept(result.document), map: self.translationMap)
+            self.lastDocument = document
             self.controller.install(
                 document: document,
                 mediaDuration: duration > 0 ? duration : nil,
@@ -109,6 +120,45 @@ final class MelismaLyricsBridge: ObservableObject {
 
     func follow() {
         controller.followCurrentLyrics()
+    }
+
+    /// 译文到达/开关变化：挂到每行 translation 层（原文下小字），
+    /// 逐字扫光不动；源自带译文的行不覆盖。关开关只藏不删。
+    func applyTranslations(_ map: [String: String], enabled: Bool) {
+        showsTranslation = enabled
+        translationMap = map
+        guard var document = lastDocument else { return }
+        document = Self.applyingTranslations(document, map: map)
+        lastDocument = document
+        let time = max(0, lastPosition + lastOffset)
+        controller.install(
+            document: document,
+            mediaDuration: lastDuration > 0 ? lastDuration : nil,
+            time: time, playing: lastPlaying)
+        controller.synchronize(
+            time: time, playing: lastPlaying,
+            rate: lastRate > 0 ? lastRate : 1, seek: true)
+    }
+
+    nonisolated static func applyingTranslations(
+        _ document: MelismaModel.LyricsDocument,
+        map: [String: String]
+    ) -> MelismaModel.LyricsDocument {
+        guard !map.isEmpty else { return document }
+        var document = document
+        for index in document.groups.indices {
+            let line = document.groups[index].main
+            let key = line.text.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            guard line.translations.isEmpty,
+                  let translated = map[key], !translated.isEmpty
+            else { continue }
+            document.groups[index].main.translations = [
+                MelismaModel.LyricTextLayer(
+                    language: "", text: translated)
+            ]
+        }
+        return document
     }
 
     /// 封面数据变更时后台解码成舞台背景图（缩到 512，流体背景够用）。
@@ -300,6 +350,7 @@ struct EchoFullscreenStageView: View {
         config.effects.highlightMode = .smooth
         config.effects.topEdgeFadeFraction = 0.06
         config.effects.bottomEdgeFadeFraction = controlsVisible ? 0.20 : 0.08
+        config.content.showsTranslation = bridge.showsTranslation
         config.behavior.interaction.browseResumeDelay = autoScroll ? 3 : nil
         config.behavior.outro.autoHide = false
         return config

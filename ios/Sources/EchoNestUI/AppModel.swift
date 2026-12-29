@@ -53,7 +53,19 @@ public final class AppModel: ObservableObject {
             lyricsStage.setDuration(newValue)
         }
     }
-    @Published public private(set) var currentTrack: Track?
+    @Published public private(set) var currentTrack: Track? {
+        didSet {
+            if oldValue?.id != currentTrack?.id {
+                updateCurrentQuality()
+            }
+        }
+    }
+    /// 当前歌曲真实音质（实际流/文件参数探测，拿不到为 nil 不虚标）。
+    @Published public private(set) var currentQualityText: String?
+    var qualityTask: Task<Void, Never>?
+    /// 行音质缓存（本地/已下载真探测结果），列表行同步读。
+    @Published public private(set) var rowQualityCache: [String: String] = [:]
+    var rowQualityInFlight: Set<String> = []
     @Published public private(set) var isPlaying = false {
         didSet { syncLyricsStage() }
     }
@@ -165,6 +177,52 @@ public final class AppModel: ObservableObject {
                 lyrics, position: position, playing: lyricsStagePlaying,
                 rate: lyricsStageRate, offset: lyricsTimeOffset,
                 duration: duration)
+            refreshLyricsTranslation()
+        }
+    }
+    /// 歌词翻译开关（播放页/设置共用，默认开）。
+    @Published public var lyricsTranslationEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(
+                lyricsTranslationEnabled, forKey: Self.lyricsTranslationKey)
+            refreshLyricsTranslation()
+        }
+    }
+    /// 当前歌词译文（原文行 -> 译文），静态歌词列表用。
+    @Published public private(set) var translatedLyricLines: [String: String] = [:]
+    private var translationTask: Task<Void, Never>?
+    private var translationFingerprint = ""
+
+    /// 歌词/开关变化时取译文：失败静默，原文照常显示。
+    private func refreshLyricsTranslation() {
+        translationTask?.cancel()
+        guard lyricsTranslationEnabled else {
+            lyricsStage.applyTranslations(
+                translatedLyricLines, enabled: false)
+            return
+        }
+        guard let lyrics, !lyrics.lines.isEmpty else {
+            translatedLyricLines = [:]
+            translationFingerprint = ""
+            return
+        }
+        let lines = lyrics.lines.map(\.text)
+        let fingerprint = lines.joined(separator: "\n")
+        if fingerprint == translationFingerprint,
+           !translatedLyricLines.isEmpty {
+            lyricsStage.applyTranslations(
+                translatedLyricLines, enabled: true)
+            return
+        }
+        translationFingerprint = fingerprint
+        translatedLyricLines = [:]
+        translationTask = Task { [weak self] in
+            let map = await LyricsTranslator.translate(lines: lines)
+            guard let self, !Task.isCancelled,
+                  self.translationFingerprint == fingerprint,
+                  self.lyricsTranslationEnabled else { return }
+            self.translatedLyricLines = map
+            self.lyricsStage.applyTranslations(map, enabled: true)
         }
     }
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
@@ -271,6 +329,7 @@ public final class AppModel: ObservableObject {
     private static let favoriteAlbumsKey = "echonest.favoriteAlbumIDs"
     private static let favoriteArtistsKey = "echonest.favoriteArtistIDs"
     private static let lyricsOffsetKey = "echonest.lyricsTimeOffset"
+    private static let lyricsTranslationKey = "echonest.lyricsTranslation"
 
     private let credentialStore = SubsonicCredentialStore()
     public let localSource = LocalMusicSource()
@@ -357,7 +416,7 @@ public final class AppModel: ObservableObject {
     /// 下载队列：排队逐首下，不静默吞掉后点的。
     private var downloadQueue: [Track] = []
     /// 下载映射 track.id -> 本地 sourceTrackID（判已下载按这个，不按歌名）。
-    private var downloadMap: [String: String] = [:]
+    var downloadMap: [String: String] = [:]
     /// 封面两级缓存（内存+磁盘 Caches），重启后列表封面直接读盘。
     private let coverCache = CoverCache()
     private let audioCache: AudioCache
@@ -397,6 +456,8 @@ public final class AppModel: ObservableObject {
         favoriteAlbumIDs = Set(defaults.stringArray(forKey: Self.favoriteAlbumsKey) ?? [])
         favoriteArtistIDs = Set(defaults.stringArray(forKey: Self.favoriteArtistsKey) ?? [])
         lyricsTimeOffset = defaults.double(forKey: Self.lyricsOffsetKey)
+        lyricsTranslationEnabled = defaults.object(
+            forKey: Self.lyricsTranslationKey) as? Bool ?? true
         if let data = defaults.data(forKey: "echonest.eq"),
            let saved = try? JSONDecoder().decode(EQSettings.self, from: data) { eqSettings = saved }
         crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
@@ -418,7 +479,7 @@ public final class AppModel: ObservableObject {
     public var hasServer: Bool { !serverSources.isEmpty }
 
     /// 按 sourceID 找对应服务器源（收藏/最近/队列里的歌带服务器身份）。
-    private func serverSource(forSourceID sourceID: String) -> (any ServerMusicSource)? {
+    func serverSource(forSourceID sourceID: String) -> (any ServerMusicSource)? {
         guard let account = serverAccounts.first(where: { $0.sourceID == sourceID })
         else { return nil }
         return serverSources[account.id]
@@ -1239,7 +1300,7 @@ public final class AppModel: ObservableObject {
         await cloudSources[accountID]?.track(for: entry)
     }
 
-    private func cloudSource(for track: Track) -> (any CloudMusicSource)? {
+    func cloudSource(for track: Track) -> (any CloudMusicSource)? {
         cloudSources.values.first { $0.id == track.sourceID }
     }
 

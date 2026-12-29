@@ -1360,6 +1360,13 @@ public struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开歌手页：\(track.artist)")
+            if model.currentTrack?.id == track.id,
+               let quality = model.currentQualityText {
+                Text(quality)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.5))
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2120,6 +2127,18 @@ struct LyricsPage: View {
                 .opacity(controlsVisible ? 1 : 0)
                 .allowsHitTesting(controlsVisible)
             }
+            if model.lyrics?.lines.isEmpty == false {
+                toolbarButton("translate",
+                              model.lyricsTranslationEnabled
+                                  ? "关闭歌词翻译" : "开启歌词翻译",
+                              selected: model.lyricsTranslationEnabled) {
+                    model.lyricsTranslationEnabled.toggle()
+                    echoHaptic()
+                    onControlsInteract?()
+                }
+                .opacity(controlsVisible ? 1 : 0)
+                .allowsHitTesting(controlsVisible)
+            }
             if let onToggleFullscreen {
                 toolbarButton(isFullscreen
                               ? "arrow.down.right.and.arrow.up.left"
@@ -2264,6 +2283,11 @@ struct LyricsPage: View {
                         ForEach(lines, id: \.offset) { item in
                             LyricRowView(
                                 text: item.element.text,
+                                translation: model.lyricsTranslationEnabled
+                                    ? model.translatedLyricLines[
+                                        item.element.text.trimmingCharacters(
+                                            in: .whitespacesAndNewlines)]
+                                    : nil,
                                 isActive: item.offset == active,
                                 distance: item.offset - (active ?? 0),
                                 isBrowsing: browsing || !synced,
@@ -2387,6 +2411,7 @@ struct LyricsPage: View {
 /// 手动浏览全行 0.72 无模糊。Equatable 让播放 tick 只重绘变化的行。
 private struct LyricRowView: View, Equatable {
     let text: String
+    var translation: String? = nil
     let isActive: Bool
     let distance: Int
     let isBrowsing: Bool
@@ -2399,7 +2424,8 @@ private struct LyricRowView: View, Equatable {
     @Environment(\.colorSchemeContrast) private var contrast
 
     static func == (lhs: LyricRowView, rhs: LyricRowView) -> Bool {
-        lhs.text == rhs.text && lhs.isActive == rhs.isActive
+        lhs.text == rhs.text && lhs.translation == rhs.translation
+            && lhs.isActive == rhs.isActive
             && lhs.visualDistance == rhs.visualDistance
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget
@@ -2437,7 +2463,8 @@ private struct LyricRowView: View, Equatable {
     }
 
     private var label: some View {
-        Text(text.isEmpty ? "♪" : text)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text.isEmpty ? "♪" : text)
             .font(.system(size: fontSize, weight: .bold))
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -2456,7 +2483,17 @@ private struct LyricRowView: View, Equatable {
             .animation(reduceMotion ? nil
                        : .timingCurve(0.33, 0, 0.2, 0.1, duration: 0.12),
                        value: blur)
-            .contentShape(Rectangle())
+            if let translation, !translation.isEmpty {
+                Text(translation)
+                    .font(.system(size: fontSize * 0.55, weight: .medium))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .opacity(opacity)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }
 

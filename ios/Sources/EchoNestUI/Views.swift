@@ -1062,11 +1062,15 @@ struct TrackRow: View {
 
     private var secondaryText: String {
         if let secondaryOverride { return secondaryOverride }
+        var parts = [track.artist]
         if model.showsSourceNames,
            let source = model.sourceName(forSourceID: track.sourceID) {
-            return "\(track.artist) · \(source)"
+            parts.append(source)
         }
-        return track.artist
+        if let quality = model.rowQualityText(for: track) {
+            parts.append(quality)
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -5164,6 +5168,11 @@ struct SettingsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("播放") {
+                    Toggle(isOn: $model.lyricsTranslationEnabled) {
+                        Label("歌词翻译", systemImage: "translate")
+                    }
+                    Text("外文歌词译成简体中文，中文歌词译成英文，显示在原文下面。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     NavigationLink {
                         PlaybackSettingsView(model: model)
                     } label: {

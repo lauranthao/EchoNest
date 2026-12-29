@@ -668,6 +668,28 @@ public actor AppleMusicSource: ServerMusicSource {
         return nil
     }
 
+    /// Apple Music 音质文案：系统不给正在播的实际档位，只按歌曲
+    /// 可用变体如实标「无损可用/杜比全景声可用」，拿不到只标来源。
+    public func qualityText(sourceTrackID: String) async -> String {
+        #if canImport(MusicKit) && os(iOS)
+        if let song = songsByID[sourceTrackID] {
+            let variants = song.audioVariants ?? []
+            var parts = ["Apple Music"]
+            if variants.contains(.dolbyAtmos) {
+                parts.append("杜比全景声可用")
+            }
+            if variants.contains(.lossless) {
+                parts.append("无损可用")
+            }
+            if parts.count == 1, variants.contains(.lossyStereo) {
+                parts.append("AAC")
+            }
+            return parts.joined(separator: " · ")
+        }
+        #endif
+        return "Apple Music"
+    }
+
     /// 当前是否在用 MediaPlayer 播曲库歌（iTunes 兜底的 catalog
     /// 歌没有 MusicKit 对象，用 storeID 队列播，不走开发者令牌）。
     private static var usingMediaPlayer = false

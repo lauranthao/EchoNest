@@ -118,33 +118,191 @@ extension AppModel {
         }
     }
 
-    // 格式/采样率（真读文件）
+    // 真实音质：实际文件/流参数探测，拿不到就不标，绝不按扩展名虚标无损。
+
+    /// 歌曲信息页音质：本地/已下载读文件，服务器/云盘探实际流，
+    /// Apple Music 按系统可用变体如实标（不冒充正在播的档位）。
     public func audioFormatText(for track: Track) async -> String {
+        if let text = await probeQualityText(for: track) { return text }
+        // 探测不到只给容器格式名（文件名能确认的），不带无损字样。
         let ext = (track.sourceTrackID as NSString).pathExtension
         let info = AudioFormatInfo(fileExtension: ext)
-        var parts = [info.formatName]
-        if info.isLossless { parts.append("无损") }
-        if track.sourceID == localSource.id,
-           let url = try? await localSource.streamURL(for: track) {
-            #if canImport(AVFoundation)
-            let asset = AVURLAsset(url: url)
-            if let trackAsset = try? await asset.loadTracks(withMediaType: .audio).first,
-               let desc = try? await trackAsset.load(.formatDescriptions).first {
-                let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee
-                if let rate = asbd?.mSampleRate, rate > 0 {
-                    parts.append(String(format: "%.1f kHz", rate / 1000))
-                }
-                if let bits = asbd?.mBitsPerChannel, bits > 0 {
-                    parts.append("\(bits) bit")
-                }
-            }
-            if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64,
-               let dur = track.durationSeconds, dur > 0 {
-                parts.append("\(size * 8 / Int64(dur) / 1000) kbps")
-            }
-            #endif
+        return info.formatName
+    }
+
+    /// 播放页当前音质：切歌后探测实际播放来源。
+    func updateCurrentQuality() {
+        qualityTask?.cancel()
+        currentQualityText = nil
+        guard let track = currentTrack else { return }
+        qualityTask = Task { [weak self] in
+            guard let self else { return }
+            // 等直链/缓存就绪再探，远程流探测只读头部元数据。
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled,
+                  self.currentTrack?.id == track.id else { return }
+            let text = await self.probeQualityText(for: track)
+            guard !Task.isCancelled,
+                  self.currentTrack?.id == track.id else { return }
+            self.currentQualityText = text
         }
-        return parts.joined(separator: " · ")
+    }
+
+    /// 列表行音质徽标：本地/已下载真探测（缓存），其余只标文件名
+    /// 能确认的容器格式，不虚标采样率/无损。
+    public func rowQualityText(for track: Track) -> String? {
+        if let cached = rowQualityCache[track.id] { return cached }
+        if track.sourceID == localSource.id || isDownloaded(track) {
+            if !rowQualityInFlight.contains(track.id) {
+                rowQualityInFlight.insert(track.id)
+                Task { [weak self] in
+                    guard let self else { return }
+                    let text = await self.probeQualityText(for: track)
+                    self.rowQualityInFlight.remove(track.id)
+                    if let text { self.rowQualityCache[track.id] = text }
+                }
+            }
+            return nil
+        }
+        if track.sourceID.hasPrefix("appleMusic:") { return "Apple Music" }
+        let ext = (track.sourceTrackID as NSString).pathExtension
+            .lowercased()
+        let known = ["flac", "alac", "m4a", "aac", "mp3", "ogg", "opus",
+                     "wav", "aiff", "ape", "wma", "dsf", "dff", "mqa"]
+        return known.contains(ext) ? ext.uppercased() : nil
+    }
+
+    private func probeQualityText(for track: Track) async -> String? {
+        if track.sourceID.hasPrefix("appleMusic:") {
+            if let source = serverSource(forSourceID: track.sourceID)
+                as? AppleMusicSource {
+                return await source.qualityText(
+                    sourceTrackID: track.sourceTrackID)
+            }
+            return "Apple Music"
+        }
+        // 本地或已下载：读本地文件真实参数。
+        if track.sourceID == localSource.id || isDownloaded(track) {
+            let localTrack = track.sourceID == localSource.id
+                ? track
+                : localTracks.first {
+                    $0.sourceTrackID == downloadMap[track.id]
+                } ?? track
+            if let url = try? await localSource.streamURL(for: localTrack) {
+                let size = (try? FileManager.default
+                    .attributesOfItem(atPath: url.path))?[.size]
+                    as? NSNumber
+                return await Self.probeAssetQuality(
+                    url: url, headers: [:],
+                    fileSize: size?.int64Value,
+                    durationSeconds: track.durationSeconds)
+            }
+            return nil
+        }
+        // 服务器/云盘：实际流直链 + 鉴权头探头部参数。
+        let source: (any MusicSource)?
+        if Self.isCloudSourceID(track.sourceID) {
+            source = cloudSource(for: track)
+        } else {
+            source = serverSource(forSourceID: track.sourceID)
+        }
+        guard let source,
+              let url = try? await source.streamURL(for: track)
+        else { return nil }
+        if url.isFileURL {
+            return await Self.probeAssetQuality(
+                url: url, headers: [:], fileSize: nil,
+                durationSeconds: track.durationSeconds)
+        }
+        let headers = await source.streamHeaders(for: track)
+        return await Self.probeAssetQuality(
+            url: url, headers: headers, fileSize: nil,
+            durationSeconds: track.durationSeconds)
+    }
+
+    /// AVAsset 读真实编码/采样率/位深/声道/码率，拼显示文案。
+    private static func probeAssetQuality(
+        url: URL, headers: [String: String],
+        fileSize: Int64?, durationSeconds: Int?
+    ) async -> String? {
+        #if canImport(AVFoundation)
+        let options: [String: Any] = headers.isEmpty ? [:] : [
+            "AVURLAssetHTTPHeaderFieldsKey": headers
+        ]
+        let asset = AVURLAsset(url: url, options: options)
+        guard let audioTrack = try? await asset.loadTracks(
+                withMediaType: .audio).first,
+              let desc = try? await audioTrack.load(
+                .formatDescriptions).first
+        else { return nil }
+        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?
+            .pointee
+        let codec = Self.codecName(
+            formatID: asbd?.mFormatID ?? 0, url: url)
+        var parts: [String] = []
+        if let codec { parts.append(codec) }
+        if Self.losslessCodecs.contains(codec ?? "") {
+            parts.append("无损")
+        }
+        if let rate = asbd?.mSampleRate, rate > 0 {
+            parts.append(rate.truncatingRemainder(dividingBy: 1000) == 0
+                ? String(format: "%.0f kHz", rate / 1000)
+                : String(format: "%.1f kHz", rate / 1000))
+        }
+        if let bits = asbd?.mBitsPerChannel, bits > 0 {
+            parts.append("\(bits) bit")
+        }
+        if let channels = asbd?.mChannelsPerFrame, channels > 2 {
+            parts.append("\(channels) 声道")
+        }
+        var kbps: Int?
+        if let fileSize, let durationSeconds, durationSeconds > 0 {
+            kbps = Int(fileSize * 8 / Int64(durationSeconds) / 1000)
+        } else {
+            let estimated = (try? await audioTrack.load(
+                .estimatedDataRate)) ?? 0
+            if estimated > 0 { kbps = Int(estimated / 1000) }
+        }
+        if let kbps, kbps > 0 { parts.append("\(kbps) kbps") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        #else
+        return nil
+        #endif
+    }
+
+    private static let losslessCodecs: Set<String> = [
+        "FLAC", "ALAC", "WAV", "AIFF", "APE", "DSD"
+    ]
+
+    private static func codecName(formatID: UInt32, url: URL) -> String? {
+        func fourCC(_ string: String) -> UInt32 {
+            string.unicodeScalars.reduce(0) { ($0 << 8) + $1.value }
+        }
+        switch formatID {
+        case fourCC("alac"): return "ALAC"
+        case fourCC("flac"), fourCC("fLaC"): return "FLAC"
+        case fourCC("aac "), fourCC("mp4a"): return "AAC"
+        case fourCC(".mp3"), fourCC("mp3 "): return "MP3"
+        case fourCC("opus"): return "Opus"
+        case fourCC("vorb"): return "Vorbis"
+        case fourCC("lpcm"), fourCC("sowt"), fourCC("twos"),
+             fourCC("in24"), fourCC("in32"), fourCC("fl32"),
+             fourCC("fl64"):
+            return url.pathExtension.lowercased() == "aiff"
+                || url.pathExtension.lowercased() == "aif"
+                ? "AIFF" : "WAV"
+        case fourCC("ec-3"): return "杜比全景声"
+        case fourCC("ac-3"): return "杜比数字"
+        case fourCC("samr"): return "AMR"
+        case fourCC("WMA "): return "WMA"
+        default:
+            let ext = url.pathExtension.lowercased()
+            let known = ["flac": "FLAC", "m4a": "AAC", "aac": "AAC",
+                         "mp3": "MP3", "ogg": "Vorbis", "opus": "Opus",
+                         "wav": "WAV", "aiff": "AIFF", "ape": "APE",
+                         "wma": "WMA", "dsf": "DSD", "dff": "DSD"]
+            return known[ext]
+        }
     }
 
     // m3u 导出/导入
