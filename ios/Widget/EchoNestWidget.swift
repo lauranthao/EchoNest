@@ -54,6 +54,17 @@ private enum WidgetSharedData {
             hasData: false
         )
     }
+
+    /// 小组件图库预览用的示例数据：预览里显示正常内容而不是「暂无播放」。
+    static var sampleEntry: EchoNestEntry {
+        EchoNestEntry(
+            date: Date(),
+            title: "歌曲名",
+            artist: "歌手名",
+            isPlaying: true,
+            hasData: true
+        )
+    }
 }
 
 struct EchoNestEntry: TimelineEntry {
@@ -67,17 +78,15 @@ struct EchoNestEntry: TimelineEntry {
 
 struct EchoNestProvider: TimelineProvider {
     func placeholder(in context: Context) -> EchoNestEntry {
-        EchoNestEntry(
-            date: Date(),
-            title: "歌曲名",
-            artist: "歌手名",
-            isPlaying: true,
-            hasData: true
-        )
+        WidgetSharedData.sampleEntry
     }
 
     func getSnapshot(in context: Context,
                      completion: @escaping (EchoNestEntry) -> Void) {
+        if context.isPreview {
+            completion(WidgetSharedData.sampleEntry)
+            return
+        }
         completion(WidgetSharedData.currentEntry()
                    ?? WidgetSharedData.placeholderEntry)
     }
@@ -109,6 +118,12 @@ struct EchoNestWidgetEntryView: View {
         return entry.isPlaying ? "play.fill" : "pause.fill"
     }
 
+    /// 锁屏圆形小组件只有图标，VoiceOver 读这句。
+    private var accessibilityText: String {
+        guard entry.hasData else { return "EchoNest" }
+        return "\(statusText)，\(entry.title)\(entry.artist.isEmpty ? "" : "，\(entry.artist)")"
+    }
+
     var body: some View {
         widgetContent
             // iOS 17+ 桌面小组件必须通过 containerBackground 给背景，
@@ -120,6 +135,7 @@ struct EchoNestWidgetEntryView: View {
     private var widgetContent: some View {
         if family == .accessoryCircular {
             Image(systemName: statusIcon).font(.title3)
+                .accessibilityLabel(accessibilityText)
         } else if family == .accessoryInline {
             Label(entry.hasData ? entry.title : "EchoNest", systemImage: statusIcon)
         } else if family == .accessoryRectangular {
