@@ -140,6 +140,25 @@ extension AppModel {
         defaults?.set(dur, forKey: "echonest.widget.duration")
         defaults?.set(now.timeIntervalSince1970,
                       forKey: "echonest.widget.updatedAt")
+        // 第二通道：同一份数据再写共享容器文件。小组件先读 defaults、
+        // 读不到再读文件；容器拿不到（自签剥 App Group）时两条都断，
+        // 关于页「小组件诊断」会如实显示。
+        if let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.haostudio.echonest") {
+            let payload: [String: Any] = [
+                "title": currentTrack?.title ?? "",
+                "artist": currentTrack?.artist ?? "",
+                "isPlaying": isPlaying,
+                "position": pos,
+                "duration": dur,
+                "updatedAt": now.timeIntervalSince1970,
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                try? data.write(
+                    to: container.appendingPathComponent("widget-state.json"),
+                    options: .atomic)
+            }
+        }
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")
         #endif

@@ -112,6 +112,7 @@ struct AboutView: View {
     }
 
     @Environment(\.colorScheme) private var scheme
+    @State private var widgetDiag: [String] = []
 
     var body: some View {
         Form {
@@ -131,6 +132,17 @@ struct AboutView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
+            }
+            Section("小组件诊断") {
+                if widgetDiag.isEmpty {
+                    Text("检测中…").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    ForEach(widgetDiag, id: \.self) { line in
+                        Text(line).font(.footnote)
+                    }
+                }
+                Button("重新检测") { widgetDiag = Self.widgetDiagnostics() }
+                    .font(.footnote)
             }
             Section("链接") {
                 linkRow("官网", icon: "globe",
@@ -159,8 +171,58 @@ struct AboutView: View {
             }
         }
         .echoFormBackdrop()
+        .task { widgetDiag = Self.widgetDiagnostics() }
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 小组件共享通道自检：容器是否拿到、defaults 写后读回、
+    /// 共享文件在不在、最近一次发布时间。容器拿不到基本就是
+    /// 自签剥掉了 App Group，小组件必然读不到数据。
+    static func widgetDiagnostics() -> [String] {
+        let groupID = "group.com.haostudio.echonest"
+        var lines: [String] = []
+        let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: groupID)
+        lines.append(container != nil
+            ? "共享容器：已拿到"
+            : "共享容器：拿不到（签名未保留 App Group，小组件读不到数据）")
+        let defaults = UserDefaults(suiteName: groupID)
+        if let defaults {
+            let probe = Date().timeIntervalSince1970
+            defaults.set(probe, forKey: "echonest.widget.diagProbe")
+            let back = defaults.double(forKey: "echonest.widget.diagProbe")
+            lines.append(abs(back - probe) < 0.001
+                ? "共享设置写后读回：一致"
+                : "共享设置写后读回：不一致")
+        } else {
+            lines.append("共享设置：拿不到")
+        }
+        var updatedAt = defaults?.double(forKey: "echonest.widget.updatedAt") ?? 0
+        var title = defaults?.string(forKey: "echonest.widget.title") ?? ""
+        if let container {
+            let file = container.appendingPathComponent("widget-state.json")
+            if let data = try? Data(contentsOf: file),
+               let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] {
+                lines.append("共享文件：已写入")
+                if updatedAt <= 0 {
+                    updatedAt = (json["updatedAt"] as? NSNumber)?.doubleValue ?? 0
+                }
+                if title.isEmpty { title = json["title"] as? String ?? "" }
+            } else {
+                lines.append("共享文件：还没有（播放一首歌后再看）")
+            }
+        }
+        if updatedAt > 0 {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm:ss"
+            lines.append("最近发布时间：\(f.string(from: Date(timeIntervalSince1970: updatedAt)))")
+        } else {
+            lines.append("最近发布时间：还没发布过（播放一首歌后再看）")
+        }
+        lines.append(title.isEmpty ? "最近歌曲：无" : "最近歌曲：\(title)")
+        return lines
     }
 
     /// 链接行：彩色图标块 + 标题 + 系统外链箭头。
