@@ -219,7 +219,7 @@ struct EchoNestWidgetEntryView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
                     if entry.hasData && entry.isPlaying {
-                        equalizerBars().padding(.leading, 1)
+                        equalizerBars.padding(.leading, 1)
                     }
                 }
                 .foregroundColor(.white.opacity(0.92))
@@ -263,7 +263,7 @@ struct EchoNestWidgetEntryView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white.opacity(0.88))
                     if entry.hasData && entry.isPlaying {
-                        equalizerBars()
+                        equalizerBars
                     }
                 }
             }
