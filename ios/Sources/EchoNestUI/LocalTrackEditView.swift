@@ -159,6 +159,8 @@ struct LocalTrackEditView: View {
                         coverData = data
                     }
                     busy = false
+                    // 选完复位：否则再次选同一张图时 selection 没变化，onChange 不触发。
+                    photoItem = nil
                 }
             }
             #endif

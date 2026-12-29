@@ -156,7 +156,11 @@ struct CloudWebLoginConfig {
             var text = serverText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             if !text.contains("://") { text = "https://" + text }
-            guard let url = URL(string: text) else { return nil }
+            // 只开 http/https 网页：手填的 file:// / data: 之类不能被塞进 WKWebView 加载。
+            guard let url = URL(string: text),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  url.host?.isEmpty == false else { return nil }
             return CloudWebLoginConfig(
                 loginURL: url,
                 cookieDomainSuffixes: [],

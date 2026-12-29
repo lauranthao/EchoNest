@@ -3766,6 +3766,20 @@ public final class AppModel: ObservableObject {
                    .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid]
                 .contains(urlError.code):
             return "服务器 https 证书不受信任（多半是自签证书）。确认是自己的服务器后，添加云盘时打开「允许自签证书」再连"
+        case let urlError as URLError:
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                 .internationalRoamingOff:
+                return "网络断开了，连上网后再试"
+            case .timedOut:
+                return "连接超时，服务器没响应，检查网络或稍后再试"
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+                return "找不到服务器，检查地址和网络，确认服务已开启"
+            case .secureConnectionFailed:
+                return "加密连接失败（TLS 握手失败），检查服务器 https 配置或证书"
+            default:
+                return "连不上服务器，检查地址和网络"
+            }
         default: return "出错了：\(error.localizedDescription)"
         }
     }

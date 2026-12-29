@@ -290,6 +290,9 @@ private final class ConnectionHandler: @unchecked Sendable {
     private var bodyFileHandle: FileHandle?
     private var bodyFileURL: URL?
     private var finished = false
+    /// 已排队发出过响应；NWConnection 的 send 是异步的，单靠
+    /// finished（send 回调后才置位）挡不住同一连接上的第二次响应。
+    private var responded = false
 
     init(connection: NWConnection, queue: DispatchQueue, accessCode: String,
          onFiles: @escaping ([URL]) -> Void,
@@ -394,7 +397,8 @@ private final class ConnectionHandler: @unchecked Sendable {
         switch (method, path) {
         case ("GET", "/"), ("HEAD", "/"):
             respond(status: 200, contentType: "text/html; charset=utf-8",
-                    body: Data(UploadPage.html.utf8), headOnly: method == "HEAD")
+                    body: Data(UploadPage.html(accessCode: accessCode).utf8),
+                    headOnly: method == "HEAD")
         case ("GET", "/favicon.ico"):
             respond(status: 204, contentType: "image/x-icon", body: Data())
         case ("POST", "/upload"):
@@ -440,10 +444,17 @@ private final class ConnectionHandler: @unchecked Sendable {
         bodyRemaining = length
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("echonest-upload-\(UUID().uuidString).tmp")
-        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil) else {
+            respond(status: 500, contentType: "text/plain; charset=utf-8",
+                    body: Data("手机上存不下文件，检查一下剩余空间".utf8))
+            return
+        }
         bodyFileURL = tempURL
         bodyFileHandle = try? FileHandle(forWritingTo: tempURL)
         guard bodyFileHandle != nil else {
+            // 打不开就不留空临时文件，finish 里也没机会再清它。
+            try? FileManager.default.removeItem(at: tempURL)
+            bodyFileURL = nil
             respond(status: 500, contentType: "text/plain; charset=utf-8",
                     body: Data("手机上存不下文件，检查一下剩余空间".utf8))
             return
@@ -464,8 +475,9 @@ private final class ConnectionHandler: @unchecked Sendable {
     private func writeBody(_ data: Data) {
         guard bodyRemaining > 0 else { return }
         let take = Int(min(Int64(data.count), bodyRemaining))
+        guard let handle = bodyFileHandle else { return }
         do {
-            try bodyFileHandle?.write(contentsOf: data.prefix(take))
+            try handle.write(contentsOf: data.prefix(take))
         } catch {
             try? bodyFileHandle?.close(); bodyFileHandle = nil
             if let temp = bodyFileURL {
@@ -503,12 +515,14 @@ private final class ConnectionHandler: @unchecked Sendable {
             respond(status: result.savedNames.isEmpty ? 400 : 200,
                     contentType: "text/html; charset=utf-8",
                     body: Data(UploadPage.resultHTML(saved: result.savedNames,
-                                                     rejected: result.rejected).utf8))
+                                                     rejected: result.rejected,
+                                                     accessCode: accessCode).utf8))
         }
     }
 
     private func respond(status: Int, contentType: String, body: Data, headOnly: Bool = false) {
-        guard !finished else { return }
+        guard !finished, !responded else { return }
+        responded = true
         let reason: String
         switch status {
         case 200: reason = "OK"
@@ -649,7 +663,26 @@ private enum MultipartSaver {
         name = name.components(separatedBy: illegal).joined(separator: "-")
         name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         while name.hasPrefix(".") { name.removeFirst() }
-        return name.isEmpty ? "未命名歌曲" : name
+        guard !name.isEmpty else { return "未命名歌曲" }
+        return cappedFilename(name)
+    }
+
+    /// APFS 的单个文件名上限是 255 个 UTF-8 字节：中文歌名带一串歌手名
+    /// 很容易超，超了写入直接失败。保留扩展名，把主名截到 200 字节以内，
+    /// 给「 2」「 10」这类去重后缀留出余量。
+    static func cappedFilename(_ name: String) -> String {
+        let limit = 200
+        guard name.utf8.count > limit else { return name }
+        let ns = name as NSString
+        let ext = ns.pathExtension
+        var stem = ns.deletingPathExtension
+        let suffix = ext.isEmpty ? "" : "." + ext
+        if stem.isEmpty { stem = "未命名歌曲" }
+        while !stem.isEmpty, stem.utf8.count + suffix.utf8.count > limit {
+            stem.removeLast()
+        }
+        if stem.isEmpty { stem = "未命名歌曲" }
+        return stem + suffix
     }
 
     private static func uniqueDestination(for name: String, in directory: URL) -> URL {
@@ -708,7 +741,22 @@ private enum MultipartSaver {
 // MARK: - 上传页（中文，单文件内嵌，无外部资源）
 
 private enum UploadPage {
-    static let html = ##"""
+    /// 页面里的表单和回执链接都必须带上访问码：不带码的 POST/GET 会被 401 拒掉。
+    static func html(accessCode: String) -> String {
+        htmlTemplate.replacingOccurrences(of: "{{UPLOAD_ACTION}}",
+            with: "/upload?code=\(escapedAttribute(accessCode))")
+            .replacingOccurrences(of: "{{HOME_LINK}}",
+            with: "/?code=\(escapedAttribute(accessCode))")
+    }
+
+    static func escapedAttribute(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static let htmlTemplate = ##"""
     <!DOCTYPE html>
     <html lang="zh-CN">
     <head>
@@ -744,7 +792,7 @@ private enum UploadPage {
       <p class="hint">把歌曲文件拖到下面，或者点一下选择文件，可以一次选多首。
       支持 mp3、flac、ogg、opus、ape、wma、dsf 等全部常见音频格式和 .lrc 歌词文件。
       上传时请保持手机停留在这个页面，电脑和手机要在同一个 Wi-Fi 下。</p>
-      <form id="form" action="/upload" method="post" enctype="multipart/form-data">
+      <form id="form" action="{{UPLOAD_ACTION}}" method="post" enctype="multipart/form-data">
         <div id="drop">拖放歌曲到这里，或点这里选择文件</div>
         <input id="picker" type="file" name="files" multiple
                accept="audio/*,.ogg,.opus,.ape,.wma,.dsf,.dff,.wv,.tta,.mpc,.ac3,.dts,.amr,.mka,.lrc"
@@ -834,7 +882,7 @@ private enum UploadPage {
           result.textContent = '上传失败：和手机的连接断了。确认手机还开着传歌页面、同一个 Wi-Fi，再试一次。';
           result.className = 'bad';
         };
-        xhr.open('POST', '/upload' + location.search);
+        xhr.open('POST', location.search ? '/upload' + location.search : '{{UPLOAD_ACTION}}');
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.send(data);
       });
@@ -843,8 +891,10 @@ private enum UploadPage {
     </html>
     """##
 
-    /// 无 JavaScript 时表单直交的回执页。
-    static func resultHTML(saved: [String], rejected: [String]) -> String {
+    /// 无 JavaScript 时表单直交的回执页。继续传歌的链接要带访问码，
+    /// 否则回首页会被 401 挡住。
+    static func resultHTML(saved: [String], rejected: [String],
+                           accessCode: String) -> String {
         func escaped(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;")
                 .replacingOccurrences(of: "<", with: "&lt;")
@@ -863,7 +913,8 @@ private enum UploadPage {
             body += rejected.map { "<li>\(escaped($0))</li>" }.joined()
             body += "</ul>"
         }
-        body += "<p><a href=\"/\">继续传歌</a></p></body></html>"
+        let home = "/?code=\(escapedAttribute(accessCode))"
+        body += "<p><a href=\"\(home)\">继续传歌</a></p></body></html>"
         return body
     }
 }

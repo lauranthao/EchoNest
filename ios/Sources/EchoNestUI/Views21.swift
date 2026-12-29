@@ -399,28 +399,60 @@ struct TextDocument: FileDocument {
 struct WiFiTransferView: View {
     @ObservedObject var model: AppModel
     @StateObject private var server = WiFiTransferServer()
+    /// 点了开启后等监听就绪的过渡态：避免用户面对一个没反应的按钮连点。
+    @State private var starting = false
     var body: some View {
         Form {
             Section {
                 if server.isRunning {
-                    Text("在同一 Wi-Fi 的电脑/手机浏览器打开：")
-                    Text(server.urlText).font(.headline.monospaced())
-                        .textSelection(.enabled)
-                    Text("访问码 \(server.accessCode)").foregroundStyle(.secondary)
-                    Button("停止", role: .destructive) { server.stop() }
+                    if server.urlText.isEmpty {
+                        Label("没找到局域网地址，确认手机已连上 Wi-Fi 再试",
+                              systemImage: "wifi.exclamationmark")
+                            .foregroundStyle(.orange)
+                        Text("访问码 \(server.accessCode)").foregroundStyle(.secondary)
+                    } else {
+                        Text("在同一 Wi-Fi 的电脑/手机浏览器打开：")
+                        Text(server.urlText).font(.headline.monospaced())
+                            .textSelection(.enabled)
+                        Text("访问码 \(server.accessCode)").foregroundStyle(.secondary)
+                    }
+                    Button("停止", role: .destructive) {
+                        starting = false
+                        server.stop()
+                    }
                 } else {
-                    Button("开启 Wi-Fi 传歌") {
+                    Button {
+                        starting = true
                         server.start { urls in
                             Task { @MainActor in await model.importLocal(urls) }
                         }
+                        // 监听起不来（端口被占等）时服务端不会回调，这里兜底复位。
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(3))
+                            starting = false
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if starting {
+                                ProgressView()
+                            }
+                            Text(starting ? "正在开启…" : "开启 Wi-Fi 传歌")
+                        }
                     }
+                    .disabled(starting)
                     Text("地址带 6 位访问码，没码传不进来。用完记得关。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
+        .onChange(of: server.isRunning) { _, running in
+            if running { starting = false }
+        }
         .navigationTitle("Wi-Fi 传歌").navigationBarTitleDisplayMode(.inline)
-        .onDisappear { server.stop() }
+        .onDisappear {
+            starting = false
+            server.stop()
+        }
     }
 }
 
