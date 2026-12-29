@@ -419,10 +419,19 @@ public actor PlexMusicSource: ServerMusicSource {
         // timed JSON 不是 LRC/纯文本，parseSyncedOrPlain 会把它当纯文本
         // 整段展示成乱码，先挡掉。
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.hasPrefix("{") && !trimmed.hasPrefix("[") else {
-            return nil
-        }
+        // LRC 也以 "[" 开头（`[00:12.00]`），不能只看首字符；
+        // 只有真能解析成 JSON 对象/数组的才是 timed JSON，挡掉。
+        if Self.looksLikeJSON(trimmed) { return nil }
         return Lyrics.parseSyncedOrPlain(text)
+    }
+
+    /// 形如 `{...}` 或 `[...]` 且能被 JSON 解析的才算结构化数据。
+    static func looksLikeJSON(_ text: String) -> Bool {
+        guard let first = text.first, first == "{" || first == "[" else { return false }
+        guard let data = text.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(
+                with: data, options: [.fragmentsAllowed]) else { return false }
+        return object is [String: Any] || object is [Any]
     }
 
     // MARK: - 映射
