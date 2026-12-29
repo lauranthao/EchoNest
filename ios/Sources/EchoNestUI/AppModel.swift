@@ -113,7 +113,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var localCoverRevision = 0
     @Published public private(set) var albums: [Album] = [] { didSet { invalidateDerivedLibrary() } }
     @Published public private(set) var artists: [Artist] = [] { didSet { invalidateDerivedLibrary() } }
-    @Published public private(set) var discoverSongs: [Track] = []
+    @Published public private(set) var discoverSongs: [Track] = [] { didSet { cachedAllSongs = nil } }
     @Published public private(set) var searchAlbums: [Album] = []
     @Published public private(set) var searchArtists: [Artist] = []
     @Published public private(set) var searchPlaylists: [Playlist] = []
@@ -138,10 +138,13 @@ public final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(onboardingDone, forKey: Self.onboardingKey) }
     }
     @Published public var favorites: [Track] = [] {
-        didSet { favoriteTrackIDs = Set(favorites.map(\.id)) }
+        didSet {
+            favoriteTrackIDs = Set(favorites.map(\.id))
+            cachedAllSongs = nil
+        }
     }
     private var favoriteTrackIDs: Set<String> = []
-    @Published public var recent: [Track] = []
+    @Published public var recent: [Track] = [] { didSet { cachedAllSongs = nil } }
     @Published public var lyrics: Lyrics? {
         didSet {
             lyricsStage.updateLyrics(
@@ -268,6 +271,7 @@ public final class AppModel: ObservableObject {
     private var coverInFlight: [String: Task<Data?, Never>] = [:]
     private var cachedAllAlbums: [Album]?
     private var cachedAllArtists: [Artist]?
+    private var cachedAllSongs: [Track]?
     /// 高频货架缓存：输入（服务器 frequent / 最近播放 / 收藏）没变就
     /// 返回同一份，播放进度每 0.25 秒重渲染不重排，货架不乱跳。
     private var cachedFrequentShelf: [Album]?
@@ -275,6 +279,7 @@ public final class AppModel: ObservableObject {
     private func invalidateDerivedLibrary() {
         cachedAllAlbums = nil
         cachedAllArtists = nil
+        cachedAllSongs = nil
     }
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
@@ -2770,9 +2775,12 @@ extension AppModel {
     /// 全部歌曲（本地 + 云盘 + 随机推荐 + 收藏 + 最近，去重）。
     /// 服务器没有全量歌曲接口，这里是已拉到内容的合并，不假装全库。
     public var allSongs: [Track] {
+        if let cachedAllSongs { return cachedAllSongs }
         var seen = Set<String>()
-        return (localTracks + cloudTracks + discoverSongs + favorites + recent)
+        let value = (localTracks + cloudTracks + discoverSongs + favorites + recent)
             .filter { seen.insert($0.id).inserted }
+        cachedAllSongs = value
+        return value
     }
 
     /// 收藏专辑：服务器星标 + 本地星标记录命中的专辑。

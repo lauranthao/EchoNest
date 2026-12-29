@@ -38,10 +38,10 @@ enum EchoRadius {
 }
 
 extension Font {
-    static let echoShelfTitle = Font.system(.title2, design: .rounded, weight: .bold)
-    static let echoSectionTitle = Font.system(.headline, design: .rounded, weight: .semibold)
+    static let echoShelfTitle = Font.system(.title2, weight: .bold)
+    static let echoSectionTitle = Font.system(.headline, weight: .semibold)
     static let echoCardTitle = Font.system(.callout, weight: .semibold)
-    static let echoDetailTitle = Font.system(.title2, design: .rounded, weight: .semibold)
+    static let echoDetailTitle = Font.system(.title2, weight: .semibold)
 }
 
 /// 深色模式封面描边（MinidiscCoverModifier 同款数值，自写）。
@@ -1029,7 +1029,7 @@ struct TrackRow: View {
                 .accessibilityLabel("更多选项")
             }
         }
-        .frame(minHeight: detailStyle ? 64 : nil)
+        .frame(minHeight: detailStyle ? 64 : 56)
         .contextMenu {
             TrackMenuItems(model: model, track: track,
                            onAddToPlaylist: { showAddToPlaylist = true },
@@ -2041,19 +2041,19 @@ struct LibraryView: View {
         NavigationLink(value: destination) {
             HStack(spacing: EchoSpace.m) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Color.accentColor,
-                                in: RoundedRectangle(cornerRadius: 7))
-                Text(title).foregroundStyle(.primary)
-                Spacer()
-                Text("\(count)").foregroundStyle(.secondary)
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 32)
+                Text(title).font(.title3).foregroundStyle(.primary).lineLimit(1)
+                Spacer(minLength: EchoSpace.s)
+                Text("\(count)").font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 48)
+            .frame(minHeight: 52)
             .contentShape(Rectangle())
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 44) }
         }
         .buttonStyle(.plain)
     }
@@ -2639,18 +2639,18 @@ struct SongsListView: View {
                                     Task { await model.play(sorted[0], in: sorted) }
                                 } label: {
                                     Label("播放全部", systemImage: "play.fill")
-                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                        .frame(maxWidth: .infinity, minHeight: 48)
+                                        .detailGlass(in: Capsule())
                                 }
                                 Button {
                                     Task { await model.playShuffled(sorted) }
                                 } label: {
                                     Label("随机播放", systemImage: "shuffle")
-                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                        .frame(maxWidth: .infinity, minHeight: 48)
+                                        .detailGlass(in: Capsule())
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.large)
+                            .buttonStyle(.borderless)
                             .font(.body.weight(.semibold))
                             .listRowSeparator(.hidden)
                         }
