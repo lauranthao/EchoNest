@@ -2826,7 +2826,10 @@ public final class AppModel: ObservableObject {
             isPlaying = false
             pauseWhenReady = false
             if startAt > 0 { restoredPosition = startAt }
-            reportError(error)
+            // 错误带来源账号名，定位是哪台服务器/哪个云盘出的问题。
+            let prefix = sourceName(forSourceID: track.sourceID)
+                .map { "来源「\($0)」：" } ?? ""
+            reportError(error, prefix: prefix)
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
@@ -3108,7 +3111,7 @@ public final class AppModel: ObservableObject {
         case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
         case MusicSourceError.unsupportedTrack: return "这首歌的来源不可用"
         case let MusicSourceError.staleStream(message):
-            return "\(message)。已自动刷新登录、重新取直链重试还是不行，检查这个云盘/服务器的登录状态"
+            return "已自动刷新登录、重新取直链重试还是不行，检查这个云盘/服务器的登录状态。\(message)"
         case let MusicSourceError.unsupportedFormat(format):
             return "这首歌的格式（\(format.uppercased())）暂时解不了，已自动尝试转码还是失败。检查一下云盘里这个文件是否完整，或换一首试试"
         case let MusicSourceError.playbackFailed(message):
