@@ -2056,7 +2056,7 @@ struct LibraryView: View {
             HStack(spacing: EchoSpace.m) {
                 Image(systemName: icon)
                     .font(.title3)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.tint)
                     .frame(width: 32)
                 Text(title).font(.title3).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: EchoSpace.s)
@@ -5110,6 +5110,9 @@ struct SettingsView: View {
                     Button { dismiss() } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .font(.title2)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("关闭设置")
                 }
@@ -5142,10 +5145,15 @@ struct SettingsView: View {
     private func settingsRow(_ icon: String, _ title: String,
                              detail: String) -> some View {
         HStack {
-            Label(title, systemImage: icon)
-            Spacer()
-            Text(detail).foregroundStyle(.secondary)
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(.tint)
+            }
+            Spacer(minLength: EchoSpace.s)
+            Text(detail).foregroundStyle(.secondary).lineLimit(1)
         }
+        .frame(minHeight: 44)
     }
 }
 
@@ -5162,6 +5170,7 @@ struct AppearanceSettingsView: View {
                     Text("深色").tag("dark")
                 }
                 .pickerStyle(.inline)
+                .labelsHidden()
             }
             Section("强调色") {
                 Picker("主题色", selection: $model.themeAccent) {
@@ -5170,6 +5179,7 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .pickerStyle(.inline)
+                .labelsHidden()
             }
             Section("语言 / Language") {
                 Picker("界面语言", selection: $language) {
@@ -5204,7 +5214,7 @@ struct PlaybackSettingsView: View {
                 }
                 Picker("倍速", selection: $model.playbackRate) {
                     ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                        Text("\(rate, specifier: "%.2g")×").tag(rate)
+                        Text("\(rate.formatted())×").tag(rate)
                     }
                 }
             }
@@ -5432,15 +5442,23 @@ struct SourcesSettingsView: View {
                         Text("\(account.kind.displayName) · \(account.username) · \(account.baseURLString)")
                             .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                         HStack(spacing: 16) {
-                            Button("刷新曲库") {
+                            Button {
                                 Task { await model.refreshLibrary() }
+                            } label: {
+                                Text("刷新曲库")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
-                            Button("删除", role: .destructive) {
+                            Button(role: .destructive) {
                                 pendingDelete = .server(account)
+                            } label: {
+                                Text("删除")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                         }
                         .buttonStyle(.borderless)
-                        .font(.footnote)
+                        .font(.subheadline.weight(.medium))
                     }
                 }
                 .onDelete { offsets in
@@ -5492,16 +5510,28 @@ struct SourcesSettingsView: View {
                              : "\(account.preset.name) · \(account.baseURL?.host ?? "") · 目录 \(account.selectedRoots.count) 个")
                             .font(.footnote).foregroundStyle(.secondary)
                         HStack(spacing: 16) {
-                            Button("选择目录") { activeSheet = .pickRoots(account) }
-                            Button("重新扫描") {
-                                Task { await model.scanCloudAccount(account.id) }
+                            Button { activeSheet = .pickRoots(account) } label: {
+                                Text("选择目录")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
-                            Button("删除", role: .destructive) {
+                            Button {
+                                Task { await model.scanCloudAccount(account.id) }
+                            } label: {
+                                Text("重新扫描")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            Button(role: .destructive) {
                                 pendingDelete = .cloud(account)
+                            } label: {
+                                Text("删除")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                         }
                         .buttonStyle(.borderless)
-                        .font(.footnote)
+                        .font(.subheadline.weight(.medium))
                     }
                 }
                 .onDelete { offsets in
