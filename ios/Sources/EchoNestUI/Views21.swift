@@ -75,12 +75,21 @@ struct SleepTimerView: View {
 struct StatsView: View {
     @ObservedObject var model: AppModel
     @State private var period: StatsPeriod = .week
+    /// 自定义时间段开关（不新增 StatsPeriod 枚举值，预设周期的口径保持原样）。
+    @State private var useCustom = false
+    @State private var customStart: Date = Calendar.current.date(
+        byAdding: .day, value: -13, to: Date()) ?? Date()
+    @State private var customEnd: Date = Date()
+    /// 柱状图指标与选中的柱子（nil 表示未选中）。
+    @State private var metric: EchoStatsMetric = .plays
+    @State private var selectedBar: Int?
     /// 清空统计前的二次确认（不可撤销的破坏性操作）。
     @State private var confirmReset = false
 
     /// 缓存 formatter：DateFormatter 初始化很贵，逐行新建会拖慢列表滚动。
     private static let monthlyFormatter = makeFormatter("yyyy 年 M 月")
     private static let dailyFormatter = makeFormatter("M 月 d 日 EEE")
+    private static let rangeFormatter = makeFormatter("yyyy/M/d")
     private static func makeFormatter(_ format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -116,7 +125,13 @@ struct StatsView: View {
 
     var body: some View {
         let store = model.statsStore
-        let summary = store.summary(period: period)
+        let customRange = EchoStatsRange.normalized(start: customStart, end: customEnd)
+        let summary: StatsSummary? = useCustom
+            ? customRange.map { store.summary(range: $0) }
+            : store.summary(period: period)
+        let periodName = useCustom
+            ? (customRange.map(rangeLabel) ?? "自定义时间段")
+            : period.displayName
         Form {
             Section {
                 Picker("周期", selection: $period) {
@@ -125,91 +140,33 @@ struct StatsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                Toggle("自定义时间段", isOn: $useCustom.animation(.easeInOut(duration: 0.2)))
+                if useCustom {
+                    DatePicker("开始日期", selection: $customStart,
+                               in: ...Date(), displayedComponents: .date)
+                    DatePicker("结束日期", selection: $customEnd,
+                               in: ...Date(), displayedComponents: .date)
+                    Text("按本地日期统计，最多 366 天，结束当天算在内。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            if summary.playCount == 0 {
-                Section {
-                    Text("\(period.displayName)还没有播放记录，听歌后这里按真实记录统计。")
-                        .foregroundStyle(.secondary)
+            .onChange(of: period) { _ in
+                // 直接点周期分段就回到预设周期。
+                if useCustom { useCustom = false }
+            }
+            if let summary {
+                if summary.playCount == 0 {
+                    Section {
+                        Text("\(periodName)还没有播放记录，听歌后这里按真实记录统计。")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    statsContent(summary, periodName: periodName)
                 }
             } else {
-                Section("总览") {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
-                                        GridItem(.flexible(), spacing: 10)],
-                              spacing: 10) {
-                        statTile("clock.fill", Color(red: 0.20, green: 0.56, blue: 0.92),
-                                 durationText(summary.listenedSeconds), "听歌时长")
-                        statTile("play.circle.fill", Color(red: 0.95, green: 0.36, blue: 0.36),
-                                 "\(summary.playCount) 次", "播放次数")
-                        statTile("music.note", Color(red: 0.66, green: 0.36, blue: 0.90),
-                                 "\(summary.distinctTracks) 首", "听过的歌")
-                        statTile("person.2.fill", Color(red: 0.22, green: 0.72, blue: 0.46),
-                                 "\(summary.distinctArtists) 位", "听过的歌手")
-                        statTile("calendar", Color(red: 0.97, green: 0.64, blue: 0.16),
-                                 "\(summary.activeDays) 天", "听歌天数")
-                    }
-                    .padding(.vertical, 4)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16,
-                                              bottom: 4, trailing: 16))
-                }
-                Section(summary.bucketsAreMonthly ? "逐月" : "逐日") {
-                    ForEach(summary.buckets) { bucket in
-                        HStack {
-                            Text(bucketLabel(bucket.date, monthly: summary.bucketsAreMonthly))
-                            Spacer()
-                            Text(bucket.playCount == 0 ? "—"
-                                 : "\(bucket.playCount) 次 · \(durationText(bucket.totalListenedSeconds))")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section("最常听的歌") {
-                    ForEach(Array(summary.topTracks.enumerated()), id: \.element.id) { index, stat in
-                        HStack {
-                            Text("\(index + 1)").foregroundStyle(.secondary)
-                                .frame(width: 24, alignment: .leading)
-                            VStack(alignment: .leading) {
-                                Text(stat.title).lineLimit(1)
-                                Text(stat.artist).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section("最常听的歌手") {
-                    ForEach(Array(summary.topArtists.enumerated()), id: \.element.id) { index, stat in
-                        HStack {
-                            Text("\(index + 1)").foregroundStyle(.secondary)
-                                .frame(width: 24, alignment: .leading)
-                            VStack(alignment: .leading) {
-                                Text(stat.artist).lineLimit(1)
-                                Text("\(stat.trackCount) 首歌").font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if !summary.topAlbums.isEmpty {
-                    Section("最常听的专辑") {
-                        ForEach(Array(summary.topAlbums.enumerated()), id: \.element.id) { index, stat in
-                            HStack {
-                                Text("\(index + 1)").foregroundStyle(.secondary)
-                                    .frame(width: 24, alignment: .leading)
-                                VStack(alignment: .leading) {
-                                    Text(stat.album).lineLimit(1)
-                                    Text(stat.artist).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                Section {
+                    Text("结束日期不能早于开始日期，请重新选择。")
+                        .foregroundStyle(.secondary)
                 }
             }
             Section {
@@ -229,6 +186,10 @@ struct StatsView: View {
         .echoFormBackdrop()
         .navigationTitle("听歌报告").navigationBarTitleDisplayMode(.inline)
         .id(model.statsRevision)
+        .onChange(of: chartIdentity) { _ in
+            // 换周期/时间段/指标后，原来选中的柱序号不再对应，清掉选中。
+            selectedBar = nil
+        }
         .confirmationDialog("清空全部听歌统计？", isPresented: $confirmReset,
                             titleVisibility: .visible) {
             Button("清空统计", role: .destructive) {
@@ -241,18 +202,289 @@ struct StatsView: View {
         }
     }
 
+    /// 换周期、换自定义区间或换指标时用来作废柱状图选中项。
+    private var chartIdentity: String {
+        "\(period.rawValue)|\(useCustom)|\(customStart.timeIntervalSince1970)|\(customEnd.timeIntervalSince1970)|\(metric.rawValue)"
+    }
+
+    @ViewBuilder
+    private func statsContent(_ summary: StatsSummary, periodName: String) -> some View {
+        Section("\(periodName)总览") {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)],
+                      spacing: 10) {
+                statTile("clock.fill", Color(red: 0.20, green: 0.56, blue: 0.92),
+                         durationText(summary.listenedSeconds), "听歌时长")
+                statTile("play.circle.fill", Color(red: 0.95, green: 0.36, blue: 0.36),
+                         "\(summary.playCount) 次", "播放次数")
+                statTile("music.note", Color(red: 0.66, green: 0.36, blue: 0.90),
+                         "\(summary.distinctTracks) 首", "听过的歌")
+                statTile("person.2.fill", Color(red: 0.22, green: 0.72, blue: 0.46),
+                         "\(summary.distinctArtists) 位", "听过的歌手")
+                statTile("calendar", Color(red: 0.97, green: 0.64, blue: 0.16),
+                         "\(summary.activeDays) 天", "听歌天数")
+            }
+            .padding(.vertical, 4)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 16,
+                                      bottom: 4, trailing: 16))
+        }
+        Section("趋势") {
+            Picker("指标", selection: $metric) {
+                ForEach(EchoStatsMetric.allCases, id: \.self) { item in
+                    Text(item.displayName).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            EchoStatsBarChart(buckets: summary.buckets, metric: metric,
+                              monthly: summary.bucketsAreMonthly,
+                              selectedBar: $selectedBar)
+                .padding(.vertical, 4)
+        }
+        let activeBuckets = summary.buckets.filter { $0.playCount > 0 }
+        if !activeBuckets.isEmpty {
+            Section(summary.bucketsAreMonthly ? "逐月明细" : "逐日明细") {
+                ForEach(activeBuckets) { bucket in
+                    Button {
+                        if let index = summary.buckets.firstIndex(of: bucket) {
+                            selectedBar = index
+                        }
+                    } label: {
+                        HStack {
+                            Text(bucketLabel(bucket.date, monthly: summary.bucketsAreMonthly))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(bucket.playCount == 0 ? "—"
+                                 : "\(bucket.playCount) 次 · \(durationText(bucket.totalListenedSeconds))")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("在趋势图里选中这一段")
+                }
+            }
+        }
+        Section("最常听的歌") {
+            ForEach(Array(summary.topTracks.enumerated()), id: \.element.id) { index, stat in
+                HStack {
+                    Text("\(index + 1)").foregroundStyle(.secondary)
+                        .frame(width: 24, alignment: .leading)
+                    VStack(alignment: .leading) {
+                        Text(stat.title).lineLimit(1)
+                        Text(stat.artist).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        Section("最常听的歌手") {
+            ForEach(Array(summary.topArtists.enumerated()), id: \.element.id) { index, stat in
+                HStack {
+                    Text("\(index + 1)").foregroundStyle(.secondary)
+                        .frame(width: 24, alignment: .leading)
+                    VStack(alignment: .leading) {
+                        Text(stat.artist).lineLimit(1)
+                        Text("\(stat.trackCount) 首歌").font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        if !summary.topAlbums.isEmpty {
+            Section("最常听的专辑") {
+                ForEach(Array(summary.topAlbums.enumerated()), id: \.element.id) { index, stat in
+                    HStack {
+                        Text("\(index + 1)").foregroundStyle(.secondary)
+                            .frame(width: 24, alignment: .leading)
+                        VStack(alignment: .leading) {
+                            Text(stat.album).lineLimit(1)
+                            Text(stat.artist).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(stat.playCount) 次 · \(durationText(stat.totalListenedSeconds))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func rangeLabel(_ range: EchoStatsRange) -> String {
+        // range.end 是开区间（结束当天 + 1 天），显示时减回当天。
+        let last = Calendar.current.date(byAdding: .day, value: -1, to: range.end) ?? range.end
+        let first = Self.rangeFormatter.string(from: range.start)
+        let final = Self.rangeFormatter.string(from: last)
+        return first == final ? first : "\(first) – \(final)"
+    }
+
     private func bucketLabel(_ date: Date, monthly: Bool) -> String {
         let formatter = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         return formatter.string(from: date)
     }
 
     private func durationText(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        if total < 60 { return "\(total) 秒" }
-        if total < 3600 { return "\(total / 60) 分钟" }
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
+        echoStatsDurationText(seconds)
+    }
+}
+
+/// 秒数转「x 秒 / x 分钟 / x 小时 y 分钟」。
+private func echoStatsDurationText(_ seconds: Double) -> String {
+    let total = Int(seconds.rounded())
+    if total < 60 { return "\(total) 秒" }
+    if total < 3600 { return "\(total / 60) 分钟" }
+    let hours = total / 3600
+    let minutes = (total % 3600) / 60
+    return minutes == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes) 分钟"
+}
+
+/// 听歌报告可交互柱状图：柱高按所选指标归一化，按住/拖动选中柱子，
+/// 下方显示该柱的日期与数值。取点、归一化与触点命中都在 EchoStatsChart（Linux 有单测）。
+struct EchoStatsBarChart: View {
+    let buckets: [DayPlayStat]
+    let metric: EchoStatsMetric
+    let monthly: Bool
+    @Binding var selectedBar: Int?
+
+    private static let dayFormatter: DateFormatter = makeFormatter("M/d")
+    private static let monthFormatter: DateFormatter = makeFormatter("yyyy/M")
+    private static func makeFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = format
+        return formatter
+    }
+
+    private var points: [EchoStatsChartPoint] {
+        EchoStatsChart.points(
+            buckets: buckets.map {
+                EchoStatsBucketInput(date: $0.date, playCount: $0.playCount,
+                                     listenedSeconds: $0.totalListenedSeconds)
+            },
+            metric: metric)
+    }
+
+    var body: some View {
+        let points = self.points
+        let maxValue = EchoStatsChart.maxValue(points)
+        let selected = EchoStatsChart.selectedPoint(points, index: selectedBar)
+        VStack(alignment: .leading, spacing: 10) {
+            if points.isEmpty {
+                Text("这个时间段没有可画的数据。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                GeometryReader { geo in
+                    let count = points.count
+                    let width = max(1, geo.size.width)
+                    let height = max(1, geo.size.height)
+                    let spacing = barSpacing(count)
+                    let barWidth = max(1, (width - spacing * CGFloat(max(0, count - 1)))
+                        / CGFloat(count))
+                    HStack(alignment: .bottom, spacing: spacing) {
+                        ForEach(points) { point in
+                            RoundedRectangle(cornerRadius: min(3, barWidth / 2),
+                                             style: .continuous)
+                                .fill(barStyle(point, maxValue: maxValue))
+                                .frame(width: barWidth,
+                                       height: barHeight(point, maxValue: maxValue,
+                                                         height: height))
+                                .frame(maxHeight: height, alignment: .bottom)
+                        }
+                    }
+                    .frame(width: width, height: height, alignment: .bottomLeading)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                selectedBar = EchoStatsChart.selection(
+                                    current: selectedBar,
+                                    atX: Double(value.location.x),
+                                    width: Double(width), count: count)
+                            }
+                    )
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(metric.displayName)柱状图")
+                    .accessibilityValue(selected.map(accessibilityText) ?? "未选中柱子")
+                }
+                .frame(height: 150)
+                HStack {
+                    Text(dateLabel(points[0].date))
+                    Spacer()
+                    if points.count > 2 {
+                        Text(dateLabel(points[points.count / 2].date))
+                        Spacer()
+                    }
+                    if points.count > 1 {
+                        Text(dateLabel(points[points.count - 1].date))
+                    }
+                }
+                .font(.caption2).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                if let selected {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+                    Text(dateLabel(selected.date))
+                        .font(.subheadline.weight(.semibold))
+                    Text("·").foregroundStyle(.secondary)
+                    Text(valueText(selected.value))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("取消选中") { selectedBar = nil }
+                        .font(.caption).buttonStyle(.borderless)
+                } else if !points.isEmpty {
+                    Image(systemName: "hand.draw").foregroundStyle(.secondary)
+                    Text("按住或拖动柱状图查看某一段；\(metric.displayName)最高 \(valueText(maxValue))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: 22)
+        }
+    }
+
+    private func barSpacing(_ count: Int) -> CGFloat {
+        if count > 40 { return 1 }
+        if count > 16 { return 2 }
+        if count > 8 { return 4 }
+        return 8
+    }
+
+    private func barHeight(_ point: EchoStatsChartPoint, maxValue: Double,
+                           height: CGFloat) -> CGFloat {
+        // 0 值也留一条细底线，能看出这一段存在、只是没播。
+        guard point.value > 0 else { return 2 }
+        let fraction = EchoStatsChart.fraction(value: point.value, maxValue: maxValue)
+        return max(2, CGFloat(fraction) * max(1, height - 2))
+    }
+
+    private func barStyle(_ point: EchoStatsChartPoint, maxValue: Double) -> AnyShapeStyle {
+        if point.index == selectedBar {
+            return AnyShapeStyle(Color.accentColor)
+        }
+        if point.value <= 0 || maxValue <= 0 {
+            return AnyShapeStyle(Color.secondary.opacity(0.25))
+        }
+        return AnyShapeStyle(LinearGradient(
+            colors: [Color.accentColor.opacity(0.9), Color.accentColor.opacity(0.5)],
+            startPoint: .top, endPoint: .bottom))
+    }
+
+    private func dateLabel(_ date: Date) -> String {
+        (monthly ? Self.monthFormatter : Self.dayFormatter).string(from: date)
+    }
+
+    private func valueText(_ value: Double) -> String {
+        switch metric {
+        case .plays: return "\(Int(value.rounded())) 次"
+        case .duration: return echoStatsDurationText(value)
+        }
+    }
+
+    private func accessibilityText(_ point: EchoStatsChartPoint) -> String {
+        "\(dateLabel(point.date)) \(valueText(point.value))"
     }
 }
 

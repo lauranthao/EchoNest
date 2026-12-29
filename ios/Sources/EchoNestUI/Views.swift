@@ -615,11 +615,18 @@ extension View {
 // 下载走 AppModel.coverData（缓存+重试+id 兜底），不用 AsyncImage 静默占位。
 
 #if canImport(UIKit)
-private let echoRowImageCache: NSCache<NSString, UIImage> = {
-    let cache = NSCache<NSString, UIImage>()
-    cache.totalCostLimit = 32 * 1024 * 1024
-    return cache
-}()
+/// 列表封面缩略图的内存缓存：按像素占用限额（约 32MB）、LRU 淘汰。
+/// 键优先用远程封面 URL（同一张图换行、换列表都能命中），
+/// 没有 URL 才退回歌曲身份串（见 EchoCoverCacheKey）。
+private let echoRowImageCache = EchoMemoryCache<String, UIImage>(
+    limitCost: 32 * 1024 * 1024)
+
+/// 列表封面的内存缓存键（纯逻辑在 EchoCoverCacheKey，Linux 有单测）。
+func echoRowImageCacheKey(track: Track, identity: String) -> String {
+    EchoCoverCacheKey.key(
+        identity: identity,
+        remoteURL: EchoCoverCacheKey.remoteURL(fromCoverArtID: track.coverArtID))
+}
 #endif
 
 struct CoverView: View {
@@ -632,6 +639,8 @@ struct CoverView: View {
     @State private var decoded: UIImage?
     @State private var decodedFor: String?
     #endif
+    /// 行是否还在屏上：离屏（快速滚动/切页）后旧请求回来不回写、不再重试。
+    @State private var isOnScreen = true
 
     private var identity: String {
         guard let track else { return "none" }
@@ -675,8 +684,8 @@ struct CoverView: View {
             guard let track else { return }
             let wanted = identity
             #if canImport(UIKit)
-            if let hit = echoRowImageCache.object(
-                forKey: wanted as NSString) {
+            let cacheKey = echoRowImageCacheKey(track: track, identity: wanted)
+            if let hit = echoRowImageCache.value(forKey: cacheKey) {
                 decoded = hit
                 decodedFor = wanted
                 loadedFor = wanted
@@ -684,21 +693,30 @@ struct CoverView: View {
             }
             #endif
             var fetched = await model.coverData(for: track)
+            guard !Task.isCancelled, isOnScreen, identity == wanted else { return }
             // 当前播放歌封面必出：失败退避重试并绕负缓存，
-            // 列表行不重试免请求风暴。
+            // 列表行不重试免请求风暴；离屏就停，回来再由 task 重取。
             if fetched == nil, isCurrent {
                 for delay in [2.0, 6.0] {
                     try? await Task.sleep(
                         nanoseconds: UInt64(delay * 1_000_000_000))
-                    guard !Task.isCancelled, identity == wanted else { return }
+                    guard !Task.isCancelled, isOnScreen,
+                          identity == wanted else { return }
                     fetched = await model.coverData(
                         for: track, forceRetry: true)
+                    guard !Task.isCancelled, isOnScreen,
+                          identity == wanted else { return }
                     if fetched != nil { break }
                 }
             }
-            guard !Task.isCancelled, identity == wanted else { return }
+            guard !Task.isCancelled, isOnScreen, identity == wanted else { return }
             data = fetched
             loadedFor = wanted
+        }
+        .onAppear { isOnScreen = true }
+        .onDisappear {
+            // 离屏：作废当前行的在途加载与重试，快速滚动不积压请求。
+            isOnScreen = false
         }
         .task(id: coverDecodeKey) {
             #if canImport(UIKit)
@@ -707,18 +725,20 @@ struct CoverView: View {
                 return
             }
             let wanted = identity
+            let key = track.map { echoRowImageCacheKey(track: $0, identity: wanted) }
             // 后台缩略图解码：原图可能几 MB，行里只要小图。
             let image = await Task.detached(priority: .utility) {
                 echoThumbnail(effectiveData, maxPixel: 360)
             }.value
             guard !Task.isCancelled, identity == wanted else { return }
+            if let image, let key {
+                let cost = Int(image.size.width * image.size.height * 4)
+                echoRowImageCache.insert(image, cost: cost, forKey: key)
+            }
+            // 离屏时只入缓存不上屏；回来读缓存即可。
+            guard isOnScreen else { return }
             decoded = image
             decodedFor = wanted
-            if let image {
-                let cost = Int(image.size.width * image.size.height * 4)
-                echoRowImageCache.setObject(
-                    image, forKey: wanted as NSString, cost: cost)
-            }
             #endif
         }
     }
@@ -5560,15 +5580,28 @@ struct AddSongsToPlaylistSheet: View {
 struct ServerLibraryView: View {
     @ObservedObject var model: AppModel
     let account: ServerAccount
+    /// 各分区手动分页：大歌单/大曲库先显示第一页，点「显示更多」再放一页。
+    @State private var pagers: [String: EchoRemotePager] = [:]
+    private static let albumKey = "albums"
+    private static let playlistKey = "playlists"
+    private static let artistKey = "artists"
+    private static let songKey = "songs"
+
     private var albums: [Album] { model.serverAlbums(account) }
     private var playlists: [Playlist] { model.serverPlaylists(account) }
     private var artists: [Artist] { model.serverArtists(account) }
     private var songs: [Track] { model.serverSongs(account) }
+
+    private var isEmpty: Bool {
+        albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty
+    }
+
     var body: some View {
         List {
             if !playlists.isEmpty {
-                Section("歌单") {
-                    ForEach(playlists) { playlist in
+                Section {
+                    ForEach(Array(visible(playlists, key: Self.playlistKey,
+                                          total: playlists.count))) { playlist in
                         NavigationLink(value: EchoDestination.playlist(playlist)) {
                             HStack(spacing: EchoSpace.m) {
                                 PlaylistCoverView(model: model, playlist: playlist)
@@ -5583,11 +5616,15 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.playlistKey, total: playlists.count, unit: "个歌单")
+                } header: {
+                    Text("歌单")
                 }
             }
             if !albums.isEmpty {
-                Section("最近专辑") {
-                    ForEach(albums) { album in
+                Section {
+                    ForEach(Array(visible(albums, key: Self.albumKey,
+                                          total: albums.count))) { album in
                         NavigationLink(value: EchoDestination.album(album)) {
                             HStack(spacing: EchoSpace.m) {
                                 AlbumCoverView(model: model, album: album)
@@ -5600,11 +5637,15 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.albumKey, total: albums.count, unit: "张专辑")
+                } header: {
+                    Text("最近专辑")
                 }
             }
             if !artists.isEmpty {
-                Section("歌手") {
-                    ForEach(artists) { artist in
+                Section {
+                    ForEach(Array(visible(artists, key: Self.artistKey,
+                                          total: artists.count))) { artist in
                         NavigationLink(value: EchoDestination.artist(artist)) {
                             HStack(spacing: EchoSpace.m) {
                                 ArtistCoverView(model: model, artist: artist,
@@ -5614,28 +5655,83 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.artistKey, total: artists.count, unit: "位歌手")
+                } header: {
+                    Text("歌手")
                 }
             }
             if !songs.isEmpty {
-                Section("随便听听") {
-                    ForEach(songs) { track in
+                Section {
+                    ForEach(Array(visible(songs, key: Self.songKey,
+                                          total: songs.count))) { track in
                         TrackRow(model: model, track: track,
                                  isCurrent: track.id == model.currentTrack?.id) {
                             Task { await model.play(track, in: songs) }
                         }
                     }
+                    moreButton(key: Self.songKey, total: songs.count, unit: "首歌")
+                } header: {
+                    Text("随便听听")
                 }
             }
         }
         .navigationTitle(account.name)
         .overlay {
-            if albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty {
-                EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
-                           message: "正在自动刷新，稍等一下；一直没有就检查这台服务器连通性")
-            }
+            if isEmpty { emptyOverlay }
         }
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
+    }
+
+    /// 空列表提示：刷新中转圈、刷新失败给原因和重试、没内容给手动刷新入口。
+    @ViewBuilder private var emptyOverlay: some View {
+        if model.isLoadingLibrary {
+            ProgressView("正在刷新这台服务器的内容…")
+        } else if let error = model.libraryError {
+            EmptyState(icon: "exclamationmark.icloud", title: "这台服务器刷新失败",
+                       message: error, actionTitle: "重试") {
+                Task { await model.refreshLibrary() }
+            }
+        } else {
+            EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
+                       message: "正在自动刷新，稍等一下；一直没有就检查这台服务器连通性",
+                       actionTitle: "立即刷新") {
+                Task { await model.refreshLibrary() }
+            }
+        }
+    }
+
+    /// 该分区当前可见的条目（总数变了自动从第一页重新开始）。
+    private func visible<T>(_ items: [T], key: String, total: Int) -> [T] {
+        let pager = pagers[key]
+        let count = pager?.total == total
+            ? min(pager?.visibleCount ?? 0, total)
+            : min(total, EchoRemotePager.defaultPageSize)
+        return Array(items.prefix(max(0, count)))
+    }
+
+    private func remaining(key: String, total: Int) -> Int {
+        let pager = pagers[key]
+        let visibleCount = pager?.total == total
+            ? (pager?.visibleCount ?? 0)
+            : min(total, EchoRemotePager.defaultPageSize)
+        return max(0, total - visibleCount)
+    }
+
+    @ViewBuilder
+    private func moreButton(key: String, total: Int, unit: String) -> some View {
+        let rest = remaining(key: key, total: total)
+        if rest > 0 {
+            Button {
+                var pager = pagers[key] ?? EchoRemotePager()
+                if pager.total != total { pager.reset(total: total) }
+                _ = pager.loadMore()
+                pagers[key] = pager
+            } label: {
+                Label("显示更多（还有 \(rest) \(unit)）", systemImage: "arrow.down.circle")
+                    .font(.subheadline)
+            }
+        }
     }
 }
 
@@ -5646,9 +5742,13 @@ struct WebDAVBrowserView: View {
     let title: String
     @State private var entries: [WebDAVEntry] = []
     @State private var tracks: [String: Track] = [:]
-    @State private var loading = true
-    @State private var errorText: String?
+    @State private var phase: EchoRemoteLoadPhase = .idle
+    @State private var pager = EchoRemotePager()
+    @State private var resolveTask: Task<Void, Never>?
 
+    private var visibleEntries: [WebDAVEntry] {
+        Array(pager.visibleSlice(entries))
+    }
     private var audioTracks: [Track] {
         entries.filter { !$0.isDirectory && WebDAVMusicSource.isAudio($0.name) }
             .compactMap { tracks[$0.path] }
@@ -5656,60 +5756,121 @@ struct WebDAVBrowserView: View {
 
     var body: some View {
         List {
-            ForEach(entries) { entry in
-                if entry.isDirectory {
-                    NavigationLink(value: EchoDestination.cloudBrowser(
-                        accountID: accountID, path: entry.path, title: entry.name)) {
-                        Label(entry.name, systemImage: "folder")
-                    }
-                } else if WebDAVMusicSource.isAudio(entry.name),
-                          let track = tracks[entry.path] {
-                    TrackRow(model: model, track: track,
-                             isCurrent: track.id == model.currentTrack?.id) {
-                        Task { await model.play(track, in: audioTracks) }
-                    }
-                } else {
-                    Label(entry.name, systemImage: "doc")
-                        .foregroundStyle(.secondary)
+            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
+                row(for: entry)
+                    .onAppear { loadMoreIfNeeded(at: index) }
+            }
+            if pager.hasMore {
+                Button {
+                    loadMorePage()
+                } label: {
+                    Label("加载更多（还有 \(pager.remaining) 项）", systemImage: "arrow.down.circle")
+                        .font(.subheadline)
                 }
             }
         }
         .listStyle(.plain)
         .navigationTitle(title)
-        .overlay {
-            if loading { ProgressView("正在打开云盘…") }
-            else if let errorText {
-                EmptyState(icon: "cloud.slash", title: "打不开这个目录",
-                           message: errorText, actionTitle: "重试") {
-                    Task { await load() }
-                }
-            } else if entries.isEmpty {
+        .overlay { overlayContent }
+        .refreshable { await load() }
+        .task {
+            if phase == .idle { await load() }
+        }
+        .onDisappear {
+            resolveTask?.cancel()
+            resolveTask = nil
+        }
+    }
+
+    @ViewBuilder private var overlayContent: some View {
+        switch phase {
+        case .idle, .loading:
+            ProgressView("正在打开云盘…")
+        case .failed(let message):
+            EmptyState(icon: "cloud.slash", title: "打不开这个目录",
+                       message: message, actionTitle: "重试") {
+                Task { await load() }
+            }
+        case .loaded:
+            if entries.isEmpty {
                 EmptyState(icon: "folder", title: "空目录", message: "这里没有文件")
             }
         }
-        .refreshable { await load() }
-        .task { await load() }
+    }
+
+    @ViewBuilder
+    private func row(for entry: WebDAVEntry) -> some View {
+        if entry.isDirectory {
+            NavigationLink(value: EchoDestination.cloudBrowser(
+                accountID: accountID, path: entry.path, title: entry.name)) {
+                Label(entry.name, systemImage: "folder")
+            }
+        } else if WebDAVMusicSource.isAudio(entry.name) {
+            if let track = tracks[entry.path] {
+                TrackRow(model: model, track: track,
+                         isCurrent: track.id == model.currentTrack?.id) {
+                    Task { await model.play(track, in: audioTracks) }
+                }
+            } else {
+                // 这首的 Track 还没建好（正在探测）：给个轻量占位，不挡住其它行。
+                HStack(spacing: EchoSpace.m) {
+                    ProgressView().controlSize(.small)
+                    Text(entry.name).lineLimit(1).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Label(entry.name, systemImage: "doc")
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func load() async {
-        loading = true
-        errorText = nil
+        resolveTask?.cancel()
+        resolveTask = nil
+        phase = .loading
         do {
-            entries = try await model.cloudList(accountID: accountID, path: path)
-            for entry in entries where !entry.isDirectory
-                && WebDAVMusicSource.isAudio(entry.name) {
-                if let track = await model.cloudTrack(accountID: accountID, entry: entry) {
-                    tracks[entry.path] = track
-                }
+            // 目录列表带超时：服务器卡住时不让页面一直转圈，超时给原因和重试。
+            let listed = try await EchoRemoteTimeout.run { [model, accountID, path] in
+                try await model.cloudList(accountID: accountID, path: path)
             }
-        } catch is CancellationError {
-            // 切页取消，不报错。
+            guard !Task.isCancelled else { return }
+            entries = listed
+            pager.reset(total: listed.count)
+            phase = .loaded
+            resolveVisibleTracks()
         } catch {
-            if !AppModel.isCancellation(error) {
-                errorText = AppModel.humanError(error)
+            guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
+            phase = .failed(EchoRemoteFailure.message(for: error))
+        }
+    }
+
+    /// 只为当前可见页的音频文件建 Track（一次不探测整个大目录）。
+    private func resolveVisibleTracks() {
+        resolveTask?.cancel()
+        let pending = visibleEntries.filter {
+            !$0.isDirectory && WebDAVMusicSource.isAudio($0.name)
+                && tracks[$0.path] == nil
+        }
+        guard !pending.isEmpty else { return }
+        resolveTask = Task {
+            for entry in pending {
+                if Task.isCancelled { return }
+                guard let track = await model.cloudTrack(
+                    accountID: accountID, entry: entry) else { continue }
+                if Task.isCancelled { return }
+                tracks[entry.path] = track
             }
         }
-        loading = false
+    }
+
+    private func loadMorePage() {
+        guard pager.loadMore() else { return }
+        resolveVisibleTracks()
+    }
+
+    private func loadMoreIfNeeded(at index: Int) {
+        guard pager.shouldLoadMore(at: index) else { return }
+        loadMorePage()
     }
 }
 
@@ -7095,8 +7256,11 @@ struct CloudDirectoryListView: View {
     let title: String
     @Binding var selected: Set<String>
     @State private var entries: [WebDAVEntry] = []
-    @State private var loading = true
-    @State private var errorText: String?
+    @State private var phase: EchoRemoteLoadPhase = .idle
+    @State private var pager = EchoRemotePager()
+
+    private var dirs: [WebDAVEntry] { entries.filter(\.isDirectory) }
+    private var visibleDirs: [WebDAVEntry] { Array(pager.visibleSlice(dirs)) }
 
     var body: some View {
         List {
@@ -7116,7 +7280,7 @@ struct CloudDirectoryListView: View {
                 Text("勾选要加入曲库的目录，可多选；只扫描选的目录。选了上级目录就不用再选它的子目录。")
             }
             Section("子目录") {
-                ForEach(entries.filter(\.isDirectory)) { entry in
+                ForEach(Array(visibleDirs.enumerated()), id: \.element.id) { index, entry in
                     HStack {
                         Button {
                             toggle(entry.path)
@@ -7140,8 +7304,19 @@ struct CloudDirectoryListView: View {
                             Label(entry.name, systemImage: "folder")
                         }
                     }
+                    .onAppear {
+                        if pager.shouldLoadMore(at: index), pager.loadMore() {}
+                    }
                 }
-                if !loading && entries.filter(\.isDirectory).isEmpty {
+                if pager.hasMore {
+                    Button {
+                        _ = pager.loadMore()
+                    } label: {
+                        Label("显示更多（还有 \(pager.remaining) 个目录）", systemImage: "arrow.down.circle")
+                            .font(.subheadline)
+                    }
+                }
+                if phase == .loaded && dirs.isEmpty {
                     Text("没有子目录").font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -7149,34 +7324,39 @@ struct CloudDirectoryListView: View {
         .echoFormBackdrop()
         .navigationTitle(title)
         .overlay {
-            if loading { ProgressView("正在打开云盘…") }
-            else if let errorText {
+            switch phase {
+            case .idle, .loading:
+                ProgressView("正在打开云盘…")
+            case .failed(let message):
                 VStack(spacing: EchoSpace.m) {
-                    EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+                    EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: message)
                     Button("重试") { Task { await load() } }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                 }
+            case .loaded:
+                EmptyView()
             }
         }
         .task {
-            if entries.isEmpty { await load() }
+            if phase == .idle { await load() }
         }
     }
 
     private func load() async {
-        loading = true
-        errorText = nil
+        phase = .loading
         do {
-            entries = try await model.cloudList(accountID: accountID, path: path)
-        } catch is CancellationError {
-            // 切页取消，不报错。
-        } catch {
-            if !AppModel.isCancellation(error) {
-                errorText = AppModel.humanError(error)
+            let listed = try await EchoRemoteTimeout.run { [model, accountID, path] in
+                try await model.cloudList(accountID: accountID, path: path)
             }
+            guard !Task.isCancelled else { return }
+            entries = listed
+            pager.reset(total: listed.filter(\.isDirectory).count)
+            phase = .loaded
+        } catch {
+            guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
+            phase = .failed(EchoRemoteFailure.message(for: error))
         }
-        loading = false
     }
 
     private func toggle(_ path: String) {
