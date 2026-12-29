@@ -109,6 +109,18 @@ public final class AppModel: ObservableObject {
             }
         }
     }
+    /// 播放专属错误，只给播放页橙字/歌词空态看。搜索、加服务器、云盘
+    /// 扫描等非播放错误写 errorMessage/searchErrorMessage，绝不串进
+    /// 播放页和迷你条（build55“没搜到”串到封面下和副标题的根因）。
+    @Published public private(set) var playbackErrorMessage: String? {
+        didSet {
+            if let playbackErrorMessage,
+               playbackErrorMessage.isEmpty
+                || playbackErrorMessage.contains("CancellationError") {
+                self.playbackErrorMessage = nil
+            }
+        }
+    }
     @Published public var importNotice: String? {
         didSet {
             if let importNotice, importNotice.contains("CancellationError") {
@@ -116,6 +128,10 @@ public final class AppModel: ObservableObject {
             }
         }
     }
+    /// 搜索专属空态/失败文案，只给搜索页看。绝不写全局 errorMessage：
+    /// 迷你条副标题和播放页都读 errorMessage，搜索“没搜到”会串过去
+    /// 盖掉当前歌的歌手名（build55 真机 bug）。
+    @Published public private(set) var searchErrorMessage: String?
     @Published public private(set) var searchResults: [Track] = []
     /// 搜索同歌多来源：preferred track.id -> 全部 variants（可切换来源）。
     @Published public private(set) var searchVariants: [String: [Track]] = [:]
@@ -2321,11 +2337,13 @@ public final class AppModel: ObservableObject {
         guard !q.isEmpty else {
             searchResults = []; searchAlbums = []; searchArtists = []
             searchPlaylists = []; searchVariants = [:]
+            searchErrorMessage = nil
             isSearching = false
             return
         }
         isSearching = true
-        errorMessage = nil
+        // 只清搜索自己的文案，不动全局 errorMessage（播放错误与搜索无关）。
+        searchErrorMessage = nil
         defer {
             if searchGeneration == generation { isSearching = false }
         }
@@ -2378,7 +2396,7 @@ public final class AppModel: ObservableObject {
             // 全部服务器都失败才报错；部分失败不挡其他来源结果。
             if catalogResults.allSatisfy({ $0.catalog == nil }),
                let firstError = catalogResults.first?.errorText {
-                errorMessage = firstError
+                searchErrorMessage = firstError
             }
         }
         var searchSources: [any MusicSource] = [localSource]
@@ -2427,8 +2445,8 @@ public final class AppModel: ObservableObject {
             $0.name.lowercased().contains(needle)
         }
         if results.isEmpty && foundAlbums.isEmpty && foundArtists.isEmpty
-            && searchPlaylists.isEmpty && errorMessage == nil {
-            errorMessage = hasServer ? "没搜到" : "没搜到。先在设置里配服务器，或导入本地歌曲"
+            && searchPlaylists.isEmpty && searchErrorMessage == nil {
+            searchErrorMessage = hasServer ? "没搜到" : "没搜到。先在设置里配服务器，或导入本地歌曲"
         }
     }
 
@@ -2767,7 +2785,7 @@ public final class AppModel: ObservableObject {
 
     public func play(_ track: Track, in list: [Track]) async {
         if offlineMode, track.sourceID != localSource.id, !isDownloaded(track) {
-            errorMessage = "离线模式下只能播放本地和已下载的歌曲"
+            playbackErrorMessage = "离线模式下只能播放本地和已下载的歌曲"
             return
         }
         let tracks = list.isEmpty ? [track] : list
@@ -2975,13 +2993,13 @@ public final class AppModel: ObservableObject {
         }
         await coordinator?.markFailed(trackID: trackID, token: token)
         isPlaying = false; isBuffering = false
-        errorMessage = "播放中断：已自动重取地址续播还是失败，检查网络或云盘登录"
+        playbackErrorMessage = "播放中断：已自动重取地址续播还是失败，检查网络或云盘登录"
         publishNowPlaying()
         _ = message
     }
 
     private func playCurrent(_ track: Track, startAt: Double = 0) async {
-        guard let coordinator else { errorMessage = "播放器没初始化好"; return }
+        guard let coordinator else { playbackErrorMessage = "播放器没初始化好"; return }
         endStatsSession()
         playGeneration += 1
         let generation = playGeneration
@@ -2991,7 +3009,7 @@ public final class AppModel: ObservableObject {
         position = startAt > 0 ? startAt : 0
         duration = Double(track.durationSeconds ?? 0)
         lyrics = nil; coverURL = nil; coverData = nil
-        errorMessage = nil
+        playbackErrorMessage = nil
         publishNowPlaying()
         Task { await loadArtworkAndLyrics(track, generation: generation) }
         // 预热：当前歌立刻匹配（不等批量队列），下一首提前排队，
@@ -3059,7 +3077,9 @@ public final class AppModel: ObservableObject {
             // 错误带来源账号名，定位是哪台服务器/哪个云盘出的问题。
             let prefix = sourceName(forSourceID: track.sourceID)
                 .map { "来源「\($0)」：" } ?? ""
-            reportError(error, prefix: prefix)
+            if !Self.isCancellation(error) {
+                playbackErrorMessage = prefix + Self.humanError(error)
+            }
         }
         if generation == playGeneration { isPreparing = false }
         publishNowPlaying()
@@ -3073,7 +3093,7 @@ public final class AppModel: ObservableObject {
         guard let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource else {
             isPreparing = false
-            errorMessage = "Apple Music 未授权，先到设置里授权"
+            playbackErrorMessage = "Apple Music 未授权，先到设置里授权"
             publishNowPlaying()
             return
         }
@@ -3124,7 +3144,7 @@ public final class AppModel: ObservableObject {
             isPlaying = false
             pauseWhenReady = false
             if !Self.isCancellation(error) {
-                errorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
+                playbackErrorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
                     + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
             }
         }

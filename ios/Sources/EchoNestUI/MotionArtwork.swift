@@ -24,7 +24,142 @@ actor MotionArtworkService {
     private var tokenExpiry: Date = .distantPast
     // 专辑 id -> (动态封面地址, 记录时间)；无动态版记 nil，24 小时后重试。
     private var cache: [String: (url: URL?, at: Date)] = [:]
-    private var inFlight: [String: Task<URL?, Never>] = [:]
+    private var inFlight: [String: Task<(url: URL?, definitive: Bool), Never>] = [:]
+    private var editorialCache: [String: (value: ArtistEditorial?, at: Date)] = [:]
+
+    /// 歌手写真 + 最新发行（amp-api artist editorial artwork）。
+    struct ArtistEditorial: Sendable {
+        struct LatestRelease: Sendable {
+            let albumID: String
+            let title: String
+            let releaseDate: String?
+            let artworkURL: URL?
+            let songCount: Int?
+            let isSingle: Bool
+        }
+        let imageURL: URL
+        let latest: LatestRelease?
+    }
+
+    /// 歌手写真：iTunes 按名严格对上拿目录 artistId（陈奕迅→陳奕迅
+    /// 繁简归一相等），再 amp-api artists/{id} 取 editorial artwork
+    /// （2400 写真，不是专辑封面）；美区优先 us→tw→hk。
+    /// 失败只缓存 10 分钟，不缓存死。
+    func artistEditorial(name: String, sourceArtistID: String) async
+        -> ArtistEditorial? {
+        let key = Self.simplified(name)
+        if let hit = editorialCache[key] {
+            let ttl: TimeInterval = hit.value == nil ? 600 : 7 * 24 * 3600
+            if Date().timeIntervalSince(hit.at) < ttl { return hit.value }
+        }
+        var ids: [String] = []
+        if let searched = await iTunesSearchArtistID(name: name) {
+            ids.append(searched)
+        }
+        let parts = sourceArtistID.split(separator: ":").map(String.init)
+        if parts.count == 2, parts[0] == "catalog",
+           parts[1].allSatisfy(\.isNumber), !ids.contains(parts[1]) {
+            ids.append(parts[1])
+        }
+        var result: ArtistEditorial?
+        outer: for id in ids {
+            for attempt in 0..<2 {
+                guard let token = await webToken(forceRefresh: attempt > 0)
+                else { break outer }
+                var rejected = false
+                for storefront in ["us", "tw", "hk"] {
+                    guard let artist = await ampJSON(
+                        path: "catalog/\(storefront)/artists/\(id)",
+                        token: token) else { continue }
+                    if artist.rejected { rejected = true; break }
+                    guard let attrs = (artist.json["data"] as? [[String: Any]])?
+                            .first?["attributes"] as? [String: Any],
+                          let artwork = attrs["artwork"] as? [String: Any],
+                          let template = artwork["url"] as? String,
+                          let imageURL = Self.artworkURL(template, width: 1400,
+                                                         height: 1400)
+                    else { continue }
+                    var latest: ArtistEditorial.LatestRelease?
+                    if let view = await ampJSON(
+                        path: "catalog/\(storefront)/artists/\(id)"
+                            + "/view/latest-release", token: token),
+                       !view.rejected,
+                       let item = (view.json["data"] as? [[String: Any]])?.first,
+                       let albumID = item["id"] as? String,
+                       let a = item["attributes"] as? [String: Any],
+                       let title = a["name"] as? String {
+                        let art = (a["artwork"] as? [String: Any])?["url"]
+                            as? String
+                        latest = .init(
+                            albumID: albumID, title: title,
+                            releaseDate: a["releaseDate"] as? String,
+                            artworkURL: art.flatMap {
+                                Self.artworkURL($0, width: 600, height: 600) },
+                            songCount: a["availableTrackCount"] as? Int,
+                            isSingle: a["isSingle"] as? Bool ?? false)
+                    }
+                    result = ArtistEditorial(imageURL: imageURL, latest: latest)
+                    break outer
+                }
+                if !rejected { break }
+            }
+        }
+        editorialCache[key] = (result, Date())
+        return result
+    }
+
+    private func iTunesSearchArtistID(name: String) async -> String? {
+        struct Item: Decodable { let artistId: Int?; let artistName: String? }
+        struct Response: Decodable { let results: [Item] }
+        for country in ["US", "TW", "HK"] {
+            var c = URLComponents(string: "https://itunes.apple.com/search")
+            c?.queryItems = [URLQueryItem(name: "term", value: name),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "musicArtist"),
+                URLQueryItem(name: "limit", value: "10"),
+                URLQueryItem(name: "country", value: country)]
+            guard let url = c?.url,
+                  let (data, resp) = try? await URLSession.shared.data(from: url),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let decoded = try? JSONDecoder().decode(Response.self, from: data)
+            else { continue }
+            for item in decoded.results {
+                if let id = item.artistId,
+                   Self.simplified(item.artistName ?? "") == Self.simplified(name) {
+                    return String(id)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func ampJSON(path: String, token: String) async
+        -> (json: [String: Any], rejected: Bool)? {
+        guard let url = URL(string:
+            "https://amp-api.music.apple.com/v1/" + path) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("https://music.apple.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://music.apple.com/", forHTTPHeaderField: "Referer")
+        req.timeoutInterval = 12
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return nil }
+        if http.statusCode == 401 || http.statusCode == 403 {
+            self.token = nil; tokenExpiry = .distantPast
+            return ([:], true)
+        }
+        guard (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else { return nil }
+        return (json, false)
+    }
+
+    private static func artworkURL(_ template: String, width: Int,
+                                   height: Int) -> URL? {
+        URL(string: template
+            .replacingOccurrences(of: "{w}", with: String(width))
+            .replacingOccurrences(of: "{h}", with: String(height)))
+    }
 
     func motionURL(for track: Track) async -> URL? {
         guard track.sourceID.hasPrefix("appleMusic:") else { return nil }
@@ -46,6 +181,12 @@ actor MotionArtworkService {
            let raw = albumID.split(separator: ":").last,
            raw.allSatisfy(\.isNumber), !ids.contains(String(raw)) {
             ids.append(String(raw))
+        }
+        if ids.isEmpty,
+           let songID = await iTunesSearchSongID(artist: track.artist,
+                                                  title: track.title),
+           let collection = await iTunesLookupCollectionID(trackID: songID) {
+            ids.append(collection)
         }
         return ids
     }
@@ -141,12 +282,18 @@ actor MotionArtworkService {
             if Date().timeIntervalSince(hit.at) < ttl { return hit.url }
         }
         if let running = inFlight[albumID] { return await running.value }
-        let task = Task<URL?, Never> { await self.fetchMotionURL(albumID: albumID) }
+        let task = Task<(url: URL?, definitive: Bool), Never> {
+            await self.fetchMotionURL(albumID: albumID)
+        }
         inFlight[albumID] = task
-        let url = await task.value
+        let result = await task.value
         inFlight[albumID] = nil
-        cache[albumID] = (url, Date())
-        return url
+        // 只有接口明确说没动态版才缓存 nil；令牌/网络失败不缓存，
+        // 下次播放立刻重试，不缓存死。
+        if result.url != nil || result.definitive {
+            cache[albumID] = (result.url, Date())
+        }
+        return result.url
     }
 
     // MARK: - 专辑目录 id
@@ -236,10 +383,11 @@ actor MotionArtworkService {
 
     // MARK: - amp-api 动态封面
 
-    private func fetchMotionURL(albumID: String) async -> URL? {
+    private func fetchMotionURL(albumID: String) async
+        -> (url: URL?, definitive: Bool) {
         for attempt in 0..<2 {
             guard let token = await webToken(forceRefresh: attempt > 0)
-            else { return nil }
+            else { return (nil, false) }
             var tokenRejected = false
             // 美区账号优先，专辑不在美区再试 TW/HK。
             for storefront in ["us", "tw", "hk"] {
@@ -269,15 +417,15 @@ actor MotionArtworkService {
                     break
                 }
                 guard (200..<300).contains(http.statusCode) else { continue }
-                if let motion = Self.parseMotionURL(data) { return motion }
+                if let motion = Self.parseMotionURL(data) { return (motion, true) }
                 // 200 但无 editorialVideo：这张专辑没有动态版，
                 // 不再换区重试（同一专辑各区一致）。
-                return nil
+                return (nil, true)
             }
             if tokenRejected { continue }
-            return nil
+            return (nil, false)
         }
-        return nil
+        return (nil, false)
     }
 
     /// data[0].attributes.editorialVideo.motionDetailSquare.video
@@ -321,6 +469,10 @@ actor MotionArtworkService {
                       claims.expiry > Date() else { continue }
                 token = candidate
                 tokenExpiry = claims.expiry
+                if let url = Self.tokenCacheURL {
+                    try? candidate.write(to: url, atomically: true,
+                                         encoding: .utf8)
+                }
                 return candidate
             }
         }
@@ -334,7 +486,7 @@ actor MotionArtworkService {
                 + "AppleWebKit/605.1.15 (KHTML, like Gecko) "
                 + "Version/18.0 Mobile/15E148 Safari/604.1",
             forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 20
+        request.timeoutInterval = 30
         guard let (data, response) =
                 try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse,
@@ -385,13 +537,20 @@ struct MotionCoverOverlay: View {
     let cornerRadius: CGFloat
     @State private var url: URL?
     @State private var ready = false
+    @State private var attempt = 0
 
     var body: some View {
         Group {
             if let url {
-                LoopingVideoView(url: url, isPlaying: isPlaying) {
-                    ready = true
-                }
+                LoopingVideoView(url: url, isPlaying: isPlaying,
+                                 onReady: { ready = true },
+                                 onFailure: {
+                                     // 视频层失败：清掉重取，不停在静态图装死。
+                                     ready = false
+                                     self.url = nil
+                                     attempt += 1
+                                 })
+                .id(attempt)
                 .opacity(ready ? 1 : 0)
                 .animation(.easeInOut(duration: 0.35), value: ready)
             }
@@ -399,30 +558,46 @@ struct MotionCoverOverlay: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius,
                                     style: .continuous))
         .allowsHitTesting(false)
-        .task(id: track.id) {
-            url = nil
-            ready = false
-            url = await MotionArtworkService.shared.motionURL(for: track)
+        .task(id: "\(track.id):\(attempt)") {
+            // 取不到动态版地址就退避重试（令牌/网络抖动），
+            // 不一首歌只试一次。
+            for delay in [0.0, 4, 12, 30] {
+                if delay > 0 {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                if Task.isCancelled { return }
+                if let found = await MotionArtworkService.shared
+                    .motionURL(for: track) {
+                    url = found
+                    return
+                }
+            }
         }
     }
 }
 
 /// 静音循环视频（HLS/MP4 都可），不抢音频会话。
+/// AVQueuePlayer+looper 播 HLS 在真机有不出画的记录，
+/// 改普通 AVPlayer + 播完 seek 回零循环。
 private struct LoopingVideoView: UIViewRepresentable {
     let url: URL
     let isPlaying: Bool
     let onReady: () -> Void
+    let onFailure: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onReady: onReady) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onReady: onReady, onFailure: onFailure)
+    }
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         let item = AVPlayerItem(url: url)
-        let player = AVQueuePlayer()
+        item.preferredForwardBufferDuration = 2
+        let player = AVPlayer(playerItem: item)
         player.isMuted = true
         player.actionAtItemEnd = .none
-        context.coordinator.looper = AVPlayerLooper(player: player,
-                                                    templateItem: item)
+        player.automaticallyWaitsToMinimizeStalling = false
         context.coordinator.player = player
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspectFill
@@ -443,27 +618,44 @@ private struct LoopingVideoView: UIViewRepresentable {
     static func dismantleUIView(_ view: PlayerLayerView,
                                 coordinator: Coordinator) {
         coordinator.player?.pause()
-        coordinator.looper = nil
         coordinator.player = nil
         coordinator.observation?.invalidate()
+        if let endObserver = coordinator.endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
     }
 
     final class Coordinator {
-        var player: AVQueuePlayer?
-        var looper: AVPlayerLooper?
+        var player: AVPlayer?
         var observation: NSKeyValueObservation?
+        var endObserver: NSObjectProtocol?
         private let onReady: () -> Void
+        private let onFailure: () -> Void
         private var reported = false
 
-        init(onReady: @escaping () -> Void) { self.onReady = onReady }
+        init(onReady: @escaping () -> Void,
+             onFailure: @escaping () -> Void) {
+            self.onReady = onReady
+            self.onFailure = onFailure
+        }
 
         func observe(item: AVPlayerItem) {
             observation = item.observe(\.status, options: [.initial, .new]) {
                 [weak self] item, _ in
-                guard let self, !self.reported,
-                      item.status == .readyToPlay else { return }
-                self.reported = true
-                DispatchQueue.main.async { self.onReady() }
+                guard let self, !self.reported else { return }
+                if item.status == .readyToPlay {
+                    self.reported = true
+                    DispatchQueue.main.async { self.onReady() }
+                } else if item.status == .failed {
+                    self.reported = true
+                    DispatchQueue.main.async { self.onFailure() }
+                }
+            }
+            endObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemDidPlayToEndTime,
+                object: item, queue: .main) { [weak self] _ in
+                self?.player?.seek(to: .zero)
+                self?.player?.play()
             }
         }
     }

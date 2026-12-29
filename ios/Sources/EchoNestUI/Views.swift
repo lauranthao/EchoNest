@@ -3580,6 +3580,8 @@ struct ArtistDetailView: View {
     @State private var coverData: Data?
     @State private var heroTitleVisible = true
     @State private var lastLoadedAt: Date?
+    @State private var editorial: MotionArtworkService.ArtistEditorial?
+    @State private var editorialImage: Data?
 
     /// EP 与单曲：曲目数 <=6 的专辑归 EP 与单曲架，其余专辑架。
     /// 服务器没给曲目数时全部进专辑架，不猜。
@@ -3590,14 +3592,6 @@ struct ArtistDetailView: View {
         albums.filter { ($0.songCount ?? 7) <= 6 }
     }
     private var hasContent: Bool { !albums.isEmpty || !topTracks.isEmpty }
-    private var metadata: String {
-        var parts: [String] = []
-        let albumCount = albums.isEmpty ? artist.albumCount : albums.count
-        if let albumCount, albumCount > 0 { parts.append("\(albumCount) 张专辑") }
-        if !topTracks.isEmpty { parts.append("\(topTracks.count) 首热门") }
-        return parts.joined(separator: " · ")
-    }
-
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 760
@@ -3620,11 +3614,62 @@ struct ArtistDetailView: View {
                             sections(pageWidth: geometry.size.width)
                         }
                     }
+                    .ignoresSafeArea(edges: .top)
                 }
             }
             .coordinateSpace(name: "echoDetailScroll")
             .navigationTitle(wide || !heroTitleVisible ? artist.name : "")
-            .detailArtworkBackground(coverData: coverData, enabled: !wide)
+            // 参考图整页深色沉浸：不用封面取色浅背景。
+            .background(Color.black.ignoresSafeArea())
+            .environment(\.colorScheme, .dark)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar, .tabBar)
+            .toolbar {
+                if !wide {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 18) {
+                            ShareLink(item: "\(artist.name)\n来自 EchoNest") {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 19, weight: .medium))
+                            }
+                            .accessibilityLabel("分享")
+                            Menu {
+                                Button { showInfo = true } label: {
+                                    Label("歌手信息",
+                                          systemImage: "info.circle")
+                                }
+                                if artist.sourceID != model.localSource.id {
+                                    Button {
+                                        model.downloadAll(topTracks)
+                                        echoHaptic()
+                                    } label: {
+                                        Label("下载热门",
+                                              systemImage: "arrow.down.circle")
+                                    }
+                                    .disabled(topTracks.isEmpty)
+                                }
+                                Button {
+                                    echoHaptic()
+                                    Task { await model.playShuffled(topTracks) }
+                                } label: {
+                                    Label("随机播放", systemImage: "shuffle")
+                                }
+                                .disabled(topTracks.isEmpty)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("更多操作")
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 48)
+                        .detailGlass(in: Capsule())
+                    }
+                }
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .onPreferenceChange(DetailTitleVisibilityKey.self) { heroTitleVisible = $0 }
@@ -3641,6 +3686,15 @@ struct ArtistDetailView: View {
         .refreshable { await load(force: true) }
         .task { await load(force: false) }
         .task(id: artist.id) { coverData = await model.coverData(for: artist) }
+        .task(id: "editorial:\(artist.id)") {
+            // 歌手写真（amp-api editorial artwork），不是专辑封面。
+            editorial = await MotionArtworkService.shared.artistEditorial(
+                name: artist.name, sourceArtistID: artist.sourceArtistID)
+            if let url = editorial?.imageURL,
+               let (data, _) = try? await URLSession.shared.data(from: url) {
+                editorialImage = data
+            }
+        }
         .sheet(isPresented: $showInfo) { infoSheet }
     }
 
@@ -3662,13 +3716,26 @@ struct ArtistDetailView: View {
     /// Apple Music 歌手页头（照参考图）：全屏大图、名字居中、
     /// 大圆形播放键、左右 i 与星标。
     private func artistHeader(pageWidth: CGFloat) -> some View {
-        let height = min(max(pageWidth * 1.15, 440), 580)
+        // 参考图大图顶到状态栏、约占屏高六成。
+        let height = min(max(pageWidth * 1.42, 520), 640)
         return ZStack(alignment: .bottom) {
+            #if canImport(UIKit)
+            if let editorialImage, let uiImage = UIImage(data: editorialImage) {
+                Image(uiImage: uiImage).resizable().scaledToFill()
+                    .frame(width: pageWidth, height: height)
+                    .clipped()
+            } else if loading && !hasContent {
+                DetailSkeletonBlock(cornerRadius: 0)
+            } else {
+                ArtistCoverView(model: model, artist: artist, cornerRadius: 0)
+            }
+            #else
             if loading && !hasContent {
                 DetailSkeletonBlock(cornerRadius: 0)
             } else {
                 ArtistCoverView(model: model, artist: artist, cornerRadius: 0)
             }
+            #endif
             LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.75)],
                            startPoint: .center, endPoint: .bottom)
             VStack(spacing: 10) {
@@ -3684,10 +3751,6 @@ struct ArtistDetailView: View {
                                     in: .named("echoDetailScroll")).maxY > 8)
                         }
                     }
-                if !metadata.isEmpty {
-                    Text(metadata).font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                }
                 HStack(spacing: 28) {
                     Button { showInfo = true } label: {
                         Image(systemName: "info.circle")
@@ -3705,9 +3768,9 @@ struct ArtistDetailView: View {
                         }
                     } label: {
                         Image(systemName: "play.fill")
-                            .font(.system(size: 30, weight: .bold))
+                            .font(.system(size: 34, weight: .bold))
                             .foregroundStyle(.black)
-                            .frame(width: 72, height: 72)
+                            .frame(width: 84, height: 84)
                             .background(.white, in: Circle())
                             .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
                     }
@@ -3730,7 +3793,7 @@ struct ArtistDetailView: View {
                 .padding(.top, 6)
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, 26)
+            .padding(.bottom, 30)
             .frame(maxWidth: .infinity)
         }
         .frame(width: pageWidth, height: height)
@@ -3779,7 +3842,7 @@ struct ArtistDetailView: View {
     }
 
     private func hero(coverSize: CGFloat, sidebar: Bool) -> some View {
-        DetailHero(title: artist.name, metadata: metadata, coverSize: coverSize,
+        DetailHero(title: artist.name, metadata: "", coverSize: coverSize,
                    isLoading: loading && !hasContent,
                    topPadding: sidebar ? 0 : 20,
                    titleTopPadding: sidebar ? 16 : 24,
@@ -3805,7 +3868,9 @@ struct ArtistDetailView: View {
                            actionTitle: "重试") { Task { await load(force: true) } }
                     .frame(maxWidth: .infinity)
             } else {
-                if let latest = albums.sorted(by: {
+                if let latest = editorial?.latest {
+                    latestReleaseCard(latest)
+                } else if let latest = albums.sorted(by: {
                     ($0.year ?? 0) > ($1.year ?? 0)
                 }).first, latest.year != nil {
                     latestRelease(latest)
@@ -3835,60 +3900,154 @@ struct ArtistDetailView: View {
         .transition(.opacity)
     }
 
-    /// 最新发行：大封面行，点进专辑。
+    /// 最新发行：参考图深色大卡（小封面+日期+标题+首数+加号），
+    /// 数据优先 amp-api latest-release，本地专辑兜底。
+    private func latestReleaseCard(
+        _ latest: MotionArtworkService.ArtistEditorial.LatestRelease
+    ) -> some View {
+        let album = albums.first {
+            $0.sourceAlbumID.contains(latest.albumID)
+        } ?? Album(sourceID: artist.sourceID,
+                   sourceAlbumID: "catalog:\(latest.albumID)",
+                   title: latest.title, artist: artist.name,
+                   year: latest.releaseDate.flatMap { Int($0.prefix(4)) },
+                   coverArtID: latest.artworkURL?.absoluteString,
+                   songCount: latest.songCount)
+        return VStack(alignment: .leading, spacing: 12) {
+            DetailSectionHeader(title: "最新发行", showsChevron: false) {
+                EmptyView()
+            }
+            HStack(spacing: 16) {
+                NavigationLink(value: EchoDestination.album(album)) {
+                    HStack(spacing: 16) {
+                        AlbumCoverView(model: model, album: album,
+                                       cornerRadius: 10)
+                            .frame(width: 112, height: 112)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let date = latest.releaseDate {
+                                Text(Self.releaseDateText(date))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(latest.title).font(.headline)
+                                .foregroundStyle(.primary).lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let count = latest.songCount {
+                                Text("\(count) 首歌曲")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(DetailPressButtonStyle())
+                Button {
+                    echoHaptic(); model.toggleFavorite(album: album)
+                } label: {
+                    Image(systemName: model.isFavorite(album: album)
+                          ? "checkmark" : "plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.isFavorite(album: album)
+                                    ? "取消收藏专辑" : "收藏专辑")
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 20,
+                                             style: .continuous))
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private static func releaseDateText(_ raw: String) -> String {
+        let parts = raw.prefix(10).split(separator: "-")
+        guard parts.count == 3, let year = Int(parts[0]),
+              let month = Int(parts[1]), let day = Int(parts[2])
+        else { return String(raw.prefix(4)) }
+        return "\(year)年\(month)月\(day)日"
+    }
+
     private func latestRelease(_ album: Album) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             DetailSectionHeader(title: "最新发行", showsChevron: false) {
                 EmptyView()
             }
-            NavigationLink(value: EchoDestination.album(album)) {
-                HStack(spacing: 16) {
-                    AlbumCoverView(model: model, album: album, cornerRadius: 10)
-                        .frame(width: 140, height: 140)
-                        .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let year = album.year {
-                            Text(String(year)).font(.subheadline)
-                                .foregroundStyle(.secondary)
+            HStack(spacing: 16) {
+                NavigationLink(value: EchoDestination.album(album)) {
+                    HStack(spacing: 16) {
+                        AlbumCoverView(model: model, album: album,
+                                       cornerRadius: 10)
+                            .frame(width: 112, height: 112)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let year = album.year {
+                                Text(String(year)).font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(album.title).font(.headline)
+                                .foregroundStyle(.primary).lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let count = album.songCount {
+                                Text("\(count) 首歌曲")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text((album.songCount ?? 7) <= 6
+                                     ? "EP / 单曲" : "专辑")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        Text(album.title).font(.headline)
-                            .foregroundStyle(.primary).lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Text((album.songCount ?? 7) <= 6 ? "EP / 单曲" : "专辑")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.forward")
-                        .font(.body.weight(.semibold)).foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 140)
-                .contentShape(Rectangle())
+                .buttonStyle(DetailPressButtonStyle())
+                Button {
+                    echoHaptic(); model.toggleFavorite(album: album)
+                } label: {
+                    Image(systemName: model.isFavorite(album: album)
+                          ? "checkmark" : "plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.isFavorite(album: album)
+                                    ? "取消收藏专辑" : "收藏专辑")
             }
-            .buttonStyle(DetailPressButtonStyle())
+            .padding(16)
+            .background(Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 20,
+                                             style: .continuous))
+            .padding(.horizontal, 20)
         }
     }
 
     /// 热门单曲：Apple Music 式列表前 5 首，标题进全部。
     private var topSongsList: some View {
         VStack(alignment: .leading, spacing: 8) {
-            DetailSectionHeader(title: "热门单曲") {
+            DetailSectionHeader(title: "歌曲排行") {
                 ArtistTopSongsView(model: model, artist: artist)
             }
             VStack(spacing: 0) {
                 ForEach(Array(topTracks.prefix(5).enumerated()),
                         id: \.element.id) { index, track in
-                    HStack(spacing: 4) {
-                        Text("\(index + 1)")
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28)
-                        TrackRow(model: model, track: track,
-                                 isCurrent: track.id == model.currentTrack?.id,
-                                 secondaryOverride: track.album ?? artist.name,
-                                 detailStyle: true) {
-                            Task { await model.play(track, in: topTracks) }
-                        }
+                    TrackRow(model: model, track: track,
+                             isCurrent: track.id == model.currentTrack?.id,
+                             secondaryOverride: [track.album,
+                                                 track.year.map {
+                                                     "\($0)年" }]
+                                .compactMap { $0 }
+                                .joined(separator: " · "),
+                             detailStyle: true) {
+                        Task { await model.play(track, in: topTracks) }
                     }
                     if index < min(5, topTracks.count) - 1 {
                         Divider().padding(.leading, 60)
@@ -5047,7 +5206,7 @@ struct SearchView: View {
                         VStack(spacing: EchoSpace.s) {
                             Image(systemName: "magnifyingglass")
                                 .font(.largeTitle).foregroundStyle(.secondary)
-                            Text(model.errorMessage ?? "没搜到「\(trimmed)」")
+                            Text(model.searchErrorMessage ?? "没搜到「\(trimmed)」")
                                 .font(.headline)
                                 .multilineTextAlignment(.center)
                             Button("重试") { Task { await runSearch() } }

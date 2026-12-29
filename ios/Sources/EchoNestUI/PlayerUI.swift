@@ -35,13 +35,8 @@ struct MiniPlayerBar: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private var isWideBar: Bool { horizontalSizeClass == .regular && !inline }
 
-    private var statusText: String? {
-        if model.isPreparing { return "准备中…" }
-        if model.isBuffering { return "缓冲中…" }
-        if let error = model.errorMessage { return error }
-        return nil
-    }
-
+    // 副标题只认当前歌歌手：准备/缓冲/错误都不占歌手行，
+    // 搜索“没搜到”之类更不能串进来（build55 真机 bug）。
     var body: some View {
         HStack(spacing: EchoSpace.m) {
             // 只有封面/歌名区点开播放页；播控键在按钮外，
@@ -55,7 +50,7 @@ struct MiniPlayerBar: View {
                             .font(inline ? .caption.weight(.semibold)
                                          : .echoCardTitle)
                             .lineLimit(1)
-                        Text(statusText ?? track.artist)
+                        Text(track.artist)
                             .font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -106,7 +101,7 @@ struct MiniPlayerBar: View {
             .frame(width: side, height: side)
     }
 
-    /// 缓冲不换 spinner：播放键保持原图标，状态文案占歌手行。
+    /// 缓冲不换 spinner：播放键保持原图标，副标题始终是歌手名。
     private var playPauseButton: some View {
         EchoPlayPauseButton(isPlaying: model.isPlaying) {
             echoHaptic()
@@ -1046,7 +1041,7 @@ public struct PlayerView: View {
             VStack(spacing: 0) {
                 coverPager(track, side: coverSide, compact: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let message = model.errorMessage {
+                if let message = model.playbackErrorMessage {
                     Text(message).font(.footnote).foregroundStyle(.orange)
                         .multilineTextAlignment(.center)
                         .padding(.top, EchoSpace.s)
@@ -1148,7 +1143,7 @@ public struct PlayerView: View {
             VStack(spacing: 0) {
                 coverPager(track, side: coverSide, compact: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let message = model.errorMessage {
+                if let message = model.playbackErrorMessage {
                     Text(message).font(.footnote).foregroundStyle(.orange)
                         .multilineTextAlignment(.center)
                         .padding(.top, EchoSpace.s)
@@ -2204,11 +2199,11 @@ struct LyricsPage: View {
                         stateView(icon: "doc.text", title: "本地歌曲没有歌词",
                                   message: "把同名 .lrc 文件和歌曲一起导入就能显示",
                                   showsRetry: false)
-                    } else if model.errorMessage != nil {
-                        // errorMessage 是播放错误，不是歌词错误，别误导。
+                    } else if model.playbackErrorMessage != nil {
+                        // playbackErrorMessage 是播放错误，不是歌词错误，别误导。
                         stateView(icon: "exclamationmark.octagon",
                                   title: "这首歌放不了",
-                                  message: model.errorMessage ?? "",
+                                  message: model.playbackErrorMessage ?? "",
                                   showsRetry: true,
                                   retryTitle: "重新播放") {
                             model.retryCurrent()
