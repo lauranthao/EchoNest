@@ -55,10 +55,13 @@ enum UpdateChecker {
     static func evaluate(tag: String, pageURL: URL?,
                          currentVersion: String, currentBuild: String) -> UpdateCheckResult {
         let latest = versionNumbers(in: tag)
-        let current = versionNumbers(in: currentVersion) + versionNumbers(in: currentBuild)
-        guard !current.isEmpty else {
+        let version = versionNumbers(in: currentVersion)
+        // 版本号本身读不到（"未知"）就如实说无法判断；不能只拿 build 号
+        // 拼进比较数组，否则 build 65 会被当成主版本 65，永远报「已是最新」。
+        guard !version.isEmpty else {
             return .unavailable(reason: "当前版本未知，无法判断是否有新版本。")
         }
+        let current = version + versionNumbers(in: currentBuild)
         guard !latest.isEmpty else {
             return .unavailable(reason: "公开源最新标签「\(tag)」里没有可识别的版本号。")
         }

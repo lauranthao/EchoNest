@@ -58,10 +58,18 @@ enum AutoMixPlanner {
             }
             if let a = current.keyPitchClass, let b = next.keyPitchClass {
                 // 五度圈：同调/属调/下属调/关系大小调都算顺。
-                let fifthsA = (a * 7) % 12
+                // 小调在主音基础上折算到关系大调（+3 个半音 = 五度圈 +9 格），
+                // 两边调性不同时把小的那一侧折过去再比距离。
+                // 旧代码固定把 B 侧 +3 格：只有「当前小调」时凑巧等价，
+                // 「下一首小调」会朝反方向偏，关系大小调被判成相距 6 格（最不协和）。
+                var fifthsA = (a * 7) % 12
                 var fifthsB = (b * 7) % 12
-                if next.isMinor != current.isMinor {
-                    fifthsB = (fifthsB + 3) % 12
+                if current.isMinor != next.isMinor {
+                    if current.isMinor {
+                        fifthsA = (fifthsA + 9) % 12
+                    } else {
+                        fifthsB = (fifthsB + 9) % 12
+                    }
                 }
                 let dist = min(abs(fifthsA - fifthsB),
                                12 - abs(fifthsA - fifthsB))

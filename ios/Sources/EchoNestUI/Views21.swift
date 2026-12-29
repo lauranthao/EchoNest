@@ -9,14 +9,12 @@ struct EQSettingsView: View {
             Section {
                 Toggle("启用均衡器", isOn: Binding(
                     get: { model.eqSettings.enabled },
-                    set: { var s = model.eqSettings; s.enabled = $0; model.eqSettings = s }))
+                    set: { model.eqSettings = model.eqSettings.settingEnabled($0) }))
                 Picker("预设", selection: Binding(
                     get: { model.eqSettings.presetName },
                     set: { name in
-                        if let preset = EQSettings.preset(named: name) {
-                            var s = preset; s.enabled = model.eqSettings.enabled
-                            model.eqSettings = s
-                        }
+                        let next = model.eqSettings.selectingPreset(named: name)
+                        if next != model.eqSettings { model.eqSettings = next }
                     })) {
                     ForEach(EQSettings.presets, id: \.presetName) {
                         Text($0.presetName).tag($0.presetName)
@@ -401,6 +399,8 @@ struct WiFiTransferView: View {
     @StateObject private var server = WiFiTransferServer()
     /// 点了开启后等监听就绪的过渡态：避免用户面对一个没反应的按钮连点。
     @State private var starting = false
+    /// 开启尝试的代次：延时兜底只认最后一次尝试。
+    @State private var startAttempt = 0
     var body: some View {
         Form {
             Section {
@@ -417,19 +417,23 @@ struct WiFiTransferView: View {
                         Text("访问码 \(server.accessCode)").foregroundStyle(.secondary)
                     }
                     Button("停止", role: .destructive) {
+                        startAttempt += 1
                         starting = false
                         server.stop()
                     }
                 } else {
                     Button {
                         starting = true
+                        startAttempt += 1
+                        let attempt = startAttempt
                         server.start { urls in
                             Task { @MainActor in await model.importLocal(urls) }
                         }
                         // 监听起不来（端口被占等）时服务端不会回调，这里兜底复位。
+                        // 只复位本次尝试，避免上一次的延时把新一轮「正在开启」提前关掉。
                         Task { @MainActor in
                             try? await Task.sleep(for: .seconds(3))
-                            starting = false
+                            if attempt == startAttempt { starting = false }
                         }
                     } label: {
                         HStack(spacing: 8) {
@@ -446,10 +450,14 @@ struct WiFiTransferView: View {
             }
         }
         .onChange(of: server.isRunning) { _, running in
-            if running { starting = false }
+            if running {
+                startAttempt += 1
+                starting = false
+            }
         }
         .navigationTitle("Wi-Fi 传歌").navigationBarTitleDisplayMode(.inline)
         .onDisappear {
+            startAttempt += 1
             starting = false
             server.stop()
         }

@@ -545,8 +545,9 @@ extension AppModel {
         downloadedTracks.reduce(0) { sum, track in
             let url = LocalMusicSource.libraryDirectory
                 .appendingPathComponent(track.sourceTrackID)
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            return sum + (size ?? 0)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
         }
     }
 }

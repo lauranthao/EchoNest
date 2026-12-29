@@ -58,6 +58,8 @@ public final class AppModel: ObservableObject {
             if oldValue?.id != currentTrack?.id {
                 updateCurrentQuality()
             }
+            // 切歌立刻同步小组件，不用等下一个 0.25 秒进度 tick（暂停时根本没有 tick）。
+            publishWidgetState()
         }
     }
     /// 当前歌曲真实音质（实际流/文件参数探测，拿不到为 nil 不虚标）。
@@ -73,7 +75,12 @@ public final class AppModel: ObservableObject {
     var rowQualityCacheLoaded = false
     var rowQualitySaveTask: Task<Void, Never>?
     @Published public private(set) var isPlaying = false {
-        didSet { syncLyricsStage() }
+        didSet {
+            syncLyricsStage()
+            // 播放/暂停/缓冲状态一变就刷新小组件；只在 tick 里刷新会让暂停后的
+            // 小组件一直停在「正在播放」。
+            publishWidgetState()
+        }
     }
     @Published public private(set) var isPreparing = false {
         didSet { syncLyricsStage() }

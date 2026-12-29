@@ -1711,7 +1711,8 @@ public struct PlayerView: View {
                         .foregroundStyle(.white.opacity(0.75))
                     Spacer()
                 }
-                Text("−" + clock(model.duration - value))
+                // 左端已切到剩余时间时右端改显总时长，不再两边重复同一个数。
+                Text(showsRemainingTime ? clock(model.duration) : "−" + clock(model.duration - value))
             }
             .font(.footnote.monospacedDigit())
             .foregroundStyle(.white.opacity(0.55))
