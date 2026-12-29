@@ -201,7 +201,8 @@ struct MiniPlayerBar: View {
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(EchoMiniControlButtonStyle())
-            .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(isLoading ? "正在加载"
+                                : (model.isPlaying ? "暂停" : "播放"))
             if !inline {
                 Button {
                     lastControlTapAt = Date()
@@ -984,6 +985,8 @@ public struct PlayerView: View {
             .onDisappear {
                 skipPressTask?.cancel()
                 skipPressTask = nil
+                toastTask?.cancel()
+                toastTask = nil
                 backgroundFadeTask?.cancel()
                 backgroundFadeTask = nil
             }
@@ -1243,15 +1246,15 @@ public struct PlayerView: View {
         let stripRows: Int = {
             guard availableHeight > 420, !upNext.isEmpty else { return 0 }
             let cap = availableHeight < 700 ? 2 : 3
-            let spacingBudget = metrics.totalHeight + 56 + 32 + 26 + 240
+            let spacingBudget = metrics.totalHeight + headerHeight + 32 + 26 + 240
             let fit = Int((availableHeight - spacingBudget) / Self.upNextRowHeight)
             return max(1, min(upNext.count, cap, fit))
         }()
         let stripHeight = stripRows > 0
             ? 26 + CGFloat(stripRows) * Self.upNextRowHeight : 0
         let coverSide = max(0, min(contentWidth,
-                                   availableHeight - metrics.totalHeight - 56 - 32
-                                       - stripHeight))
+                                   availableHeight - metrics.totalHeight
+                                       - headerHeight - 32 - stripHeight))
         return ZStack(alignment: .bottom) {
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
@@ -1290,9 +1293,9 @@ public struct PlayerView: View {
                 coverPager(track, side: coverSide, compact: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let message = model.playbackErrorMessage {
-                    Text(message).font(.footnote).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center)
+                    PlaybackErrorBanner(model: model, message: message)
                         .padding(.top, EchoSpace.s)
+                        .padding(.horizontal, EchoSpace.m)
                 }
                 header(track, width: controlsWidth)
                     .padding(.top, 20)
@@ -1388,18 +1391,19 @@ public struct PlayerView: View {
             ? ControlMetrics(scale: min(1, max(0.72, availableHeight * 0.62 / 280)))
             : ControlMetrics(width: controlsWidth)
         let coverSide = phoneLandscape
-            ? max(0, min(leftWidth, availableHeight - 56 - 14))
+            ? max(0, min(leftWidth, availableHeight - headerHeight - 14))
             : max(0, min(leftWidth,
-                         availableHeight - metrics.totalHeight - 56 - 32))
+                         availableHeight - metrics.totalHeight
+                             - headerHeight - 32))
         return HStack(alignment: .top, spacing: gutter) {
             // 左栏：封面 + 歌名行（大屏再加整套控制）。
             VStack(spacing: 0) {
                 coverPager(track, side: coverSide, compact: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let message = model.playbackErrorMessage {
-                    Text(message).font(.footnote).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center)
+                    PlaybackErrorBanner(model: model, message: message)
                         .padding(.top, EchoSpace.s)
+                        .padding(.horizontal, EchoSpace.m)
                 }
                 header(track, width: phoneLandscape ? coverSide : controlsWidth)
                     .padding(.top, phoneLandscape ? 14 : 20)
@@ -1549,6 +1553,8 @@ public struct PlayerView: View {
         .accessibilityLabel(isCurrent
                             ? (compact ? "封面，点按打开歌词" : "封面，点按全屏歌词")
                             : "")
+        // 前后两页封面只是预览，别让 VoiceOver 停在空标签上。
+        .accessibilityHidden(!isCurrent)
         .accessibilityAction(named: Text("下一首")) {
             guard isCurrent, nextTrack != nil else { return }
             performSkip(isNext: true)
@@ -1621,8 +1627,16 @@ public struct PlayerView: View {
                 withAnimation(.easeInOut(duration: 0.24)) {
                     coverDrag = goNext ? -(side + spacing) : (side + spacing)
                 }
+                let originTrackID = model.currentTrack?.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                     Task {
+                        // 飞行途中歌已经换了（刚好播完自动下一首/外部切歌）：
+                        // 这次滑动的目标已过期，别再切一次把新歌跳掉。
+                        guard model.currentTrack?.id == originTrackID else {
+                            coverDrag = 0
+                            coverFlying = false
+                            return
+                        }
                         if goNext { await model.next() } else { await model.previous() }
                         coverDrag = 0
                         coverFlying = false
@@ -1631,7 +1645,7 @@ public struct PlayerView: View {
             }
     }
 
-    // MARK: 歌名 / 歌手行（title3 / 白0.62 / 总高56，点歌手跳歌手页）
+    // MARK: 歌名 / 歌手 / 状态行（title3 / 白0.62，点歌手跳歌手页）
 
     private func metadataColumn(_ track: Track) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -1696,7 +1710,7 @@ public struct PlayerView: View {
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
-        .frame(width: width, height: 56)
+        .frame(width: width, height: headerHeight)
     }
 
     /// 歌词/队列页头：小封面（点按回封面）+ 歌名行。
@@ -1713,7 +1727,17 @@ public struct PlayerView: View {
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
-        .frame(width: width, height: coverSide)
+        // 高度只定下限：歌名行带状态行时三行文字比小封面高，
+        // 写死 coverSide 会让文字溢出压到下面的歌词工具栏。
+        .frame(width: width)
+        .frame(minHeight: coverSide)
+    }
+
+    /// 歌名行高度：歌名 + 歌手两行按 56 排；当前歌带状态行时
+    /// 多一行 caption（约 16pt + 间距 2），固定 56 会上下各溢出几 pt，
+    /// 顶到封面、底进「接下来播放」。封面让位按同一高度算。
+    private var headerHeight: CGFloat {
+        playerStatusLine == nil ? 56 : 74
     }
 
     /// 裸 ellipsis 菜单（框40，tint 白 + 深色）：歌词时间调节 /
@@ -1893,13 +1917,21 @@ public struct PlayerView: View {
     }
 
     private func progress(metrics: ControlMetrics) -> some View {
-        let total = max(model.duration, 1)
-        let value = scrubbing ?? holdSeekTarget ?? seekHold ?? model.position
+        // 时长未知（直播流 / 还没探测出总长）：不画占比、不可拖，
+        // 右端显「--:--」。旧实现用 max(duration, 1) 当总量，一点进度条
+        // 或无障碍调节就把进度落到 0–1 秒，歌直接跳回开头。
+        let shown = EchoPlayerStatus.progressModel(
+            position: scrubbing ?? holdSeekTarget ?? seekHold ?? model.position,
+            duration: model.duration)
+        let known = shown.canScrub
+        let total = shown.total ?? 1
+        let value = shown.elapsed
         return VStack(spacing: 5) {
             EchoSlider(
-                fraction: value / total,
+                fraction: shown.fraction,
                 trackHeight: metrics.trackHeight,
                 onScrub: { ratio in
+                    guard known else { return }
                     let target = ratio * total
                     scrubbing = target
                     // 拖动跨过整秒给一次轻触感（不按像素刷屏）。
@@ -1910,6 +1942,7 @@ public struct PlayerView: View {
                     }
                 },
                 onCommit: { ratio in
+                    guard known else { return }
                     let target = ratio * total
                     scrubbing = nil
                     lastScrubTick = -1
@@ -1927,23 +1960,35 @@ public struct PlayerView: View {
                     if active { lastScrubTick = Int(value) } else { lastScrubTick = -1 }
                 })
                 .frame(height: 24)
+                .opacity(known ? 1 : 0.4)
+                .allowsHitTesting(known)
                 .overlay(alignment: .topLeading) {
-                    if let scrubbing {
+                    if let scrubbing, known {
                         scrubBubble(scrubbing, total: total)
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14),
                            value: scrubbing != nil)
             HStack {
-                Button {
-                    showsRemainingTime.toggle()
-                    echoHaptic()
-                } label: {
-                    Text(showsRemainingTime ? "−" + clock(model.duration - value) : clock(value))
-                        .contentShape(Rectangle())
+                // 时长未知时没有「剩余」可切，左端只当只读的已播时间。
+                if known {
+                    Button {
+                        showsRemainingTime.toggle()
+                        echoHaptic()
+                    } label: {
+                        Text(EchoPlayerStatus.progressLeftText(
+                            position: value, duration: model.duration,
+                            showsRemaining: showsRemainingTime))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showsRemainingTime
+                                        ? "切换为已播放时间" : "切换为剩余时间")
+                } else {
+                    Text(EchoPlayerStatus.progressLeftText(
+                        position: value, duration: model.duration,
+                        showsRemaining: showsRemainingTime))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showsRemainingTime ? "切换为已播放时间" : "切换为剩余时间")
                 Spacer()
                 if model.currentQualityText?.contains("杜比") == true {
                     Text("Dolby Atmos")
@@ -1952,7 +1997,9 @@ public struct PlayerView: View {
                     Spacer()
                 }
                 // 左端已切到剩余时间时右端改显总时长，不再两边重复同一个数。
-                Text(showsRemainingTime ? clock(model.duration) : "−" + clock(model.duration - value))
+                Text(EchoPlayerStatus.progressRightText(
+                    position: value, duration: model.duration,
+                    showsRemaining: showsRemainingTime))
             }
             .font(.footnote.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.72))
@@ -1960,10 +2007,13 @@ public struct PlayerView: View {
         .frame(height: metrics.progressHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("播放进度")
-        .accessibilityValue("\(clock(value)) / \(clock(model.duration))")
+        .accessibilityValue(EchoPlayerStatus.progressAccessibilityValue(
+            position: value, duration: model.duration))
         .accessibilityAdjustableAction { direction in
-            let delta = direction == .increment ? 10.0 : -10.0
-            let target = min(max(model.position + delta, 0), model.duration)
+            guard let target = EchoPlayerStatus.adjustableTarget(
+                position: model.position,
+                delta: direction == .increment ? 10 : -10,
+                duration: model.duration) else { return }
             Task { await model.seek(to: target) }
         }
     }
@@ -2446,8 +2496,7 @@ public struct PlayerView: View {
     }
 
     private func clock(_ seconds: Double) -> String {
-        let n = seconds.isFinite ? Int(max(seconds, 0)) : 0
-        return String(format: "%d:%02d", n / 60, n % 60)
+        EchoPlayerStatus.clockText(seconds)
     }
 
     // MARK: 背景取色（封面四象限平均）
@@ -2643,6 +2692,42 @@ struct QueueRow: View {
     }
 }
 
+/// 播放失败提示 + 重试。封面页/双栏/歌词页共用：
+/// 旧版只有文字、没有重试入口，而且停在歌词页时完全看不到播放失败；
+/// 现在失败时歌词页工具栏下也会出现这条，点「重试」重播当前歌。
+private struct PlaybackErrorBanner: View {
+    @ObservedObject var model: AppModel
+    let message: String
+
+    var body: some View {
+        Button {
+            echoHaptic()
+            model.retryCurrent()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(message)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                Text("重试")
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .padding(.horizontal, EchoSpace.m)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .accessibilityLabel("播放失败：\(message)")
+        .accessibilityHint("点按重新播放")
+    }
+}
+
 // MARK: - 歌词页
 // 同步歌词走歌词舞台逐字渲染（流动封面背景同画布），点行 cascade
 // 跳转；纯文本/解析不出时间轴退回静态列表（字号36/全屏40、锚点0.36）。
@@ -2715,6 +2800,15 @@ struct LyricsPage: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
+            // 有歌词可看时停在歌词页照样能知道歌放不了并一键重试；
+            // 没歌词的空态自己在 content 里显示「这首歌放不了」。
+            if let message = model.playbackErrorMessage,
+               lyricsStage.hasDocument
+                   || model.lyrics?.lines.isEmpty == false {
+                PlaybackErrorBanner(model: model, message: message)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
             content
         }
     }

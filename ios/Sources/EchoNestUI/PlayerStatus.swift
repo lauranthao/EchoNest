@@ -34,6 +34,90 @@ enum EchoPlayerStatus {
         return HoldSeekStep(target: target, atEdge: atEdge)
     }
 
+    // MARK: - 进度条展示（时长未知/直播）
+
+    /// 时长是否可信：有限且 > 0。直播流、还没探测出总长的文件为 false。
+    static func hasKnownDuration(_ duration: Double) -> Bool {
+        duration.isFinite && duration > 0
+    }
+
+    /// 进度条一次渲染要用的量。时长未知时 canScrub=false、total=nil：
+    /// 旧实现拿 max(duration, 1) 当总量，拖动/无障碍调节都只能落到
+    /// 0–1 秒，一点进度条就把歌跳回开头。
+    struct ProgressModel: Equatable {
+        /// 总时长可信，可以拖动/无障碍调节。
+        var canScrub: Bool
+        /// 已播占比 0…1（时长未知时为 0，不画进度）。
+        var fraction: Double
+        /// 已播秒数（非有限按 0、不小于 0）。
+        var elapsed: Double
+        /// 总时长；时长未知为 nil。
+        var total: Double?
+    }
+
+    static func progressModel(position: Double, duration: Double) -> ProgressModel {
+        let elapsed = position.isFinite ? max(0, position) : 0
+        guard hasKnownDuration(duration) else {
+            return ProgressModel(canScrub: false, fraction: 0,
+                                 elapsed: elapsed, total: nil)
+        }
+        let fraction = min(max(elapsed / duration, 0), 1)
+        return ProgressModel(canScrub: true, fraction: fraction,
+                             elapsed: elapsed, total: duration)
+    }
+
+    /// 无障碍「调大/调小」一步：时长未知返回 nil（不做无意义跳转）。
+    /// 已知时长时夹到 [0, duration]。
+    static func adjustableTarget(position: Double, delta: Double,
+                                 duration: Double) -> Double? {
+        guard hasKnownDuration(duration) else { return nil }
+        let base = position.isFinite ? position : 0
+        let step = delta.isFinite ? delta : 0
+        return clampedSeekTarget(base + step, duration: duration)
+    }
+
+    /// 剩余秒数：非负；时长未知返回 0。
+    static func remaining(position: Double, duration: Double) -> Double {
+        guard hasKnownDuration(duration) else { return 0 }
+        let elapsed = position.isFinite ? max(0, position) : 0
+        return max(duration - elapsed, 0)
+    }
+
+    /// 秒数 →「m:ss」；非有限或负数按 0，超过 1 小时按总分钟数（如 75:03）。
+    static func clockText(_ seconds: Double) -> String {
+        let n = seconds.isFinite ? Int(max(seconds, 0)) : 0
+        return String(format: "%d:%02d", n / 60, n % 60)
+    }
+
+    /// 进度条左端文案：showsRemaining 且时长已知 →「−剩余」，否则已播。
+    static func progressLeftText(position: Double, duration: Double,
+                                 showsRemaining: Bool) -> String {
+        let elapsed = position.isFinite ? max(0, position) : 0
+        guard showsRemaining, hasKnownDuration(duration) else {
+            return clockText(elapsed)
+        }
+        return "−" + clockText(remaining(position: elapsed, duration: duration))
+    }
+
+    /// 进度条右端文案：时长未知 →「--:--」；不显示剩余时 →「−剩余」；
+    /// 左端已切到剩余时右端改显总时长，两边不重复。
+    static func progressRightText(position: Double, duration: Double,
+                                  showsRemaining: Bool) -> String {
+        guard hasKnownDuration(duration) else { return "--:--" }
+        if showsRemaining { return clockText(duration) }
+        return "−" + clockText(remaining(position: position, duration: duration))
+    }
+
+    /// 进度条无障碍值：时长未知只报已播（旧实现报「0:00 / 0:00」）。
+    static func progressAccessibilityValue(position: Double,
+                                           duration: Double) -> String {
+        let elapsed = position.isFinite ? max(0, position) : 0
+        guard hasKnownDuration(duration) else {
+            return "\(clockText(elapsed))，时长未知"
+        }
+        return "\(clockText(elapsed)) / \(clockText(duration))"
+    }
+
     // MARK: - 状态行
 
     /// 音源标签：本地 / Apple Music / 远程来源名（服务器或云盘账户名）。

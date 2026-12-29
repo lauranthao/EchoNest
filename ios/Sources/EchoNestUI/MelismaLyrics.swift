@@ -87,9 +87,11 @@ final class MelismaLyricsBridge: ObservableObject {
             let document = Self.applyingTranslations(
                 Self.wordSwept(result.document), map: self.translationMap)
             self.lastDocument = document
+            // 用最新时长：解析是异步的，期间引擎可能已报出真实总长，
+            // 拿进入时的旧值会把刚设上的时长又盖回 nil。
             self.controller.install(
                 document: document,
-                mediaDuration: duration > 0 ? duration : nil,
+                mediaDuration: self.lastDuration > 0 ? self.lastDuration : nil,
                 time: time, playing: self.lastPlaying)
             self.controller.synchronize(
                 time: time, playing: self.lastPlaying,
