@@ -308,6 +308,45 @@ public final class PlayStatsStore: @unchecked Sendable {
         return result
     }
 
+    /// 自定义时间段汇总：只统计 [range.start, range.end) 内开始的事件。
+    /// 跨度不超过 62 天逐日分桶（空档补 0），更长按月分桶。
+    /// 时间段为空/反向时返回空汇总，不报错。
+    public func summary(range: EchoStatsRange, calendar: Calendar = .current,
+                        topLimit: Int = 10) -> StatsSummary {
+        lock.lock()
+        let all = snapshot.events
+        lock.unlock()
+
+        var result = StatsSummary()
+        let start = range.start
+        let end = range.end
+        guard start.timeIntervalSinceReferenceDate.isFinite,
+              end.timeIntervalSinceReferenceDate.isFinite,
+              end > start else { return result }
+        let events = all.filter { $0.startedAt >= start && $0.startedAt < end }
+            .sorted { $0.startedAt < $1.startedAt }
+
+        result.playCount = events.count
+        result.listenedSeconds = events.reduce(0) { $0 + $1.listenedSeconds }
+        result.distinctTracks = Set(events.map(\.trackID)).count
+        result.distinctArtists = Set(events.map { Self.artistKey($0.artist) }).count
+        result.activeDays = Set(events.map { calendar.startOfDay(for: $0.startedAt) }).count
+        result.topTracks = Array(Self.trackStats(events).prefix(max(0, topLimit)))
+        result.topArtists = Array(Self.artistStats(events).prefix(max(0, topLimit)))
+        result.topAlbums = Array(Self.albumStats(events).prefix(max(0, topLimit)))
+
+        if range.dayCount(calendar: calendar) > 62 {
+            result.buckets = Self.rangeMonthlyBuckets(events, from: start, to: end,
+                                                      calendar: calendar)
+            result.bucketsAreMonthly = true
+        } else {
+            result.buckets = Self.dailyBuckets(events, from: start, to: end,
+                                               calendar: calendar)
+            result.bucketsAreMonthly = false
+        }
+        return result
+    }
+
     public func topTracks(limit: Int = 10) -> [TrackPlayStat] {
         summary(period: .all, topLimit: limit).topTracks
     }
@@ -484,6 +523,29 @@ public final class PlayStatsStore: @unchecked Sendable {
                 playCount: dayEvents.count,
                 totalListenedSeconds: dayEvents.reduce(0) { $0 + $1.listenedSeconds }))
             day = next
+        }
+        return buckets
+    }
+
+    /// 任意闭开区间的逐月分桶：从 start 所在月的 1 号起，到 end 所在月为止，
+    /// 没记录的月份补 0。事件已先按区间过滤，桶内只数落在区间里的事件。
+    private static func rangeMonthlyBuckets(_ events: [PlayEvent], from start: Date,
+                                            to end: Date, calendar: Calendar) -> [DayPlayStat] {
+        guard let firstMonth = calendar.dateInterval(of: .month, for: start)?.start
+        else { return dailyBuckets(events, from: start, to: end, calendar: calendar) }
+        var buckets: [DayPlayStat] = []
+        var month = firstMonth
+        // 防御异常区间：最多 480 个月（40 年）。
+        var guardCount = 0
+        while month < end, guardCount < 480 {
+            guardCount += 1
+            let next = calendar.date(byAdding: .month, value: 1, to: month)
+                ?? month.addingTimeInterval(86400 * 30)
+            let monthEvents = events.filter { $0.startedAt >= month && $0.startedAt < next }
+            buckets.append(DayPlayStat(
+                date: month, playCount: monthEvents.count,
+                totalListenedSeconds: monthEvents.reduce(0) { $0 + $1.listenedSeconds }))
+            month = next
         }
         return buckets
     }
