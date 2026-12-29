@@ -24,10 +24,10 @@ import AVKit
 //
 // 挂载照 Soda：iOS 26 走系统 tabViewBottomAccessory，系统拥有
 // 玻璃表面、迷你条不自带背景，滚动/搜索时系统自动收成
-// inline（只剩封面+歌名+播放键），展开态播放+下一首；
-// 旧系统 safeAreaInset + 自有材质底。无进度条、无上一首键。
+// inline（只剩封面+歌名+播放键），展开态上一首+播放+下一首；
+// 旧系统 safeAreaInset + 自有材质底。无进度条。
 // 手势只挂歌名区：上滑 28pt 展开播放页，横滑 56pt 切歌，
-// 跟手橡皮筋；播控键在手势外，点暂停/下一首绝不误开播放页。
+// 跟手橡皮筋；播控键在手势外，点上一首/暂停/下一首绝不误开播放页。
 
 struct MiniPlayerBar: View {
     @ObservedObject var model: AppModel
@@ -140,6 +140,21 @@ struct MiniPlayerBar: View {
                         Task { await model.previous() }
                     }
                 })
+            if !inline {
+                Button {
+                    lastControlTapAt = Date()
+                    echoHaptic()
+                    Task { await model.previous() }
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(EchoMiniControlButtonStyle())
+                .accessibilityLabel("上一首")
+            }
             Button {
                 lastControlTapAt = Date()
                 echoHaptic()
@@ -224,7 +239,7 @@ private struct EchoMiniControlButtonStyle: ButtonStyle {
 }
 
 /// iOS 26 accessory 两形态：inline 收起（只播放键），
-/// expanded 展开（播放+下一首）；placement 暂时为空时
+/// expanded 展开（上一首+播放+下一首）；placement 暂时为空时
 /// 沿用上次形态，不闪。
 @available(iOS 26.0, *)
 struct MiniAccessoryContent: View {
