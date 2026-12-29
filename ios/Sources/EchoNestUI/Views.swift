@@ -553,6 +553,7 @@ struct CoverView: View {
     @State private var loadedFor: String?
     #if canImport(UIKit)
     @State private var decoded: UIImage?
+    @State private var decodedFor: String?
     #endif
 
     private var identity: String {
@@ -565,7 +566,7 @@ struct CoverView: View {
             LinearGradient(colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             #if canImport(UIKit)
-            if let decoded, loadedFor == identity {
+            if let decoded, decodedFor == identity {
                 Image(uiImage: decoded).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note").font(.title2)
@@ -584,6 +585,7 @@ struct CoverView: View {
             loadedFor = nil
             #if canImport(UIKit)
             decoded = nil
+            decodedFor = nil
             #endif
             guard let track else { return }
             let wanted = identity
@@ -591,20 +593,32 @@ struct CoverView: View {
             if let hit = echoRowImageCache.object(
                 forKey: wanted as NSString) {
                 decoded = hit
+                decodedFor = wanted
                 loadedFor = wanted
                 return
             }
             #endif
-            let fetched = await model.coverData(for: track)
+            var fetched = await model.coverData(for: track)
+            // 当前播放歌封面必出：失败退避重试并绕负缓存，
+            // 列表行不重试免请求风暴。
+            if fetched == nil, isCurrent {
+                for delay in [2.0, 6.0] {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard !Task.isCancelled, identity == wanted else { return }
+                    fetched = await model.coverData(
+                        for: track, forceRetry: true)
+                    if fetched != nil { break }
+                }
+            }
             guard !Task.isCancelled, identity == wanted else { return }
             data = fetched
             loadedFor = wanted
         }
         .task(id: coverDecodeKey) {
             #if canImport(UIKit)
-            guard let effectiveData,
-                  loadedFor == identity || isCurrent else {
-                if loadedFor != identity { decoded = nil }
+            guard let effectiveData else {
+                if decodedFor != identity { decoded = nil; decodedFor = nil }
                 return
             }
             let wanted = identity
@@ -614,6 +628,7 @@ struct CoverView: View {
             }.value
             guard !Task.isCancelled, identity == wanted else { return }
             decoded = image
+            decodedFor = wanted
             if let image {
                 let cost = Int(image.size.width * image.size.height * 4)
                 echoRowImageCache.setObject(
@@ -624,8 +639,11 @@ struct CoverView: View {
     }
     private var isCurrent: Bool { track != nil && track?.id == model.currentTrack?.id }
     private var effectiveData: Data? {
-        if loadedFor == identity { return data }
-        return isCurrent ? model.coverData : nil
+        // 自己取到就用自己的；取失败（data=nil）也不能挡住
+        // 播放页已拿到的 model.coverData——以前 loadedFor 一旦
+        // 置位就永远返回 nil，灵动岛有图、播放页一直占位。
+        if loadedFor == identity, let data { return data }
+        return isCurrent ? model.coverData : data
     }
     private var coverDecodeKey: String {
         guard let effectiveData else { return "none|\(identity)" }

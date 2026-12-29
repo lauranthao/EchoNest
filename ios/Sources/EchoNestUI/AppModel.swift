@@ -1856,7 +1856,8 @@ public final class AppModel: ObservableObject {
     /// 封面获取统一走两级缓存：命中直接返回不请求；未命中才按来源取，
     /// 成功写盘，失败负缓存短时。来源还没就绪（服务器/云盘未恢复）时
     /// 不写负缓存，避免启动瞬间把封面毒化半小时。
-    public func coverData(for track: Track, size: Int = 300) async -> Data? {
+    public func coverData(for track: Track, size: Int = 300,
+                          forceRetry: Bool = false) async -> Data? {
         let key = coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
                                 fallbackID: track.sourceTrackID, kind: "track",
                                 size: size, identity: trackCoverIdentity(track))
@@ -1867,13 +1868,23 @@ public final class AppModel: ObservableObject {
                 return data
             }
             if let cached = await coverCache.data(forKey: key) { return cached }
-            if await coverCache.isNegativeCached(forKey: key) { return nil }
+            if !forceRetry, await coverCache.isNegativeCached(forKey: key) { return nil }
             let data = MatchedMetadataStore.shared.coverData(for: track)
             if let data { coverCache.store(data, forKey: key) }
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
         if let cached = await coverCache.data(forKey: key) { return cached }
+        // 另一尺寸缓存有图就先用：播放页 600 与列表 300 各存一份，
+        // 一份被负缓存毒化时另一份常是好的（灵动岛有图播放页占位）。
+        let altKey = coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
+                                   fallbackID: track.sourceTrackID, kind: "track",
+                                   size: size == 600 ? 300 : 600,
+                                   identity: trackCoverIdentity(track))
+        if let alt = await coverCache.data(forKey: altKey) {
+            coverCache.store(alt, forKey: key)
+            return alt
+        }
         if Self.isCloudSourceID(track.sourceID) {
             if let matched = MatchedMetadataStore.shared.coverData(for: track) {
                 // 进两级缓存：不然每行出现都同步读一次匹配封面文件。
@@ -1881,7 +1892,7 @@ public final class AppModel: ObservableObject {
                 return matched
             }
             guard let source = cloudSource(for: track) else { return nil }
-            if await coverCache.isNegativeCached(forKey: key) { return nil }
+            if !forceRetry, await coverCache.isNegativeCached(forKey: key) { return nil }
             // 单飞：列表滚动时同一首封面被多行同时请求，只拉一次，
             // 不让云盘接口被封面请求淹没拖卡整个 app。
             if let existing = coverInFlight[key] { return await existing.value }
@@ -1917,14 +1928,20 @@ public final class AppModel: ObservableObject {
         }
         if let data = await coverData(sourceID: track.sourceID,
                                       candidates: candidates,
-                                      cacheKey: key, size: size) {
+                                      cacheKey: key, size: size,
+                                      forceRetry: forceRetry) {
             return data
+        }
+        // 匹配封面再兜一次（严判过的记录），不只 Apple Music 无自带图时。
+        if let matched = MatchedMetadataStore.shared.coverData(for: track) {
+            coverCache.store(matched, forKey: key)
+            return matched
         }
         guard Self.isAppleMusicSourceID(track.sourceID) else { return nil }
         return await appleMusicITunesCover(
             title: track.title, artist: track.artist, album: track.album,
             duration: track.durationSeconds.map(Double.init),
-            cacheKey: key, size: size)
+            cacheKey: key, size: size, forceRetry: forceRetry)
     }
 
     public func coverData(for album: Album, size: Int = 300) async -> Data? {
@@ -1992,10 +2009,11 @@ public final class AppModel: ObservableObject {
     /// （Subsonic getCoverArt 的 id 可为歌曲/专辑 id），失败重试一次，
     /// 校验是真图片才返回，不把错误页当封面。成功写盘、失败负缓存。
     private func coverData(sourceID: String, candidates: [String?],
-                           cacheKey: String, size: Int) async -> Data? {
+                           cacheKey: String, size: Int,
+                           forceRetry: Bool = false) async -> Data? {
         if let cached = await coverCache.data(forKey: cacheKey) { return cached }
         guard let source = serverSource(forSourceID: sourceID) else { return nil }
-        if await coverCache.isNegativeCached(forKey: cacheKey) { return nil }
+        if !forceRetry, await coverCache.isNegativeCached(forKey: cacheKey) { return nil }
         var seen = Set<String>()
         for candidate in candidates {
             guard let candidate, !candidate.isEmpty, seen.insert(candidate).inserted,
@@ -2041,9 +2059,9 @@ public final class AppModel: ObservableObject {
     private func appleMusicITunesCover(
         title: String?, artist: String, album: String?,
         duration: Double? = nil, albumOnly: Bool = false,
-        cacheKey: String, size: Int
+        cacheKey: String, size: Int, forceRetry: Bool = false
     ) async -> Data? {
-        if let until = appleCoverMissUntil[cacheKey], until > Date() {
+        if !forceRetry, let until = appleCoverMissUntil[cacheKey], until > Date() {
             return nil
         }
         if let title, !albumOnly, let data = mediaPlayerArtwork(
@@ -3112,8 +3130,35 @@ public final class AppModel: ObservableObject {
             let (url, remoteLyrics, downloaded) = await (urlTask, lyricsTask, dataTask)
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
             coverURL = url; coverData = downloaded; lyrics = remoteLyrics
+        } else {
+            // 来源还没恢复出来也不能整页占位：直接走统一封面链路
+            // （缓存/匹配/iTunes 兜底），歌词用已存匹配。
+            let data = await coverData(for: track, size: 600)
+            guard generation == playGeneration, currentTrack?.id == track.id else { return }
+            coverData = data
+            lyrics = MatchedMetadataStore.shared.lyrics(for: track.id)
         }
         publishNowPlaying()
+        // 封面仍空：后台退避重试并绕负缓存，成功立刻上屏。
+        // 以前只取一次，启动瞬间/网络抖动失败就整首占位。
+        if coverData == nil {
+            Task { [weak self] in
+                for delay in [2.0, 6.0, 15.0] {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard let self, generation == self.playGeneration,
+                          self.currentTrack?.id == track.id,
+                          self.coverData == nil else { return }
+                    if let data = await self.coverData(
+                        for: track, size: 600, forceRetry: true),
+                       generation == self.playGeneration,
+                       self.currentTrack?.id == track.id {
+                        self.coverData = data
+                        self.publishNowPlaying()
+                        return
+                    }
+                }
+            }
+        }
         // 本地/云盘/Apple Music 歌缺歌词或封面：先用已存匹配，
         // 没有就后台严格匹配，匹配上立刻刷新这一页（不挡播放）。
         // Apple Music 本身不给歌词（MusicKit 无歌词接口），
