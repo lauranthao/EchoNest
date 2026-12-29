@@ -2842,7 +2842,9 @@ public final class AppModel: ObservableObject {
         case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
         case MusicSourceError.unsupportedTrack: return "这首歌的来源不可用"
         case let MusicSourceError.unsupportedFormat(format):
-            return "这首是 \(format.uppercased()) 格式，系统播放器解不了。换 mp3/m4a/flac 版本，或先下载转成 m4a 再导入"
+            return "这首歌的格式（\(format.uppercased())）暂时解不了，已自动尝试转码还是失败。检查一下云盘里这个文件是否完整，或换一首试试"
+        case let MusicSourceError.playbackFailed(message):
+            return message
         case let MusicSourceError.providerError(code, message):
             if code == 40 { return "账号或密码不对" }
             return "服务器报错：\(message)"
