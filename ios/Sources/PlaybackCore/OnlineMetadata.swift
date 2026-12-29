@@ -789,6 +789,23 @@ public struct OnlineMetadataService {
         return artistOK || albumOK
     }
 
+    /// 快速取源自带译文（播放即触发，不等整首匹配队列）：
+    /// 网易云/QQ 并行，谁先带译文用谁。
+    public func fastTranslatedLyrics(title: String, artist: String,
+                                     album: String?,
+                                     duration: Double?) async -> String? {
+        let candidate = MetadataCandidate(
+            source: .netease, externalID: "fast", title: title,
+            artist: artist, album: album, durationSeconds: duration)
+        let t = Self.cleanedSearchTitle(title)
+        let a = Self.mainArtistName(artist)
+        async let netease = neteaseLyrics(title: t, artist: a, candidate: candidate)
+        async let qq = qqLyrics(title: t, artist: a, candidate: candidate)
+        let hits = await [netease, qq].compactMap { $0 }
+            .filter { lyricHitMatches($0, candidate: candidate) }
+        return hits.first(where: { $0.translatedText != nil })?.translatedText
+    }
+
     private func multiSourceLyrics(
         candidate: MetadataCandidate) async -> OnlineLyrics? {
         let title = Self.cleanedSearchTitle(candidate.title)
