@@ -110,11 +110,16 @@ struct EchoNestWidgetEntryView: View {
     }
 
     var body: some View {
+        widgetContent
+            // iOS 17+ 桌面小组件必须通过 containerBackground 给背景，
+            // 直接塞在 ZStack 里会被系统剥掉（桌面上一片空白/报错）。
+            .containerBackground(for: .widget) { widgetBackground }
+    }
+
+    @ViewBuilder
+    private var widgetContent: some View {
         if family == .accessoryCircular {
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: statusIcon).font(.title3)
-            }
+            Image(systemName: statusIcon).font(.title3)
         } else if family == .accessoryInline {
             Label(entry.hasData ? entry.title : "EchoNest", systemImage: statusIcon)
         } else if family == .accessoryRectangular {
@@ -126,7 +131,18 @@ struct EchoNestWidgetEntryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-        ZStack {
+            content
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var widgetBackground: some View {
+        if family == .accessoryCircular {
+            AccessoryWidgetBackground()
+        } else if family == .systemSmall || family == .systemMedium {
             LinearGradient(
                 colors: [
                     Color(red: 0.05, green: 0.45, blue: 0.50),
@@ -135,11 +151,8 @@ struct EchoNestWidgetEntryView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            content
-                .padding(14)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .leading)
-        }
+        } else {
+            Color.clear
         }
     }
 
