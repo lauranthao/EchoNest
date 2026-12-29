@@ -101,7 +101,7 @@ struct MiniPlayerBar: View {
 
     @ViewBuilder
     private var cover: some View {
-        let side: CGFloat = isWideBar ? 38 : 30
+        let side: CGFloat = isWideBar ? 40 : (inline || embedded ? 30 : 40)
         CoverView(model: model, track: track, cornerRadius: EchoRadius.row)
             .frame(width: side, height: side)
     }
@@ -524,7 +524,6 @@ public struct PlayerView: View {
 
     private enum Page { case cover, lyrics, queue }
     private enum PanelPage { case lyrics, queue }
-    private static let sharedCIContext = CIContext()
 
     @ObservedObject var model: AppModel
     /// 只播放页观察时钟，进度刷新不拖全 app 重渲染。
@@ -1781,8 +1780,9 @@ public struct PlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(Array(upNext.enumerated()), id: \.element.id) { offset, track in
-                        let index = model.queueIndex + 1 + offset
+                    ForEach(upNextEntries) { entry in
+                        let track = entry.track
+                        let index = model.queueIndex + 1 + entry.offset
                         QueueRow(model: model, track: track, onNavigate: onNavigate) {
                             Task { await model.playQueueIndex(index) }
                         }
@@ -1831,6 +1831,21 @@ public struct PlayerView: View {
         return Array(model.queue[(model.queueIndex + 1)...])
     }
 
+    private struct UpNextEntry: Identifiable {
+        let id: String
+        let offset: Int
+        let track: Track
+    }
+
+    private var upNextEntries: [UpNextEntry] {
+        var seen: [String: Int] = [:]
+        return upNext.enumerated().map { offset, track in
+            let n = seen[track.id, default: 0]
+            seen[track.id] = n + 1
+            return UpNextEntry(id: "\(track.id)#\(n)", offset: offset, track: track)
+        }
+    }
+
     private func removeQueue(track: Track, index: Int) {
         guard let removed = model.removeQueueItem(at: index) else { return }
         echoHaptic()
@@ -1860,10 +1875,27 @@ public struct PlayerView: View {
             data = await model.coverData(for: track, size: 300)
         }
         guard !Task.isCancelled else { return }
-        guard let data, let input = CIImage(data: data) else {
+        guard let data else {
             backgroundColors = Array(repeating: Color(white: 0.22), count: 4)
             return
         }
+        let colors = await Task.detached(priority: .utility) {
+            echoQuadrantColors(data)
+        }.value
+        guard !Task.isCancelled else { return }
+        if colors.count == 4 {
+            backgroundColors = colors
+        }
+    }
+}
+
+private let echoPlayerCIContext = CIContext()
+
+/// 封面四象限平均色；在后台线程调用。
+private func echoQuadrantColors(_ data: Data) -> [Color] {
+    guard let input = CIImage(data: data) else {
+        return Array(repeating: Color(white: 0.22), count: 4)
+    }
         let extent = input.extent
         let halfW = extent.width / 2
         let halfH = extent.height / 2
@@ -1874,7 +1906,7 @@ public struct PlayerView: View {
             CGRect(x: extent.minX, y: extent.minY, width: halfW, height: halfH),
             CGRect(x: extent.minX + halfW, y: extent.minY, width: halfW, height: halfH)
         ]
-        let context = Self.sharedCIContext
+        let context = echoPlayerCIContext
         var colors: [Color] = []
         for rect in quadrants {
             guard let output = CIFilter(name: "CIAreaAverage", parameters: [
@@ -1898,10 +1930,7 @@ public struct PlayerView: View {
             r *= scale; g *= scale; b *= scale
             colors.append(Color(red: r, green: g, blue: b))
         }
-        if colors.count == 4 {
-            backgroundColors = colors
-        }
-    }
+    return colors
 }
 
 /// 一键收藏星：22 白星，收藏 star.fill 白 + bounce，框 44。
