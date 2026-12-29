@@ -1263,8 +1263,18 @@ public struct PlayerView: View {
                     ? 12 : min(18, max(6, side * 18 / 340))
                 let pausedScale: CGFloat = isCurrent && !model.isPlaying
                     ? (compact ? 0.74 : 0.95) : 1
-                CoverView(model: model, track: track, cornerRadius: radius)
-                    .frame(width: side, height: side)
+                ZStack {
+                    CoverView(model: model, track: track, cornerRadius: radius)
+                    // Apple Music 动态封面：有就盖在静态封面上循环，
+                    // 没有/没加载出来静态封面照常；减弱动态效果时不播。
+                    if isCurrent, !reduceMotion,
+                       track.sourceID.hasPrefix("appleMusic:") {
+                        MotionCoverOverlay(track: track,
+                                           isPlaying: model.isPlaying,
+                                           cornerRadius: radius)
+                    }
+                }
+                .frame(width: side, height: side)
                     .scaleEffect(pausedScale
                                  * (compact && isCurrent ? coverBounce : 1))
                     .shadow(color: .black.opacity(
