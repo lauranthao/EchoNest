@@ -1,124 +1,8 @@
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#endif
 import PlaybackCore
 #if canImport(AVFoundation)
 import AVFoundation
 #endif
-#if canImport(WidgetKit)
-import WidgetKit
-#endif
-
-/// 上次写给小组件的快照：去重时按它预测当前进度。
-struct WidgetPublishSnapshot {
-    var key: String
-    var position: Double
-    var duration: Double
-    var at: Date
-    var isPlaying: Bool
-}
-
-/// 小组件 App Group 运行时解析：不写死任何人的组名。
-/// 自签/侧载时签名工具常把组名换成证书名下能签的那个
-/// （AltStore/SideStore 写进 Info.plist 的 ALTAppGroups，
-/// 其它签名工具只写进嵌入的 entitlement），代码里写死的
-/// 原组名会被剥掉、容器拿不到。候选顺序：
-/// ALTAppGroups → 自己 entitlement 里的 application-groups
-/// → 写死的原组名；选第一个能拿到共享容器的。
-/// 主 App 与小组件扩展各一份实现（扩展引用不了主模块），
-/// 逻辑保持一致，两边才会解析到同一个组。
-enum EchoWidgetAppGroup {
-    static let fallbackID = "group.com.haostudio.echonest"
-
-    /// 解析出的组名与共享容器；都拿不到时组名回退原组名、
-    /// 容器为 nil（诊断如实显示签名未保留 App Group）。
-    static func resolve() -> (id: String, container: URL?) {
-        for candidate in candidates() {
-            if let container = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: candidate) {
-                return (candidate, container)
-            }
-        }
-        return (fallbackID, nil)
-    }
-
-    private static func candidates() -> [String] {
-        var result: [String] = []
-        func add(_ groups: [String]) {
-            for group in groups {
-                let trimmed = group.trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, !result.contains(trimmed) {
-                    result.append(trimmed)
-                }
-            }
-        }
-        // 1. AltStore/SideStore 重签时把实际授予的组名写进
-        //    Info.plist 的 ALTAppGroups（数组，个别工具写单个字符串）。
-        //    小组件的 Bundle.main 是 appex，再顺带看主 App 的
-        //    Info.plist，以防签名工具只写了主 App 那份。
-        var bundles = [Bundle.main]
-        let bundleURL = Bundle.main.bundleURL
-        if bundleURL.pathExtension == "appex" {
-            let appURL = bundleURL
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            if let appBundle = Bundle(url: appURL) {
-                bundles.append(appBundle)
-            }
-        }
-        for bundle in bundles {
-            if let groups = bundle.object(
-                forInfoDictionaryKey: "ALTAppGroups") as? [String] {
-                add(groups)
-            } else if let group = bundle.object(
-                forInfoDictionaryKey: "ALTAppGroups") as? String {
-                add([group])
-            }
-        }
-        // 2. 自己签名里实际嵌入的 entitlement。
-        add(entitlementGroups())
-        // 3. 原组名：正常签名（组名未被换）走这里。
-        add([fallbackID])
-        return result
-    }
-
-    /// SecTaskCopyValueForEntitlement 读自己的
-    /// com.apple.security.application-groups。iOS SDK 头文件里
-    /// 没有 SecTask 声明，但 Security 框架运行时有这个符号，
-    /// 用 dlsym 动态取，取不到就当没有，不影响链接与启动。
-    private static func entitlementGroups() -> [String] {
-        typealias CreateFromSelf = @convention(c) (
-            CFAllocator?) -> UnsafeMutableRawPointer?
-        typealias CopyValue = @convention(c) (
-            UnsafeMutableRawPointer, CFString,
-            UnsafeMutablePointer<Unmanaged<CFError>?>?)
-            -> Unmanaged<CFTypeRef>?
-        typealias Release = @convention(c) (UnsafeMutableRawPointer) -> Void
-        // RTLD_DEFAULT
-        guard let handle = UnsafeMutableRawPointer(bitPattern: -2),
-              let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"),
-              let copySymbol = dlsym(
-                handle, "SecTaskCopyValueForEntitlement"),
-              let releaseSymbol = dlsym(handle, "CFRelease") else {
-            return []
-        }
-        let create = unsafeBitCast(createSymbol, to: CreateFromSelf.self)
-        let copy = unsafeBitCast(copySymbol, to: CopyValue.self)
-        let release = unsafeBitCast(releaseSymbol, to: Release.self)
-        guard let task = create(nil) else { return [] }
-        defer { release(task) }
-        guard let value = copy(
-            task, "com.apple.security.application-groups" as CFString, nil)?
-            .takeRetainedValue() else {
-            return []
-        }
-        if let groups = value as? [String] { return groups }
-        if let group = value as? String { return [group] }
-        return []
-    }
-}
 
 extension AppModel {
     /// 结束当前听歌统计事件并落盘（切歌/播完/停止时）。
@@ -202,7 +86,6 @@ extension AppModel {
             crossfadeTriggeredFor = track.id
             Task { await next() }
         }
-        publishWidgetState()
     }
 
     public func nextTrackPreview() -> Track? {
@@ -214,60 +97,6 @@ extension AppModel {
     private func preloadNext(_ track: Track) async {
         await prepareNextTrack(track)
     }
-    // 小组件数据（App Group；自签剥权限时读不到，只显示占位）
-    public func publishWidgetState(force: Bool = false) {
-        // tick 每 0.25 秒调一次。进度靠 position+updatedAt 让小组件
-        // 用 ProgressView(timerInterval:) 自己走，不需要每秒 reload
-        // （WidgetKit 刷新预算耗不起）。同曲同状态时先按上次快照
-        // 预测当前位置，误差 <2 秒说明只是正常播放推进，跳过；
-        // seek/切歌/播放暂停/时长刚拿到都会让预测对不上，立即发。
-        let now = Date()
-        let pos = position.isFinite ? max(0, position) : 0
-        let dur = duration.isFinite ? max(0, duration) : 0
-        let key = "\(currentTrack?.id ?? "")|\(currentTrack?.title ?? "")|\(currentTrack?.artist ?? "")|\(isPlaying)"
-        if !force, let last = lastWidgetPublish,
-           last.key == key, last.isPlaying == isPlaying,
-           abs(last.duration - dur) < 1 {
-            let predicted = isPlaying
-                ? last.position + now.timeIntervalSince(last.at)
-                : last.position
-            if abs(predicted - pos) < 2 { return }
-        }
-        lastWidgetPublish = WidgetPublishSnapshot(
-            key: key, position: pos, duration: dur, at: now,
-            isPlaying: isPlaying)
-        let group = EchoWidgetAppGroup.resolve()
-        let defaults = UserDefaults(suiteName: group.id)
-        defaults?.set(currentTrack?.title ?? "", forKey: "echonest.widget.title")
-        defaults?.set(currentTrack?.artist ?? "", forKey: "echonest.widget.artist")
-        defaults?.set(isPlaying, forKey: "echonest.widget.isPlaying")
-        defaults?.set(pos, forKey: "echonest.widget.position")
-        defaults?.set(dur, forKey: "echonest.widget.duration")
-        defaults?.set(now.timeIntervalSince1970,
-                      forKey: "echonest.widget.updatedAt")
-        // 第二通道：同一份数据再写共享容器文件。小组件先读 defaults、
-        // 读不到再读文件；容器拿不到（自签剥 App Group）时两条都断，
-        // 关于页「小组件诊断」会如实显示。
-        if let container = group.container {
-            let payload: [String: Any] = [
-                "title": currentTrack?.title ?? "",
-                "artist": currentTrack?.artist ?? "",
-                "isPlaying": isPlaying,
-                "position": pos,
-                "duration": dur,
-                "updatedAt": now.timeIntervalSince1970,
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: payload) {
-                try? data.write(
-                    to: container.appendingPathComponent("widget-state.json"),
-                    options: .atomic)
-            }
-        }
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")
-        #endif
-    }
-
     // 文件夹浏览：本地相对路径建树
     public struct FolderNode: Identifiable {
         public var id: String { path }

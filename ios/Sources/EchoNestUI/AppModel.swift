@@ -58,8 +58,6 @@ public final class AppModel: ObservableObject {
             if oldValue?.id != currentTrack?.id {
                 updateCurrentQuality()
             }
-            // 切歌立刻同步小组件，不用等下一个 0.25 秒进度 tick（暂停时根本没有 tick）。
-            publishWidgetState()
         }
     }
     /// 当前歌曲真实音质（实际流/文件参数探测，拿不到为 nil 不虚标）。
@@ -77,9 +75,6 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var isPlaying = false {
         didSet {
             syncLyricsStage()
-            // 播放/暂停/缓冲状态一变就刷新小组件；只在 tick 里刷新会让暂停后的
-            // 小组件一直停在「正在播放」。
-            publishWidgetState()
         }
     }
     @Published public private(set) var isPreparing = false {
@@ -2980,7 +2975,6 @@ public final class AppModel: ObservableObject {
     /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
     /// 自动匹配批量期：逐首改 cloudTracks 会让所有页面逐首重渲染
     /// （900 首匹配期间整个 app 卡）。批量期只攒，结束一次套用。
-    var lastWidgetPublish: WidgetPublishSnapshot?
     private var matchedBatchDepth = 0
     private var pendingCoverRevision = false
     private var pendingMatchedCloud: [String: Track] = [:]
@@ -3263,8 +3257,6 @@ public final class AppModel: ObservableObject {
         }
         saveQueueSnapshot(force: true)
         publishNowPlaying()
-        // seek 后小组件进度立即对齐，不等 tick 去重放行。
-        publishWidgetState(force: true)
     }
 
     public func stop() async {
