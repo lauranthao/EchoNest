@@ -43,7 +43,12 @@ public struct Album: Codable, Equatable, Identifiable, Sendable {
                 year: Int? = nil, coverArtID: String? = nil, songCount: Int? = nil) {
         self.id = "\(sourceID):album:\(sourceAlbumID)"
         self.sourceID = sourceID; self.sourceAlbumID = sourceAlbumID
-        self.title = title; self.artist = artist; self.year = year
+        // 上游脏数据 Optional("...") 包装剥掉再显示/搜封面。
+        let cleanTitle = MetadataCandidate.cleanedText(title)
+        let cleanArtist = MetadataCandidate.cleanedText(artist)
+        self.title = cleanTitle.isEmpty ? "未知专辑" : cleanTitle
+        self.artist = cleanArtist.isEmpty ? "未知艺术家" : cleanArtist
+        self.year = year
         self.coverArtID = coverArtID; self.songCount = songCount
     }
 
@@ -56,8 +61,12 @@ public struct Album: Codable, Equatable, Identifiable, Sendable {
         sourceAlbumID = try c.decodeIfPresent(String.self, forKey: .sourceAlbumID) ?? ""
         id = try c.decodeIfPresent(String.self, forKey: .id)
             ?? "\(sourceID):album:\(sourceAlbumID)"
-        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知专辑"
-        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? "未知艺术家"
+        let decodedTitle = MetadataCandidate.cleanedText(
+            try c.decodeIfPresent(String.self, forKey: .title) ?? "")
+        title = decodedTitle.isEmpty ? "未知专辑" : decodedTitle
+        let decodedArtist = MetadataCandidate.cleanedText(
+            try c.decodeIfPresent(String.self, forKey: .artist) ?? "")
+        artist = decodedArtist.isEmpty ? "未知艺术家" : decodedArtist
         year = try c.decodeIfPresent(Int.self, forKey: .year)
         coverArtID = try c.decodeIfPresent(String.self, forKey: .coverArtID)
         songCount = try c.decodeIfPresent(Int.self, forKey: .songCount)
