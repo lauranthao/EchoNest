@@ -139,6 +139,12 @@ public actor WebDAVMusicSource: CloudMusicSource {
         return result
     }
 
+    /// 清 Digest 挑战，下一遍请求重新走 401 挑战拿新 nonce。
+    public func refreshCredentials() async {
+        digestChallenge = nil
+        digestNonceCount = 0
+    }
+
     public func streamURL(for track: Track) async throws -> URL {
         guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
         if allowSelfSigned {

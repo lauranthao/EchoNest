@@ -111,24 +111,42 @@ public actor PlaybackCoordinator: Player {
         guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
-            do {
-                try await attemptOnce(track, token: token,
-                                      startAt: startAt, attempt: attempt,
-                                      allowCache: true)
-            } catch let error as AudioPlaybackEngineError
-                where track.sourceID != "local" {
-                // 云盘/服务器直链会过期、缓存文件也可能坏：删缓存、
-                // 重新取一条新直链自动再试一次，不让用户手动重播。
-                guard activeAttempt == attempt else { throw error }
-                await audioCache?.delete(track)
-                await engine.stop()
-                guard activeAttempt == attempt else {
-                    throw CancellationError()
+            // 云盘/服务器直链会过期、token 会失效、缓存文件也可能坏：
+            // 取流/播放失败自动删缓存、刷新凭证、重新向来源取新鲜
+            // 直链+headers 重试（最多 3 遍），不让用户手动重播或
+            // 重新连接。本地文件失败不重试（重试也不会变）。
+            var lastError: Error?
+            for round in 0..<3 {
+                do {
+                    try await attemptOnce(track, token: token,
+                                          startAt: startAt, attempt: attempt,
+                                          allowCache: round == 0)
+                    lastError = nil
+                    break
+                } catch {
+                    lastError = error
+                    guard track.sourceID != "local",
+                          round < 2, Self.isRetryable(error),
+                          activeAttempt == attempt else { throw error }
+                    await audioCache?.delete(track)
+                    await engine.stop()
+                    guard activeAttempt == attempt else {
+                        throw CancellationError()
+                    }
+                    // 刷新凭证（云盘 token 轮换/服务器重登/WebDAV
+                    // Digest 重新挑战），下一遍现取直链与 headers。
+                    await sources[track.sourceID]?.refreshCredentials()
+                    guard activeAttempt == attempt else {
+                        throw CancellationError()
+                    }
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(round + 1) * 600_000_000)
+                    guard activeAttempt == attempt else {
+                        throw CancellationError()
+                    }
                 }
-                try await attemptOnce(track, token: token,
-                                      startAt: startAt, attempt: attempt,
-                                      allowCache: false)
             }
+            if let lastError { throw lastError }
         } catch {
             // 已被新一次播放/stop 取代：不碰引擎（那是新歌的），直接抛。
             guard activeAttempt == attempt else { throw error }
@@ -143,6 +161,28 @@ public actor PlaybackCoordinator: Player {
             }
             stateMachine.force(.failed(trackID: track.id, reason: failure))
             throw error
+        }
+    }
+
+    /// 值得自动重试的失败：直链过期（错误页）、鉴权失效、HTTP 错误、
+    /// 服务器/网络抖动、引擎解不了。文件不存在/来源不支持/加密格式
+    /// 重试也不会变，直接报。
+    private static func isRetryable(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if error is AudioPlaybackEngineError { return true }
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        guard let sourceError = error as? MusicSourceError else {
+            return false
+        }
+        switch sourceError {
+        case .staleStream, .unauthorized, .forbidden, .httpStatus,
+             .serverUnavailable, .malformedResponse, .providerError:
+            return true
+        case .unsupportedTrack, .unsupportedFormat, .playbackFailed,
+             .invalidServerURL, .notFound:
+            return false
         }
     }
 

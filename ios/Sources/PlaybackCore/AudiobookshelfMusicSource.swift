@@ -267,6 +267,12 @@ public actor AudiobookshelfMusicSource: ServerMusicSource {
 
     // MARK: - 播放 / 封面
 
+    /// 清 token 重新登录，下一遍取流用新 token。
+    public func refreshCredentials() async {
+        token = nil
+        _ = try? await authenticate(force: true)
+    }
+
     public func streamURL(for track: Track) async throws -> URL {
         guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
         let parts = track.sourceTrackID.split(separator: "|", maxSplits: 1)

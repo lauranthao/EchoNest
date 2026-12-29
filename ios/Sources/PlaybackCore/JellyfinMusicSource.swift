@@ -322,6 +322,13 @@ public actor JellyfinMusicSource: ServerMusicSource {
 
     // MARK: - 播放 / 封面 / 歌词
 
+    /// 清 token 重新登录，下一遍取流用新 token。
+    public func refreshCredentials() async {
+        accessToken = nil
+        userID = nil
+        _ = try? await authenticate(force: true)
+    }
+
     public func streamURL(for track: Track) async throws -> URL {
         guard track.sourceID == id else { throw MusicSourceError.unsupportedTrack }
         let (token, _) = try await authenticate()

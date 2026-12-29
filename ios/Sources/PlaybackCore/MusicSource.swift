@@ -6,6 +6,9 @@ public enum MusicSourceError: Error, Equatable, Sendable {
     case unsupportedFormat(String)
     /// 播放/转码失败，已是人话说明（含真实原因），界面直接显示。
     case playbackFailed(String)
+    /// 直链过期/登录失效：服务器回了错误页或残缺文件。协调器收到后
+    /// 自动刷新凭证、重新向来源取新鲜直链重试，不直接报给用户。
+    case staleStream(String)
     case invalidServerURL
     case unauthorized
     case forbidden
@@ -135,6 +138,10 @@ public protocol MusicSource: Sendable {
     func streamURL(for track: Track) async throws -> URL
     /// 播放请求要带的鉴权头（WebDAV Basic/Digest），默认无。
     func streamHeaders(for track: Track) async -> [String: String]
+    /// 凭证可能过期时调用：清掉缓存 token/挑战并重新登录刷新，
+    /// 之后 streamURL/streamHeaders 给出新鲜直链与鉴权头。默认无事可做
+    /// （本地/Subsonic 每次现算签名、Cookie 类云盘无刷新通道）。
+    func refreshCredentials() async
     func coverURL(coverArtID: String, size: Int) async -> URL?
     /// 封面下载要带的鉴权头（飞牛音乐封面接口要 authorization 头），默认无。
     func coverHeaders(coverArtID: String) async -> [String: String]
@@ -156,6 +163,7 @@ public protocol MusicSource: Sendable {
 
 public extension MusicSource {
     func streamHeaders(for track: Track) async -> [String: String] { [:] }
+    func refreshCredentials() async {}
     func coverURL(coverArtID: String, size: Int) async -> URL? { nil }
     /// 封面下载要带的鉴权头（飞牛音乐封面接口要 authorization 头），默认无。
     func coverHeaders(coverArtID: String) async -> [String: String] { [:] }

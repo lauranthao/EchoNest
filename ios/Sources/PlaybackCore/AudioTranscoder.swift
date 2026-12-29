@@ -76,6 +76,9 @@ public enum AudioTranscoder {
         var forcedFormat: String?
         /// 不是音频（错误页/加密文件等）时的人话原因。
         var problem: String?
+        /// problem 是否源于直链过期/登录失效（错误页）：是则抛
+        /// staleStream，协调器刷新凭证重取直链；加密文件等重试无用。
+        var problemIsStale: Bool = false
     }
 
     private static func sniff(_ data: Data, contentType: String?,
@@ -94,7 +97,7 @@ public enum AudioTranscoder {
         if headText.hasPrefix("<!doctype") || headText.hasPrefix("<html")
             || headText.hasPrefix("<?xml") || headText.hasPrefix("{")
             || headText.hasPrefix("[") {
-            return Sniff(problem: "服务器返回的不是音频文件，像是登录失效或直链过期。重新连接这个云盘/服务器再试")
+            return Sniff(problem: "服务器返回的不是音频文件，像是登录失效或直链过期", problemIsStale: true)
         }
         if headText.hasPrefix("#extm3u") {
             return Sniff(ext: "m3u8", formatName: "HLS", forcedFormat: "hls")
@@ -172,7 +175,7 @@ public enum AudioTranscoder {
                              playableExt: playable)
             }
             if type.contains("text/html") || type.contains("application/json") {
-                return Sniff(problem: "服务器返回的不是音频文件，像是登录失效或直链过期。重新连接这个云盘/服务器再试")
+                return Sniff(problem: "服务器返回的不是音频文件，像是登录失效或直链过期", problemIsStale: true)
             }
         }
         return Sniff()
@@ -251,18 +254,21 @@ public enum AudioTranscoder {
                 break
             }
             guard downloaded != nil else {
-                throw MusicSourceError.playbackFailed(
-                    lastProblem ?? "服务器返回的不是音频文件，重新连接这个云盘/服务器再试")
+                throw MusicSourceError.staleStream(
+                    lastProblem ?? "服务器返回的不是音频文件，像是登录失效或直链过期")
             }
         }
         defer { if let downloaded { try? FileManager.default.removeItem(at: downloaded) } }
         if let problem = sniffed.problem {
+            if sniffed.problemIsStale {
+                throw MusicSourceError.staleStream(problem)
+            }
             throw MusicSourceError.playbackFailed(problem)
         }
         let inputSize = fileSize(input)
         if inputSize > 0, inputSize < 1024 {
-            throw MusicSourceError.playbackFailed(
-                "这首歌只下载到 \(inputSize) 字节，像是没下完整或直链已过期。稍后再试，或重新连接这个云盘/服务器")
+            throw MusicSourceError.staleStream(
+                "这首歌只下载到 \(inputSize) 字节，像是没下完整或直链已过期")
         }
         // 真实格式能直放：改对扩展名落缓存直接播（无扩展名直链
         // 之前就是栽在这里，被当未知格式）。

@@ -186,7 +186,51 @@ public actor NativeCloudMusicSource: CloudMusicSource {
               let ref = NativeCloudRef.decode(track.sourceTrackID) else {
             throw MusicSourceError.unsupportedTrack
         }
-        return try await downloadURL(ref: ref)
+        do {
+            return try await downloadURL(ref: ref)
+        } catch let error as MusicSourceError
+            where error == .unauthorized || error == .serverUnavailable {
+            // token 过期/直链失效：刷新凭证后重新取一次新鲜直链。
+            await refreshCredentials()
+            return try await downloadURL(ref: try await refreshedRef(ref))
+        }
+    }
+
+    /// 凭证刷新：阿里清 access_token 强制用 refresh_token 轮换；
+    /// 光鸭用 refresh_token 换新 access；123 清 token 重新登录；
+    /// Cookie 类（百度/夸克/115）无刷新通道，只清目录缓存，
+    /// 下次取直链走最新列表（115 的 pickcode 会随之更新）。
+    public func refreshCredentials() async {
+        listingCache.removeAll()
+        switch provider {
+        case .aliyun:
+            accessToken = nil
+            accessTokenExpiry = nil
+            _ = try? await aliyunToken()
+        case .guangya:
+            let tokens = guangyaTokens()
+            if let refresh = tokens.refresh, !refresh.isEmpty {
+                _ = try? await guangyaRefresh(refreshToken: refresh)
+            }
+        case .pan123:
+            pan123Token = nil
+            _ = try? await pan123Authenticate()
+        case .baidu, .quark, .pan115:
+            break
+        }
+    }
+
+    /// 115 的 pickcode 会过期：重新列父目录拿最新 pickcode。
+    /// 其余云盘 fileID 稳定，原样返回。
+    private func refreshedRef(_ ref: NativeCloudRef) async throws -> NativeCloudRef {
+        guard provider == .pan115 else { return ref }
+        let entries = try await refresh(path: ref.parentID)
+        guard let entry = entries.first(where: { $0.path == ref.fileID }),
+              let pickCode = entry.extraID, !pickCode.isEmpty else {
+            return ref
+        }
+        return NativeCloudRef(fileID: ref.fileID, parentID: ref.parentID,
+                              name: ref.name, extraID: pickCode)
     }
 
     public func streamHeaders(for track: Track) async -> [String: String] {
