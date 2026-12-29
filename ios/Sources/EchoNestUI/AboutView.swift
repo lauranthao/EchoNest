@@ -180,10 +180,11 @@ struct AboutView: View {
     /// 共享文件在不在、最近一次发布时间。容器拿不到基本就是
     /// 自签剥掉了 App Group，小组件必然读不到数据。
     static func widgetDiagnostics() -> [String] {
-        let groupID = "group.com.haostudio.echonest"
+        let group = EchoWidgetAppGroup.resolve()
+        let groupID = group.id
         var lines: [String] = []
-        let container = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID)
+        let container = group.container
+        lines.append("App Group：\(groupID)")
         lines.append(container != nil
             ? "共享容器：已拿到"
             : "共享容器：拿不到（签名未保留 App Group，小组件读不到数据）")
