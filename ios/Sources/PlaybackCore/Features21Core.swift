@@ -159,6 +159,8 @@ public final class PlayStatsStore: @unchecked Sendable {
     public var autoSaves: Bool = true
     /// 旧版失真数据已被备份并清零（界面说明用）。
     public private(set) var legacyStatsDiscarded = false
+    /// 启动时统计文件损坏/截断读不出来，原文件已备份为 *.corrupt.json 并重新开始记。
+    public private(set) var corruptStatsBackedUp = false
 
     private let lock = NSLock()
     private var snapshot: PlayStatsSnapshot
@@ -168,22 +170,34 @@ public final class PlayStatsStore: @unchecked Sendable {
         self.fileURL = fileURL
         var loaded = PlayStatsSnapshot()
         var discarded = false
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
-           let decoded = try? Self.makeDecoder().decode(PlayStatsSnapshot.self, from: data) {
-            if decoded.version >= PlayStatsSnapshot.currentVersion {
-                loaded = decoded
+        var corrupted = false
+        if let fileURL, let data = try? Data(contentsOf: fileURL) {
+            if let decoded = try? Self.makeDecoder().decode(PlayStatsSnapshot.self, from: data) {
+                if decoded.version >= PlayStatsSnapshot.currentVersion {
+                    loaded = decoded
+                } else {
+                    // 旧口径失真：备份原文件，清零重记，不拿假数继续算。
+                    let backup = fileURL.deletingPathExtension()
+                        .appendingPathExtension("legacy.json")
+                    if !FileManager.default.fileExists(atPath: backup.path) {
+                        try? data.write(to: backup, options: .atomic)
+                    }
+                    discarded = true
+                }
             } else {
-                // 旧口径失真：备份原文件，清零重记，不拿假数继续算。
+                // 文件损坏/被截断（如写到一半崩溃）：先备份原文件再清零，
+                // 不让下一次落盘把仅有的数据直接覆盖掉。
                 let backup = fileURL.deletingPathExtension()
-                    .appendingPathExtension("legacy.json")
+                    .appendingPathExtension("corrupt.json")
                 if !FileManager.default.fileExists(atPath: backup.path) {
                     try? data.write(to: backup, options: .atomic)
                 }
-                discarded = true
+                corrupted = true
             }
         }
         snapshot = loaded
         legacyStatsDiscarded = discarded
+        corruptStatsBackedUp = corrupted
     }
 
     public init(fileURL: URL? = nil, snapshot: PlayStatsSnapshot) {
@@ -308,6 +322,45 @@ public final class PlayStatsStore: @unchecked Sendable {
         return result
     }
 
+    /// 自定义时间段汇总：只统计 [range.start, range.end) 内开始的事件。
+    /// 跨度不超过 62 天逐日分桶（空档补 0），更长按月分桶。
+    /// 时间段为空/反向时返回空汇总，不报错。
+    public func summary(range: EchoStatsRange, calendar: Calendar = .current,
+                        topLimit: Int = 10) -> StatsSummary {
+        lock.lock()
+        let all = snapshot.events
+        lock.unlock()
+
+        var result = StatsSummary()
+        let start = range.start
+        let end = range.end
+        guard start.timeIntervalSinceReferenceDate.isFinite,
+              end.timeIntervalSinceReferenceDate.isFinite,
+              end > start else { return result }
+        let events = all.filter { $0.startedAt >= start && $0.startedAt < end }
+            .sorted { $0.startedAt < $1.startedAt }
+
+        result.playCount = events.count
+        result.listenedSeconds = events.reduce(0) { $0 + $1.listenedSeconds }
+        result.distinctTracks = Set(events.map(\.trackID)).count
+        result.distinctArtists = Set(events.map { Self.artistKey($0.artist) }).count
+        result.activeDays = Set(events.map { calendar.startOfDay(for: $0.startedAt) }).count
+        result.topTracks = Array(Self.trackStats(events).prefix(max(0, topLimit)))
+        result.topArtists = Array(Self.artistStats(events).prefix(max(0, topLimit)))
+        result.topAlbums = Array(Self.albumStats(events).prefix(max(0, topLimit)))
+
+        if range.dayCount(calendar: calendar) > 62 {
+            result.buckets = Self.rangeMonthlyBuckets(events, from: start, to: end,
+                                                      calendar: calendar)
+            result.bucketsAreMonthly = true
+        } else {
+            result.buckets = Self.dailyBuckets(events, from: start, to: end,
+                                               calendar: calendar)
+            result.bucketsAreMonthly = false
+        }
+        return result
+    }
+
     public func topTracks(limit: Int = 10) -> [TrackPlayStat] {
         summary(period: .all, topLimit: limit).topTracks
     }
@@ -354,6 +407,7 @@ public final class PlayStatsStore: @unchecked Sendable {
     public func reset() {
         restore(PlayStatsSnapshot())
         legacyStatsDiscarded = false
+        corruptStatsBackedUp = false
     }
 
     /// 自动落盘走后台串行队列合并：播放中每 10 秒在主线程全量
@@ -361,24 +415,54 @@ public final class PlayStatsStore: @unchecked Sendable {
     private let saveQueue = DispatchQueue(
         label: "echonest.stats-save", qos: .utility)
     private var saveScheduled = false
+    /// 一次自动落盘失败后还能重试几次（写盘失败常见于临时空间不足/文件被占用）。
+    private static let maxSaveRetries = 3
+    /// 重试间隔（秒）。
+    static let saveRetryDelay: TimeInterval = 2
+    private var saveRetriesLeft = 0
+
     private func scheduleSave() {
         lock.lock()
         guard !saveScheduled else { lock.unlock(); return }
         saveScheduled = true
+        saveRetriesLeft = Self.maxSaveRetries
         lock.unlock()
         saveQueue.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.saveScheduled = false
-            let snapshot = self.snapshot
-            self.lock.unlock()
-            guard let fileURL = self.fileURL,
-                  let data = try? Self.makeEncoder().encode(snapshot) else { return }
-            try? FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true)
-            try? data.write(to: fileURL, options: .atomic)
+            self?.performScheduledSave()
         }
+    }
+
+    /// 后台串行队列上的实际落盘：失败不丢重试机会，隔一会儿拿最新快照再写；
+    /// 重试用尽就等下一次记录或手动 save，失败不弹窗、不阻塞播放。
+    private func performScheduledSave() {
+        lock.lock()
+        saveScheduled = false
+        let snapshot = self.snapshot
+        lock.unlock()
+        guard let fileURL = self.fileURL else { return }
+        if (try? Self.writeSnapshot(snapshot, to: fileURL)) != nil { return }
+        lock.lock()
+        let left = saveRetriesLeft
+        if left > 0 { saveRetriesLeft = left - 1 }
+        let shouldRetry = left > 0
+        let alreadyScheduled = saveScheduled
+        if shouldRetry && !alreadyScheduled { saveScheduled = true }
+        lock.unlock()
+        guard shouldRetry, !alreadyScheduled else { return }
+        saveQueue.asyncAfter(deadline: .now() + Self.saveRetryDelay) { [weak self] in
+            self?.performScheduledSave()
+        }
+    }
+
+    /// 编码并原子写入一份统计快照；目录不存在会先建。失败抛错（供自动落盘判断是否重试）。
+    @discardableResult
+    static func writeSnapshot(_ snapshot: PlayStatsSnapshot, to fileURL: URL) throws -> Data {
+        let data = try makeEncoder().encode(snapshot)
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: .atomic)
+        return data
     }
 
     public func save() throws {
@@ -387,12 +471,7 @@ public final class PlayStatsStore: @unchecked Sendable {
     }
 
     public func save(to url: URL) throws {
-        let data = try Self.makeEncoder().encode(currentSnapshot())
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
+        try Self.writeSnapshot(currentSnapshot(), to: url)
     }
 
     public enum PlayStatsError: Error, Equatable {
@@ -484,6 +563,29 @@ public final class PlayStatsStore: @unchecked Sendable {
                 playCount: dayEvents.count,
                 totalListenedSeconds: dayEvents.reduce(0) { $0 + $1.listenedSeconds }))
             day = next
+        }
+        return buckets
+    }
+
+    /// 任意闭开区间的逐月分桶：从 start 所在月的 1 号起，到 end 所在月为止，
+    /// 没记录的月份补 0。事件已先按区间过滤，桶内只数落在区间里的事件。
+    private static func rangeMonthlyBuckets(_ events: [PlayEvent], from start: Date,
+                                            to end: Date, calendar: Calendar) -> [DayPlayStat] {
+        guard let firstMonth = calendar.dateInterval(of: .month, for: start)?.start
+        else { return dailyBuckets(events, from: start, to: end, calendar: calendar) }
+        var buckets: [DayPlayStat] = []
+        var month = firstMonth
+        // 防御异常区间：最多 480 个月（40 年）。
+        var guardCount = 0
+        while month < end, guardCount < 480 {
+            guardCount += 1
+            let next = calendar.date(byAdding: .month, value: 1, to: month)
+                ?? month.addingTimeInterval(86400 * 30)
+            let monthEvents = events.filter { $0.startedAt >= month && $0.startedAt < next }
+            buckets.append(DayPlayStat(
+                date: month, playCount: monthEvents.count,
+                totalListenedSeconds: monthEvents.reduce(0) { $0 + $1.listenedSeconds }))
+            month = next
         }
         return buckets
     }
@@ -771,6 +873,23 @@ public struct BackupPlaylist: Codable, Equatable, Sendable {
 }
 
 /// 整体备份：收藏 / 最近播放 / 歌单 / 设置。Codable，缺字段容错解码。
+/// 备份文件读不出来时的原因（给人看的文案）。
+public enum BackupDataError: Error, Equatable, LocalizedError, Sendable {
+    /// 内容不是 EchoNest 备份（比如随手选的 JSON、m3u 文本）。
+    case notABackup
+    /// 备份来自更新版本的 App，当前版本不认识它的格式，宁可拒绝也不乱恢复。
+    case unsupportedVersion(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notABackup:
+            return "这不是 EchoNest 的备份文件"
+        case .unsupportedVersion(let version):
+            return "这份备份来自更新版本的 EchoNest（备份版本 \(version)），当前版本无法恢复，请先更新 App"
+        }
+    }
+}
+
 public struct BackupData: Codable, Equatable, Sendable {
     /// 备份格式版本，当前 1。
     public var version: Int
@@ -807,7 +926,17 @@ public struct BackupData: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        // 宽松解码只对“缺字段的旧备份”宽松；随便一份 JSON（如 {}）不能当成
+        // 合法备份，否则恢复时会把收藏/最近播放静默清空。至少要带一个内容字段。
+        guard c.contains(.favorites) || c.contains(.recent)
+                || c.contains(.playlists) || c.contains(.settings) else {
+            throw BackupDataError.notABackup
+        }
+        let rawVersion = try c.decodeIfPresent(Int.self, forKey: .version) ?? Self.currentVersion
+        guard rawVersion >= 1, rawVersion <= Self.currentVersion else {
+            throw BackupDataError.unsupportedVersion(rawVersion)
+        }
+        version = rawVersion
         favorites = try c.decodeIfPresent([Track].self, forKey: .favorites) ?? []
         recent = try c.decodeIfPresent([Track].self, forKey: .recent) ?? []
         playlists = try c.decodeIfPresent([BackupPlaylist].self, forKey: .playlists) ?? []
@@ -834,9 +963,39 @@ public struct BackupData: Codable, Equatable, Sendable {
     }
 
     public static func decode(from data: Data) throws -> BackupData {
+        // 先用 JSONSerialization 做一遍结构预检：不依赖各平台 JSONDecoder 对
+        // init(from:) 自定义错误的包装方式，结果确定。
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw BackupDataError.notABackup
+        }
+        let payloadKeys = ["favorites", "recent", "playlists", "settings"]
+        guard payloadKeys.contains(where: { root[$0] != nil }) else {
+            throw BackupDataError.notABackup
+        }
+        if let rawVersion = root["version"] {
+            guard let version = rawVersion as? Int, version >= 1 else {
+                throw BackupDataError.notABackup
+            }
+            guard version <= Self.currentVersion else {
+                throw BackupDataError.unsupportedVersion(version)
+            }
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(BackupData.self, from: data)
+        do {
+            return try decoder.decode(BackupData.self, from: data)
+        } catch let error as BackupDataError {
+            throw error
+        } catch let DecodingError.dataCorrupted(context) {
+            // init(from:) 里抛的自定义错误会被 JSONDecoder 包一层，能还原就还原。
+            if let underlying = context.underlyingError as? BackupDataError {
+                throw underlying
+            }
+            throw BackupDataError.notABackup
+        } catch {
+            // 字段类型不对（如 favorites 不是数组）等：同样不是可用备份，不再半截恢复。
+            throw BackupDataError.notABackup
+        }
     }
 
     public func save(to url: URL) throws {

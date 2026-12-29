@@ -3,6 +3,4 @@
 <plist version="1.0"><dict>
 <key>com.apple.developer.musickit</key>
 <true/>
-<key>com.apple.security.application-groups</key>
-<array><string>group.com.haostudio.echonest</string></array>
 </dict></plist>

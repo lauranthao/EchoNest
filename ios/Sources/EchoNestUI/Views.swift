@@ -34,17 +34,19 @@ enum EchoSpace {
 }
 
 enum EchoRadius {
-    static let album: CGFloat = 8
-    static let playlist: CGFloat = 12
-    static let row: CGFloat = 8
-    static let hero: CGFloat = 12
+    static let album: CGFloat = 10
+    static let playlist: CGFloat = 16
+    static let row: CGFloat = 10
+    static let hero: CGFloat = 16
 }
 
 extension Font {
-    static let echoShelfTitle = Font.system(.title2, weight: .bold)
-    static let echoSectionTitle = Font.system(.headline, weight: .semibold)
-    static let echoCardTitle = Font.system(.callout, weight: .semibold)
-    static let echoDetailTitle = Font.system(.title2, weight: .semibold)
+    // 第七轮：标题统一走圆体（rounded），副标题与卡片标题同级递进，
+    // 和系统大标题的默认字形区分开，页面层级更清楚。
+    static let echoShelfTitle = Font.system(.title2, design: .rounded, weight: .bold)
+    static let echoSectionTitle = Font.system(.headline, design: .rounded, weight: .semibold)
+    static let echoCardTitle = Font.system(.callout, design: .rounded, weight: .semibold)
+    static let echoDetailTitle = Font.system(.title2, design: .rounded, weight: .semibold)
 }
 
 /// 深色模式封面描边（MinidiscCoverModifier 同款数值，自写）。
@@ -55,10 +57,11 @@ struct EchoCoverStyle: ViewModifier {
         content
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
-                if colorScheme == .dark {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                }
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(colorScheme == .dark
+                                  ? Color.white.opacity(0.14)
+                                  : Color.black.opacity(0.06),
+                                  lineWidth: colorScheme == .dark ? 1 : 0.5)
             }
     }
 }
@@ -128,6 +131,13 @@ func echoHaptic() {
     #endif
 }
 
+/// 轻量「哒」触感：进度拖动跨秒、长按快进/快退步进用。
+func echoSelectionHaptic() {
+    #if canImport(UIKit)
+    UISelectionFeedbackGenerator().selectionChanged()
+    #endif
+}
+
 func echoClock(_ seconds: Int?) -> String? {
     guard let seconds, seconds > 0 else { return nil }
     return String(format: "%d:%02d", seconds / 60, seconds % 60)
@@ -185,9 +195,11 @@ public struct RootView: View {
     @State private var showPlayer = false
     @State private var showSettings = false
     @State private var showOnboarding = false
+    @State private var updateAlert: (tag: String, notes: String?, url: URL)?
     @AppStorage("echonest.theme") private var theme = "system"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @Namespace private var playerNamespace
     public init() {}
 
@@ -204,7 +216,7 @@ public struct RootView: View {
             if horizontalSizeClass == .regular {
                 HStack(spacing: 0) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("EchoNest").font(.title3.bold()).padding(.bottom, 12)
+                        Text("EchoNest").font(.echoRoundedTitle).padding(.bottom, 12)
                         ForEach([(EchoTab.home, "主页", "house.fill"),
                                  (.discover, "发现", "square.grid.2x2.fill"),
                                  (.library, "资料库", "music.note.square.stack.fill"),
@@ -215,9 +227,10 @@ public struct RootView: View {
                                 Label(item.1, systemImage: item.2)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.vertical, 8).padding(.horizontal, 10)
+                                    .font(.body.weight(selectedTab == item.0 ? .semibold : .regular))
                                     .background(selectedTab == item.0
                                                 ? Color.accentColor.opacity(0.15) : .clear,
-                                                in: RoundedRectangle(cornerRadius: 10))
+                                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -283,6 +296,22 @@ public struct RootView: View {
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
+        .alert("有新版本", isPresented: Binding(
+            get: { updateAlert != nil },
+            set: { if !$0 { updateAlert = nil } })) {
+            if let updateAlert {
+                Button("打开下载页") {
+                    openURL(updateAlert.url)
+                    self.updateAlert = nil
+                }
+            }
+            Button("稍后", role: .cancel) { updateAlert = nil }
+        } message: {
+            if let updateAlert {
+                Text(updateAlert.notes.map { "\(updateAlert.tag)\n\(String($0.prefix(300)))" }
+                     ?? updateAlert.tag)
+            }
+        }
         .task(id: model.importNotice) {
             guard let notice = model.importNotice else { return }
             let seconds: UInt64 = (notice.contains("失败")
@@ -309,11 +338,23 @@ public struct RootView: View {
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
                 showOnboarding = true
             }
+            // 启动自动查一次更新：有新版才提示，无新版/查不到不打扰。
+            // 设置里关了「自动检测更新」就不查（手动检查不受影响）。
+            if UpdateChecker.autoCheckEnabled, !showOnboarding,
+               case .updateAvailable(let tag, let notes, let page, let download)
+                = await UpdateChecker.check(currentVersion: AboutView.currentVersion,
+                                            currentBuild: AboutView.currentBuild) {
+                updateAlert = (tag, notes, download ?? page ?? UpdateSource.releasesPageURL)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             // 回前台自动补拉（空/过期才拉，内部合并并发）。
             if phase == .active {
                 Task { await model.autoRefreshIfNeeded() }
+            }
+            // 退后台立刻落盘断点，被系统杀掉重开也能接着听。
+            if phase == .background || phase == .inactive {
+                model.persistPlaybackState()
             }
         }
         .onChange(of: selectedTab) { _, tab in
@@ -454,20 +495,123 @@ public struct RootView: View {
     }
 }
 
-/// 首次打开：选本地文件夹或连接服务器。
+/// 首次打开的多页欢迎：滑动介绍真实功能，最后一页选本地导入或连接服务器。
+/// 看过（onboardingDone）不再自动弹；设置→关于可重新查看。
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @Binding var showSettings: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
+    @State private var page = 0
+    @Environment(\.colorScheme) private var scheme
+
+    private struct Page {
+        let icon: String
+        let title: String
+        let text: String
+    }
+    private let pages: [Page] = [
+        Page(icon: "music.note.house.fill", title: "欢迎使用 EchoNest",
+             text: "你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。"),
+        Page(icon: "folder.fill", title: "本地导入",
+             text: "导入手机里的歌曲或整个文件夹，支持常见无损与有损格式；封面和歌词会自动补齐，补不到的也可以自己改。"),
+        Page(icon: "server.rack", title: "服务器与云盘",
+             text: "连接你自己的 Navidrome、Jellyfin 等音乐服务器，或 WebDAV 等云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。"),
+        Page(icon: "apple.logo", title: "Apple Music 与歌词音质",
+             text: "授权后可播放你 Apple Music 资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。"),
+    ]
+
     var body: some View {
+        ZStack {
+            EchoPageBackdrop()
+            VStack(spacing: 16) {
+                HStack {
+                    Spacer()
+                    if page < pages.count {
+                        Button("跳过") { finish() }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(minHeight: 44)
+                    }
+                }
+                .padding(.horizontal, 24)
+                TabView(selection: $page) {
+                    ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
+                        VStack(spacing: 24) {
+                            Spacer()
+                            ZStack {
+                                Circle()
+                                    .fill(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14))
+                                    .frame(width: 164, height: 164)
+                                    .blur(radius: 6)
+                                Circle()
+                                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                                    .frame(width: 140, height: 140)
+                                if index == 0 {
+                                    AppLogoView(size: 96)
+                                        .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+                                } else {
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 56, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .accessibilityHidden(true)
+                            Text(item.title)
+                                .font(.system(size: 30, weight: .bold, design: .rounded))
+                                .multilineTextAlignment(.center)
+                            Text(item.text)
+                                .font(.subheadline)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 36)
+                            Spacer()
+                        }
+                        .tag(index)
+                    }
+                    startPage.tag(pages.count)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .always))
+                if page < pages.count {
+                    Button {
+                        withAnimation { page += 1 }
+                    } label: {
+                        Text(page == pages.count - 1 ? "开始设置" : "下一页")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .padding(.horizontal, 32)
+                    .padding(.bottom, 24)
+                }
+            }
+            .frame(maxWidth: 480)
+            .frame(maxWidth: .infinity)
+        }
+        .localImportPicker(isPresented: $importing) { urls in
+            Task {
+                model.onboardingDone = true
+                dismiss()
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await model.importLocal(urls)
+            }
+        }
+    }
+
+    private var startPage: some View {
         VStack(spacing: 24) {
             Spacer()
             AppLogoView(size: 96)
-            Text("EchoNest").font(.largeTitle.weight(.bold))
-            Text("你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                .padding(.horizontal, 32)
+                .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+            Text("开始使用")
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+            Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 36)
             VStack(spacing: 12) {
                 Button {
                     model.onboardingDone = true
@@ -477,36 +621,33 @@ struct OnboardingView: View {
                     }
                 } label: {
                     Label("连接音乐服务器", systemImage: "server.rack")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 Button {
                     importing = true
                 } label: {
                     Label("导入本地歌曲或文件夹", systemImage: "folder")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
                 }
                 .buttonStyle(.bordered)
-                Button("先逛逛") {
-                    model.onboardingDone = true
-                    dismiss()
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(.secondary)
+                .buttonBorderShape(.capsule)
+                Button("先逛逛") { finish() }
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 32)
             Spacer()
         }
-        .frame(maxWidth: 480)
-        .frame(maxWidth: .infinity)
-        .localImportPicker(isPresented: $importing) { urls in
-            Task {
-                model.onboardingDone = true
-                dismiss()
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                await model.importLocal(urls)
-            }
-        }
+    }
+
+    private func finish() {
+        model.onboardingDone = true
+        dismiss()
     }
 }
 
@@ -565,7 +706,7 @@ extension View {
     func localImportPicker(isPresented: Binding<Bool>,
                            onPick: @escaping ([URL]) -> Void) -> some View {
         #if canImport(UIKit)
-        onChange(of: isPresented.wrappedValue) { presented in
+        onChange(of: isPresented.wrappedValue) { _, presented in
             guard presented else { return }
             isPresented.wrappedValue = false
             LocalAudioPicker.present(onPick: onPick)
@@ -580,11 +721,18 @@ extension View {
 // 下载走 AppModel.coverData（缓存+重试+id 兜底），不用 AsyncImage 静默占位。
 
 #if canImport(UIKit)
-private let echoRowImageCache: NSCache<NSString, UIImage> = {
-    let cache = NSCache<NSString, UIImage>()
-    cache.totalCostLimit = 32 * 1024 * 1024
-    return cache
-}()
+/// 列表封面缩略图的内存缓存：按像素占用限额（约 32MB）、LRU 淘汰。
+/// 键优先用远程封面 URL（同一张图换行、换列表都能命中），
+/// 没有 URL 才退回歌曲身份串（见 EchoCoverCacheKey）。
+private let echoRowImageCache = EchoMemoryCache<String, UIImage>(
+    limitCost: 32 * 1024 * 1024)
+
+/// 列表封面的内存缓存键（纯逻辑在 EchoCoverCacheKey，Linux 有单测）。
+func echoRowImageCacheKey(track: Track, identity: String) -> String {
+    EchoCoverCacheKey.key(
+        identity: identity,
+        remoteURL: EchoCoverCacheKey.remoteURL(fromCoverArtID: track.coverArtID))
+}
 #endif
 
 struct CoverView: View {
@@ -597,6 +745,8 @@ struct CoverView: View {
     @State private var decoded: UIImage?
     @State private var decodedFor: String?
     #endif
+    /// 行是否还在屏上：离屏（快速滚动/切页）后旧请求回来不回写、不再重试。
+    @State private var isOnScreen = true
 
     private var identity: String {
         guard let track else { return "none" }
@@ -640,8 +790,8 @@ struct CoverView: View {
             guard let track else { return }
             let wanted = identity
             #if canImport(UIKit)
-            if let hit = echoRowImageCache.object(
-                forKey: wanted as NSString) {
+            let cacheKey = echoRowImageCacheKey(track: track, identity: wanted)
+            if let hit = echoRowImageCache.value(forKey: cacheKey) {
                 decoded = hit
                 decodedFor = wanted
                 loadedFor = wanted
@@ -649,21 +799,30 @@ struct CoverView: View {
             }
             #endif
             var fetched = await model.coverData(for: track)
+            guard !Task.isCancelled, isOnScreen, identity == wanted else { return }
             // 当前播放歌封面必出：失败退避重试并绕负缓存，
-            // 列表行不重试免请求风暴。
+            // 列表行不重试免请求风暴；离屏就停，回来再由 task 重取。
             if fetched == nil, isCurrent {
                 for delay in [2.0, 6.0] {
                     try? await Task.sleep(
                         nanoseconds: UInt64(delay * 1_000_000_000))
-                    guard !Task.isCancelled, identity == wanted else { return }
+                    guard !Task.isCancelled, isOnScreen,
+                          identity == wanted else { return }
                     fetched = await model.coverData(
                         for: track, forceRetry: true)
+                    guard !Task.isCancelled, isOnScreen,
+                          identity == wanted else { return }
                     if fetched != nil { break }
                 }
             }
-            guard !Task.isCancelled, identity == wanted else { return }
+            guard !Task.isCancelled, isOnScreen, identity == wanted else { return }
             data = fetched
             loadedFor = wanted
+        }
+        .onAppear { isOnScreen = true }
+        .onDisappear {
+            // 离屏：作废当前行的在途加载与重试，快速滚动不积压请求。
+            isOnScreen = false
         }
         .task(id: coverDecodeKey) {
             #if canImport(UIKit)
@@ -672,18 +831,20 @@ struct CoverView: View {
                 return
             }
             let wanted = identity
+            let key = track.map { echoRowImageCacheKey(track: $0, identity: wanted) }
             // 后台缩略图解码：原图可能几 MB，行里只要小图。
             let image = await Task.detached(priority: .utility) {
                 echoThumbnail(effectiveData, maxPixel: 360)
             }.value
             guard !Task.isCancelled, identity == wanted else { return }
+            if let image, let key {
+                let cost = Int(image.size.width * image.size.height * 4)
+                echoRowImageCache.insert(image, cost: cost, forKey: key)
+            }
+            // 离屏时只入缓存不上屏；回来读缓存即可。
+            guard isOnScreen else { return }
             decoded = image
             decodedFor = wanted
-            if let image {
-                let cost = Int(image.size.width * image.size.height * 4)
-                echoRowImageCache.setObject(
-                    image, forKey: wanted as NSString, cost: cost)
-            }
             #endif
         }
     }
@@ -794,12 +955,23 @@ struct DecodedCoverView: View {
             .echoCoverStyle(cornerRadius)
         .task(id: data.map { "\($0.count)-\($0.prefix(32).hashValue)" } ?? "none") {
             #if canImport(UIKit)
+            // 解码结果进内存缓存：列表滚回来直接命中，不重复解码、
+            // 不闪占位。缓存键带数据指纹，换图不会串。
+            guard let data else { decoded = nil; return }
+            let key = "decoded|\(data.count)-\(data.prefix(64).hashValue)"
+            if let hit = echoRowImageCache.value(forKey: key) {
+                decoded = hit
+                return
+            }
             // 数据换了先清旧图再解码，行复用不闪上一张。
             decoded = nil
-            guard let data else { return }
             let image = await Task.detached(priority: .utility) {
                 echoThumbnail(data, maxPixel: 480)
             }.value
+            if let image {
+                let cost = Int(image.size.width * image.size.height * 4)
+                echoRowImageCache.insert(image, cost: cost, forKey: key)
+            }
             if !Task.isCancelled { decoded = image }
             #endif
         }
@@ -863,9 +1035,7 @@ struct EchoShelf<Content: View>: View {
             Text(title).font(.echoShelfTitle).foregroundStyle(.primary).lineLimit(2)
             Spacer(minLength: EchoSpace.s)
             if showsChevron {
-                Image(systemName: "chevron.forward")
-                    .font(.body.weight(.semibold)).foregroundStyle(.primary)
-                    .frame(width: 24, height: 24)
+                EchoSeeAllLabel()
             }
         }
         .contentShape(Rectangle())
@@ -884,11 +1054,11 @@ struct ShelfSkeleton: View {
                 HStack(alignment: .top, spacing: EchoSpace.m) {
                     ForEach(0..<3, id: \.self) { _ in
                         VStack(alignment: .leading, spacing: EchoSpace.s) {
-                            RoundedRectangle(cornerRadius: EchoRadius.album)
+                            RoundedRectangle(cornerRadius: EchoRadius.album, style: .continuous)
                                 .fill(.quaternary).frame(width: side, height: side)
-                            RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                            RoundedRectangle(cornerRadius: 5).fill(.quaternary)
                                 .frame(width: side * 0.7, height: 14)
-                            RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                            RoundedRectangle(cornerRadius: 5).fill(.quaternary)
                                 .frame(width: side * 0.45, height: 12)
                         }
                         .frame(width: side, alignment: .leading)
@@ -917,6 +1087,7 @@ struct AlbumCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.xs) {
                 AlbumCoverView(model: model, album: album, cornerRadius: cornerRadius)
                     .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
                     .overlay(alignment: .topLeading) {
                         if model.isFavorite(album: album) {
                             Image(systemName: "star.fill")
@@ -935,6 +1106,8 @@ struct AlbumCard: View {
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: side, alignment: .leading)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle())
         }
         .buttonStyle(DetailPressButtonStyle(enabled: detailStyle))
         .contextMenu { AlbumMenuItems(model: model, album: album) }
@@ -950,6 +1123,7 @@ struct PlaylistCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.s) {
                 PlaylistCoverView(model: model, playlist: playlist)
                     .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 7)
                 Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                 Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -976,10 +1150,12 @@ struct ArtistCard: View {
                                     cornerRadius: 52)
                         .aspectRatio(1, contentMode: .fit)
                         .frame(maxWidth: .infinity)
+                        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
                 } else {
                     ArtistCoverView(model: model, artist: artist,
                                     cornerRadius: side / 2)
                         .frame(width: side, height: side)
+                        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
                 }
                 Text(artist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
@@ -1006,6 +1182,16 @@ struct TrackCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.xs) {
                 CoverView(model: model, track: track)
                     .frame(width: side, height: side)
+                    .shadow(color: isCurrent
+                            ? Color.accentColor.opacity(0.35)
+                            : Color.black.opacity(0.18),
+                            radius: 12, x: 0, y: 6)
+                    .overlay {
+                        if isCurrent {
+                            RoundedRectangle(cornerRadius: EchoRadius.row, style: .continuous)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         if isCurrent {
                             NowPlayingBars(isPlaying: model.isPlaying)
@@ -1088,7 +1274,7 @@ struct TrackRow: View {
                 HStack(spacing: EchoSpace.m) {
                     if showCover {
                         CoverView(model: model, track: track,
-                                  cornerRadius: detailStyle ? 6 : EchoRadius.row)
+                                  cornerRadius: detailStyle ? 8 : EchoRadius.row)
                             .frame(width: detailStyle ? 48 : 44,
                                    height: detailStyle ? 48 : 44)
                             .overlay {
@@ -1097,7 +1283,18 @@ struct TrackRow: View {
                                         Color.black.opacity(0.45)
                                         NowPlayingBars(isPlaying: model.isPlaying)
                                     }
-                                    .clipShape(RoundedRectangle(cornerRadius: EchoRadius.row))
+                                    .clipShape(RoundedRectangle(
+                                        cornerRadius: detailStyle ? 8 : EchoRadius.row,
+                                        style: .continuous))
+                                }
+                            }
+                            .overlay {
+                                if isCurrent {
+                                    RoundedRectangle(
+                                        cornerRadius: detailStyle ? 8 : EchoRadius.row,
+                                        style: .continuous)
+                                        .strokeBorder(Color.accentColor.opacity(0.9),
+                                                      lineWidth: 1.5)
                                 }
                             }
                             .overlay(alignment: .topLeading) {
@@ -1126,11 +1323,11 @@ struct TrackRow: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title).lineLimit(1)
-                            .font(detailStyle ? .body.weight(.medium) : .body)
+                            .font(detailStyle || isCurrent ? .body.weight(.semibold) : .body)
                             .foregroundStyle(isCurrent ? Color.accentColor : .primary)
                         if !secondaryText.isEmpty {
                             Text(secondaryText).lineLimit(1)
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -1146,8 +1343,9 @@ struct TrackRow: View {
             switch trailing {
             case .duration:
                 if let duration = echoClock(track.durationSeconds) {
-                    Text(duration).font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.7))
+                    Text(duration).font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary.opacity(0.75))
+                        .padding(.trailing, 2)
                 }
             case .menu:
                 Menu {
@@ -1156,8 +1354,10 @@ struct TrackRow: View {
                                    onInfo: { showInfo = true })
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Color.primary.opacity(0.06), in: Circle())
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1501,6 +1701,7 @@ struct TrackInfoSheet: View {
                     infoRow("格式", formatText)
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("歌曲信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1530,20 +1731,53 @@ struct EmptyState: View {
     let message: String
     var actionTitle: String?
     var action: (() -> Void)?
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.largeTitle).foregroundStyle(.secondary)
-            Text(title).font(.headline)
-            Text(message).font(.footnote).foregroundStyle(.secondary)
+        VStack(spacing: 14) {
+            // 主题色柔光圆徽 + 叠层圆环，比单个灰色大图标更精致。
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.12))
+                    .frame(width: 88, height: 88)
+                Circle()
+                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                    .frame(width: 88, height: 88)
+                Circle()
+                    .fill(EchoTheme.surface)
+                    .frame(width: 60, height: 60)
+                    .shadow(color: EchoTheme.shadow(scheme), radius: 8, y: 3)
+                Image(systemName: icon)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .symbolRenderingMode(.hierarchical)
+            }
+            .accessibilityHidden(true)
+
+            Text(title)
+                .font(.system(.headline, design: .rounded, weight: .bold))
                 .multilineTextAlignment(.center)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 300)
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .frame(minWidth: 120, minHeight: 44)
-                    .buttonStyle(.borderedProminent)
-                    .padding(.top, EchoSpace.s)
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, EchoSpace.l)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .padding(.top, EchoSpace.xs)
             }
         }
-        .padding(32)
+        .padding(.horizontal, EchoSpace.xxl)
+        .padding(.vertical, EchoSpace.xxxl)
+        .frame(maxWidth: 420)
     }
 }
 
@@ -1554,12 +1788,12 @@ struct SkeletonRows: View {
         VStack(spacing: EchoSpace.m) {
             ForEach(0..<count, id: \.self) { _ in
                 HStack(spacing: EchoSpace.m) {
-                    RoundedRectangle(cornerRadius: EchoRadius.row)
+                    RoundedRectangle(cornerRadius: EchoRadius.row, style: .continuous)
                         .fill(.quaternary).frame(width: 44, height: 44)
                     VStack(alignment: .leading, spacing: 6) {
-                        RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                        RoundedRectangle(cornerRadius: 5).fill(.quaternary)
                             .frame(width: 180, height: 13)
-                        RoundedRectangle(cornerRadius: 4).fill(.quaternary)
+                        RoundedRectangle(cornerRadius: 5).fill(.quaternary)
                             .frame(width: 120, height: 11)
                     }
                     Spacer()
@@ -1579,6 +1813,7 @@ struct HomeView: View {
     @ObservedObject var model: AppModel
     @Binding var showSettings: Bool
     @State private var importing = false
+    @Environment(\.colorScheme) private var scheme
 
     private var hasContent: Bool {
         !model.playlists.isEmpty || !model.favorites.isEmpty || !model.recent.isEmpty
@@ -1684,6 +1919,7 @@ struct HomeView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
+        .background(EchoPageBackdrop())
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
         .localImportPicker(isPresented: $importing) { urls in
@@ -1719,7 +1955,7 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.m),
                                      count: layout.trackRowColumns),
                       alignment: .leading, spacing: 0) {
                 ForEach(Array(model.favorites.prefix(3 * layout.trackRowColumns))) { track in
@@ -1729,63 +1965,100 @@ struct HomeView: View {
                     }
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .echoCard(radius: EchoTheme.radiusCard, padding: 0)
         }
         .padding(.horizontal, layout.pagePadding)
     }
 
     private var offlineBanner: some View {
         HStack(spacing: EchoSpace.m) {
-            Image(systemName: "wifi.slash").foregroundStyle(.orange)
-            Text("离线模式，只显示本地和已下载内容").font(.subheadline)
-            Spacer()
-            Button("关闭") { model.offlineMode = false }
+            Image(systemName: "wifi.slash")
                 .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
+                .foregroundStyle(.orange)
+                .frame(width: 34, height: 34)
+                .background(Color.orange.opacity(0.14), in: Circle())
+            Text("离线模式，只显示本地和已下载内容")
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: EchoSpace.s)
+            Button("关闭") { model.offlineMode = false }
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background(Color.primary.opacity(0.06), in: Capsule())
         }
-        .padding(EchoSpace.m)
-        .detailGlass(in: RoundedRectangle(cornerRadius: 16))
+        .echoCard(radius: 18, padding: EchoSpace.m)
         .padding(.horizontal, EchoSpace.l)
     }
 
     private func failureBanner(_ error: String) -> some View {
         HStack(spacing: EchoSpace.m) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            Text(error).font(.subheadline)
-            Spacer()
-            Button("重试") { Task { await model.refreshLibrary() } }
+            Image(systemName: "exclamationmark.triangle.fill")
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+                .frame(width: 34, height: 34)
+                .background(Color.orange.opacity(0.14), in: Circle())
+            Text(error).font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: EchoSpace.s)
+            Button("重试") { Task { await model.refreshLibrary() } }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 12)
                 .frame(minHeight: 44)
+                .background(Color.accentColor.opacity(0.12), in: Capsule())
         }
-        .padding(.horizontal, EchoSpace.m)
-        .detailGlass(in: RoundedRectangle(cornerRadius: 16))
+        .echoCard(radius: 18, padding: EchoSpace.m)
         .padding(.horizontal, EchoSpace.l)
     }
 
     private var emptyState: some View {
         VStack(spacing: EchoSpace.l) {
-            AppLogoView(size: 72)
-            Text("EchoNest").font(.echoDetailTitle)
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.14))
+                    .frame(width: 116, height: 116)
+                Circle()
+                    .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
+                    .frame(width: 116, height: 116)
+                AppLogoView(size: 76)
+                    .shadow(color: EchoTheme.shadow(scheme), radius: 12, y: 6)
+            }
+            .accessibilityHidden(true)
+            Text("EchoNest").font(.echoRoundedLarge)
             Text(model.hasServer
                  ? "服务器里还没有专辑，导入本地歌曲或搜索试试"
                  : "连接你的音乐服务器，或导入本地歌曲，开始听")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            if !model.hasServer {
-                Button { showSettings = true } label: {
-                    Label("连接音乐服务器", systemImage: "server.rack")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 300)
+            VStack(spacing: EchoSpace.s) {
+                if !model.hasServer {
+                    Button { showSettings = true } label: {
+                        Label("连接音乐服务器", systemImage: "server.rack")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                }
+                Button { importing = true } label: {
+                    Label("导入本地歌曲或文件夹", systemImage: "folder")
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
             }
-            Button { importing = true } label: {
-                Label("导入本地歌曲或文件夹", systemImage: "folder")
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-            }
-            .buttonStyle(.bordered)
+            .padding(.top, EchoSpace.xs)
         }
         .padding(.horizontal, 32)
+        .frame(maxWidth: 420)
         .frame(maxWidth: .infinity)
-        .padding(.top, 40)
+        .padding(.top, 32)
     }
 }
 
@@ -1832,14 +2105,15 @@ struct DiscoverView: View {
                             Text("随机推荐").font(.echoShelfTitle)
                             Spacer()
                             NavigationLink(value: EchoDestination.discoverTracks) {
-                                Image(systemName: "chevron.forward")
-                                    .font(.body.weight(.semibold)).foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
+                                EchoSeeAllLabel()
+                                    .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("查看全部随机推荐")
                         }
                         .padding(.horizontal, layout.pagePadding)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.m),
                                                  count: layout.trackRowColumns),
                                   alignment: .leading, spacing: 0) {
                             ForEach(Array(model.discoverSongs.prefix(10))) { track in
@@ -1849,6 +2123,9 @@ struct DiscoverView: View {
                                 }
                             }
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .echoCard(radius: EchoTheme.radiusCard, padding: 0)
                         .padding(.horizontal, layout.pagePadding)
                     }
                 }
@@ -1864,6 +2141,7 @@ struct DiscoverView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
+        .background(EchoPageBackdrop())
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
     }
@@ -1887,14 +2165,16 @@ struct DiscoverView: View {
                     Text("每次都是一份新混音").font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                     HStack(spacing: EchoSpace.s) {
-                        if startingShuffle { ProgressView().tint(.white) }
+                        if startingShuffle { ProgressView().tint(Color(red: 0.36, green: 0.08, blue: 0.36)) }
                         Label(startingShuffle ? "准备中…" : "随机播放",
                               systemImage: "play.fill")
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, EchoSpace.m)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Color(red: 0.36, green: 0.08, blue: 0.36))
+                    .padding(.horizontal, EchoSpace.l)
                     .frame(minHeight: 44)
-                    .background(.white.opacity(0.18), in: Capsule())
+                    .background(.white, in: Capsule())
+                    .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
                     .padding(.top, EchoSpace.xs)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1905,11 +2185,29 @@ struct DiscoverView: View {
             .foregroundStyle(.white)
             .padding(EchoSpace.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinearGradient(
-                colors: [Color(red: 0.48, green: 0.06, blue: 0.18),
-                         Color(red: 0.80, green: 0.17, blue: 0.08)],
-                startPoint: .leading, endPoint: .trailing))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background {
+                ZStack {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(red: 0.30, green: 0.10, blue: 0.56), location: 0),
+                            .init(color: Color(red: 0.66, green: 0.14, blue: 0.44), location: 0.55),
+                            .init(color: Color(red: 0.93, green: 0.40, blue: 0.20), location: 1)
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Circle()
+                        .fill(.white.opacity(0.14))
+                        .frame(width: 190, height: 190)
+                        .offset(x: 120, y: -70)
+                        .blur(radius: 2)
+                    Circle()
+                        .fill(.white.opacity(0.08))
+                        .frame(width: 120, height: 120)
+                        .offset(x: -140, y: 90)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .shadow(color: Color(red: 0.50, green: 0.12, blue: 0.42).opacity(0.32),
+                    radius: 18, x: 0, y: 10)
         }
         .buttonStyle(.plain)
         .disabled(startingShuffle)
@@ -1927,11 +2225,15 @@ struct DiscoverView: View {
         } else {
             ZStack {
                 ForEach(Array(covers.enumerated()), id: \.element.id) { index, track in
-                    CoverView(model: model, track: track, cornerRadius: 10)
+                    CoverView(model: model, track: track, cornerRadius: 12)
                         .frame(width: 78, height: 78)
-                        .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
-                        .rotationEffect(.degrees(Double(index - 1) * 8))
-                        .offset(x: CGFloat(index - 1) * 22, y: CGFloat(abs(index - 1)) * 10)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(.white.opacity(0.85), lineWidth: 2)
+                        }
+                        .shadow(color: .black.opacity(0.30), radius: 8, y: 4)
+                        .rotationEffect(.degrees(Double(index) * 9 - 9))
+                        .offset(x: CGFloat(index - 1) * 24, y: CGFloat(abs(index - 1)) * 10)
                 }
             }
         }
@@ -1970,7 +2272,12 @@ struct DiscoverView: View {
                         .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
                 }
                 .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: EchoRadius.album))
+                .clipShape(RoundedRectangle(cornerRadius: EchoRadius.playlist, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: EchoRadius.playlist, style: .continuous)
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
                 Text("\(artist.name) 电台").font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                 Text(startingStationID == artist.id ? "准备中…" : "歌手电台")
@@ -2088,6 +2395,7 @@ struct LibraryView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
+        .background(EchoPageBackdrop())
     }
 
     private func pinnedSection(_ layout: EchoAdaptiveLayout) -> some View {
@@ -2134,6 +2442,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                     AlbumCoverView(model: model, album: album).aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
+                                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
                     Text(album.title).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -2146,6 +2455,7 @@ struct LibraryView: View {
                     PlaylistCoverView(model: model, playlist: playlist)
                         .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
+                        .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
                     Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -2157,12 +2467,26 @@ struct LibraryView: View {
     }
 
     /// 入口行顺序照 Minidisc：Playlists/Albums/Artists/Songs/Favorites/Downloads。
+    /// 入口图标的固定配色（iOS 设置风），深浅色一致。
+    private func entryTint(_ destination: EchoDestination) -> Color {
+        switch destination {
+        case .playlists: return Color(red: 0.93, green: 0.32, blue: 0.42)
+        case .albums: return Color(red: 0.40, green: 0.36, blue: 0.92)
+        case .artists: return Color(red: 0.90, green: 0.36, blue: 0.68)
+        case .songs: return Color(red: 0.16, green: 0.62, blue: 0.70)
+        case .favorites: return Color(red: 0.97, green: 0.64, blue: 0.16)
+        case .downloads: return Color(red: 0.22, green: 0.72, blue: 0.46)
+        case .localTracks: return Color(red: 0.42, green: 0.50, blue: 0.62)
+        default: return .accentColor
+        }
+    }
+
     private func entrySection(_ layout: EchoAdaptiveLayout) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
                                  count: layout.libraryTwoColumn ? 1 : layout.libraryEntryColumns),
                   alignment: .leading, spacing: 0) {
             entryRow(.playlists, "music.note.list", "歌单", model.playlists.count)
-            entryRow(.albums, "square.stack", "专辑", model.allAlbums.count)
+            entryRow(.albums, "square.stack.fill", "专辑", model.allAlbums.count)
             entryRow(.artists, "music.mic", "歌手", model.allArtists.count)
             entryRow(.songs, "music.note", "歌曲", model.allSongs.count)
             entryRow(.favorites, "star.fill", "收藏", model.favorites.count)
@@ -2170,30 +2494,33 @@ struct LibraryView: View {
                      model.downloadedTracks.count)
             entryRow(.localTracks, "folder.fill", "本地歌曲", model.localTracks.count)
         }
+        .padding(.horizontal, 10)
+        .echoCard(radius: EchoTheme.radiusCard, padding: 0)
     }
 
     private func entryRow(_ destination: EchoDestination, _ icon: String,
                           _ title: String, _ count: Int) -> some View {
         NavigationLink(value: destination) {
             HStack(spacing: EchoSpace.m) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .foregroundStyle(.tint)
-                    .frame(width: 32)
-                Text(title).font(.title3).foregroundStyle(.primary).lineLimit(1)
+                EchoGlyphTile(systemName: icon, tint: entryTint(destination))
+                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: EchoSpace.s)
-                Text("\(count)").font(.subheadline.monospacedDigit())
+                Text("\(count)")
+                    .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 52)
+            .frame(minHeight: 54)
             .contentShape(Rectangle())
-            // 横线从文字左边缘起（图标32+间距12）。不用 Divider：
+            // 横线从文字左边缘起（图标28+间距12）。不用 Divider：
             // overlay 里没有栈方向，Divider 会被画成竖线。
             .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.primary.opacity(0.14))
-                    .frame(height: 0.5).padding(.leading, 44)
+                Rectangle().fill(Color.primary.opacity(0.10))
+                    .frame(height: 0.5).padding(.leading, 40)
             }
         }
         .buttonStyle(.plain)
@@ -2212,6 +2539,7 @@ struct LibraryView: View {
                             AlbumCoverView(model: model, album: album)
                                 .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
+                                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
                             Text(album.title).font(.echoCardTitle).lineLimit(1)
                                 .foregroundStyle(.primary)
                             Text(album.artist).font(.caption)
@@ -2248,20 +2576,22 @@ struct LibraryView: View {
                 ForEach(model.serverAccounts) { account in
                     NavigationLink(value: EchoDestination.serverLibrary(account.id)) {
                         HStack(spacing: EchoSpace.m) {
-                            Image(systemName: "server.rack")
-                                .foregroundStyle(.tint).frame(width: 30)
-                            Text(account.name).foregroundStyle(.primary)
-                            Spacer()
-                            Text(account.host).foregroundStyle(.secondary).lineLimit(1)
+                            EchoGlyphTile(systemName: "server.rack",
+                                          tint: Color(red: 0.20, green: 0.56, blue: 0.92))
+                            Text(account.name).font(.body.weight(.medium))
+                                .foregroundStyle(.primary).lineLimit(1)
+                            Spacer(minLength: EchoSpace.s)
+                            Text(account.host).font(.footnote)
+                                .foregroundStyle(.secondary).lineLimit(1)
                             Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 48)
+                        .frame(minHeight: 54)
                         .contentShape(Rectangle())
                         .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.primary.opacity(0.14))
-                                .frame(height: 0.5).padding(.leading, 42)
+                            Rectangle().fill(Color.primary.opacity(0.10))
+                                .frame(height: 0.5).padding(.leading, 40)
                         }
                     }
                     .buttonStyle(.plain)
@@ -2270,20 +2600,22 @@ struct LibraryView: View {
                     NavigationLink(value: EchoDestination.cloudBrowser(
                         accountID: account.id, path: "", title: account.name)) {
                         HStack(spacing: EchoSpace.m) {
-                            Image(systemName: "cloud")
-                                .foregroundStyle(.tint).frame(width: 30)
-                            Text(account.name).foregroundStyle(.primary)
-                            Spacer()
-                            Text(account.preset.name).foregroundStyle(.secondary)
+                            EchoGlyphTile(systemName: "cloud.fill",
+                                          tint: Color(red: 0.30, green: 0.66, blue: 0.88))
+                            Text(account.name).font(.body.weight(.medium))
+                                .foregroundStyle(.primary).lineLimit(1)
+                            Spacer(minLength: EchoSpace.s)
+                            Text(account.preset.name).font(.footnote)
+                                .foregroundStyle(.secondary).lineLimit(1)
                             Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 48)
+                        .frame(minHeight: 54)
                         .contentShape(Rectangle())
                         .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.primary.opacity(0.14))
-                                .frame(height: 0.5).padding(.leading, 42)
+                            Rectangle().fill(Color.primary.opacity(0.10))
+                                .frame(height: 0.5).padding(.leading, 40)
                         }
                     }
                     .buttonStyle(.plain)
@@ -2293,6 +2625,8 @@ struct LibraryView: View {
                              model.cloudTracks.count)
                 }
             }
+            .padding(.horizontal, 10)
+            .echoCard(radius: EchoTheme.radiusCard, padding: 0)
         }
     }
 
@@ -2303,18 +2637,27 @@ struct LibraryView: View {
                 Spacer()
                 Button { importing = true } label: {
                     Label("导入", systemImage: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44,
-                               alignment: .leading)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("导入本地歌曲")
             }
-            ForEach(Array(model.localTracks.prefix(10))) { track in
-                TrackRow(model: model, track: track,
-                         isCurrent: track.id == model.currentTrack?.id) {
-                    Task { await model.play(track, in: model.localTracks) }
+            VStack(spacing: 0) {
+                ForEach(Array(model.localTracks.prefix(10))) { track in
+                    TrackRow(model: model, track: track,
+                             isCurrent: track.id == model.currentTrack?.id) {
+                        Task { await model.play(track, in: model.localTracks) }
+                    }
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .echoCard(radius: EchoTheme.radiusCard, padding: 0)
         }
     }
 }
@@ -2368,6 +2711,7 @@ struct CreatePlaylistSheet: View {
                     }
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("新建歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3316,6 +3660,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
     var topPadding: CGFloat = 20
     var titleTopPadding: CGFloat = 24
     var actionsTopPadding: CGFloat = 16
+    @Environment(\.colorScheme) private var scheme
     @ViewBuilder var cover: () -> Cover
     @ViewBuilder var subtitle: () -> Subtitle
     @ViewBuilder var actions: () -> Actions
@@ -3330,7 +3675,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                     }
                 }
                 .frame(width: coverSize, height: coverSize)
-                .shadow(color: .black.opacity(0.18), radius: 18, y: 10)
+                .shadow(color: EchoTheme.coverShadow(scheme), radius: 20, y: 10)
                 .accessibilityHidden(true)
 
             Group {
@@ -3348,7 +3693,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                         }
                 } else {
                     Text(title)
-                        .font(.title.weight(.bold))
+                        .font(.system(.title, design: .rounded, weight: .bold))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .background {
@@ -3496,13 +3841,16 @@ struct DetailSectionHeader<Destination: View>: View {
     }
 
     private var label: some View {
-        HStack(spacing: 4) {
-            Text(title).font(.title2.weight(.semibold))
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(.title2, design: .rounded, weight: .bold))
                 .foregroundStyle(.primary).lineLimit(1)
             if showsChevron {
                 Image(systemName: "chevron.forward")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 22, height: 22)
+                    .background(Color.accentColor.opacity(0.12), in: Circle())
             }
             Spacer(minLength: 0)
         }
@@ -3561,12 +3909,10 @@ struct DetailSkeletonRows: View {
 }
 
 func detailMatches(_ track: Track, filter: String) -> Bool {
-    let query = filter.trimmingCharacters(in: .whitespaces)
+    // 与全局搜索同一套规则：简繁/大小写/重音/全半角折叠、多词可跨字段、不要求词序。
+    let query = EchoSearchQuery(filter)
     guard !query.isEmpty else { return true }
-    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-    return track.title.range(of: query, options: options) != nil
-        || track.artist.range(of: query, options: options) != nil
-        || (track.album?.range(of: query, options: options) != nil)
+    return query.matchesAllFields([track.title, track.artist, track.album ?? ""])
 }
 
 func detailDurationText(_ seconds: Int) -> String? {
@@ -4899,6 +5245,10 @@ struct PlaylistDetailView: View {
             sorted.filter { detailMatches($0, filter: filter) }
         }
     }
+    /// 重命名/刷新后以模型里的最新歌单为准（playlist 是进页面时的快照）。
+    private var current: Playlist {
+        model.playlists.first { $0.id == playlist.id } ?? playlist
+    }
     private var canEdit: Bool {
         model.account(forSourceID: playlist.sourceID) != nil
     }
@@ -4929,7 +5279,7 @@ struct PlaylistDetailView: View {
                 }
             }
             .coordinateSpace(name: "echoDetailScroll")
-            .navigationTitle(wide || !heroTitleVisible ? playlist.name : "")
+            .navigationTitle(wide || !heroTitleVisible ? current.name : "")
             .detailArtworkBackground(coverData: coverData, enabled: !wide)
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -4950,7 +5300,7 @@ struct PlaylistDetailView: View {
             AddToPlaylistSheet(model: model, tracks: [track])
         }
         .sheet(isPresented: $addingSongs) {
-            AddSongsToPlaylistSheet(model: model, playlist: playlist) {
+            AddSongsToPlaylistSheet(model: model, playlist: current) {
                 Task { await load(force: true) }
             }
         }
@@ -4960,7 +5310,7 @@ struct PlaylistDetailView: View {
             Button("保存") {
                 Task {
                     _ = await model.renamePlaylist(
-                        playlist, name: newName.trimmingCharacters(in: .whitespaces))
+                        current, name: newName.trimmingCharacters(in: .whitespaces))
                 }
             }
             .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -4969,7 +5319,7 @@ struct PlaylistDetailView: View {
                             titleVisibility: .visible) {
             Button("删除歌单", role: .destructive) {
                 Task {
-                    if await model.deletePlaylist(playlist) { dismiss() }
+                    if await model.deletePlaylist(current) { dismiss() }
                 }
             }
             Button("取消", role: .cancel) {}
@@ -4996,12 +5346,12 @@ struct PlaylistDetailView: View {
     }
 
     private func hero(coverSize: CGFloat, sidebar: Bool) -> some View {
-        DetailHero(title: playlist.name, metadata: metadata, coverSize: coverSize,
+        DetailHero(title: current.name, metadata: metadata, coverSize: coverSize,
                    isLoading: loading && tracks.isEmpty,
                    topPadding: sidebar ? 0 : 20,
                    titleTopPadding: sidebar ? 16 : 24,
                    actionsTopPadding: sidebar ? 24 : 16) {
-            PlaylistCoverView(model: model, playlist: playlist, cornerRadius: 12)
+            PlaylistCoverView(model: model, playlist: current, cornerRadius: 12)
         } subtitle: {
             Text(sourceName).font(.title3.weight(.medium)).foregroundStyle(Color.accentColor).lineLimit(1)
         } actions: {
@@ -5046,7 +5396,7 @@ struct PlaylistDetailView: View {
                             Label("添加歌曲", systemImage: "plus")
                         }
                         Button {
-                            newName = playlist.name
+                            newName = current.name
                             renaming = true
                         } label: { Label("重命名", systemImage: "pencil") }
                         Button { editing.toggle() } label: {
@@ -5057,7 +5407,7 @@ struct PlaylistDetailView: View {
                             Label("删除歌单", systemImage: "trash")
                         }
                     }
-                    ShareLink(item: "歌单《\(playlist.name)》\n来自 EchoNest") {
+                    ShareLink(item: "歌单《\(current.name)》\n来自 EchoNest") {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
                 } label: { DetailMoreLabel() }
@@ -5149,7 +5499,7 @@ struct PlaylistDetailView: View {
                         .swipeActions(edge: .trailing) {
                             if canEdit {
                                 Button(role: .destructive) {
-                                    remove(track: track)
+                                    Task { await remove(track: track) }
                                 } label: {
                                     Label("移出歌单", systemImage: "minus.circle")
                                 }
@@ -5164,8 +5514,13 @@ struct PlaylistDetailView: View {
                         moveTracks(from: source, to: destination)
                     }
                     .onDelete { offsets in
-                        for index in offsets {
-                            remove(track: displayed[index])
+                        // 服务器删除按整表下标逐个生效：必须顺序执行，
+                        // 否则并发删除时后一个下标已经错位，会删错歌。
+                        let targets = offsets.sorted().compactMap { index in
+                            displayed.indices.contains(index) ? displayed[index] : nil
+                        }
+                        Task {
+                            for target in targets { await remove(track: target) }
                         }
                     }
                 }
@@ -5196,13 +5551,12 @@ struct PlaylistDetailView: View {
         tracks.move(fromOffsets: source, toOffset: destination)
     }
 
-    private func remove(track: Track) {
+    private func remove(track: Track) async {
         guard let originalIndex = tracks.firstIndex(where: { $0.id == track.id })
         else { return }
-        Task {
-            if await model.removeFromPlaylist(playlist, at: originalIndex) {
-                tracks.removeAll { $0.id == track.id }
-            }
+        if await model.removeFromPlaylist(current, at: originalIndex) {
+            tracks.removeAll { $0.id == track.id }
+            if coverData == nil { coverData = await model.coverData(for: current) }
         }
     }
 
@@ -5238,18 +5592,26 @@ struct AddSongsToPlaylistSheet: View {
     @State private var query = ""
     @State private var working = false
 
-    private var pool: [Track] {
+    /// 同来源的全部候选歌（不受当前筛选词影响，提交时按它取选中项）。
+    private var allPool: [Track] {
         var seen = Set<String>()
-        let all = (model.discoverSongs + model.favorites + model.recent
-                   + model.searchResults)
+        let server = model.serverAccounts
+            .filter { $0.sourceID == playlist.sourceID }
+            .flatMap { model.serverSongs($0) }
+        return (model.discoverSongs + server + model.favorites
+                + model.recent + model.searchResults)
             .filter { $0.sourceID == playlist.sourceID }
             .filter { seen.insert($0.id).inserted }
-        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !needle.isEmpty else { return all }
-        return all.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.artist.lowercased().contains(needle)
+    }
+    private var pool: [Track] {
+        let query = EchoSearchQuery(self.query)
+        guard !query.isEmpty else { return allPool }
+        return allPool.filter {
+            query.matchesAllFields([$0.title, $0.artist, $0.album ?? ""])
         }
+    }
+    private var allFilteredSelected: Bool {
+        !pool.isEmpty && pool.allSatisfy { selected.contains($0.id) }
     }
 
     var body: some View {
@@ -5276,10 +5638,16 @@ struct AddSongsToPlaylistSheet: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected.contains(track.id) ? .isSelected : [])
                 }
                 if pool.isEmpty {
-                    Text("没有可添加的歌曲，先搜索或播放一些这台服务器的歌")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    EmptyState(icon: "music.note.list",
+                               title: allPool.isEmpty ? "没有可添加的歌曲" : "没有匹配的歌曲",
+                               message: allPool.isEmpty
+                                   ? "先在资料库或搜索里浏览这台服务器的歌"
+                                   : "换个关键词试试")
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
                 }
             }
             .listStyle(.plain)
@@ -5290,11 +5658,24 @@ struct AddSongsToPlaylistSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(allFilteredSelected ? "取消全选" : "全选") {
+                        if allFilteredSelected {
+                            for track in pool { selected.remove(track.id) }
+                        } else {
+                            for track in pool { selected.insert(track.id) }
+                        }
+                        echoHaptic()
+                    }
+                    .disabled(pool.isEmpty)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(selected.isEmpty ? "添加" : "添加 \(selected.count) 首") {
                         working = true
                         Task {
-                            let chosen = pool.filter { selected.contains($0.id) }
+                            // 用完整候选池而不是筛选后的 pool：筛选状态下
+                            // 之前勾选的其他歌也要一起加入。
+                            let chosen = allPool.filter { selected.contains($0.id) }
                             let ok = await model.addToPlaylist(playlist, tracks: chosen)
                             working = false
                             if ok { dismiss(); onDone() }
@@ -5304,6 +5685,7 @@ struct AddSongsToPlaylistSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(working)
     }
 }
 
@@ -5312,15 +5694,28 @@ struct AddSongsToPlaylistSheet: View {
 struct ServerLibraryView: View {
     @ObservedObject var model: AppModel
     let account: ServerAccount
+    /// 各分区手动分页：大歌单/大曲库先显示第一页，点「显示更多」再放一页。
+    @State private var pagers: [String: EchoRemotePager] = [:]
+    private static let albumKey = "albums"
+    private static let playlistKey = "playlists"
+    private static let artistKey = "artists"
+    private static let songKey = "songs"
+
     private var albums: [Album] { model.serverAlbums(account) }
     private var playlists: [Playlist] { model.serverPlaylists(account) }
     private var artists: [Artist] { model.serverArtists(account) }
     private var songs: [Track] { model.serverSongs(account) }
+
+    private var isEmpty: Bool {
+        albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty
+    }
+
     var body: some View {
         List {
             if !playlists.isEmpty {
-                Section("歌单") {
-                    ForEach(playlists) { playlist in
+                Section {
+                    ForEach(Array(visible(playlists, key: Self.playlistKey,
+                                          total: playlists.count))) { playlist in
                         NavigationLink(value: EchoDestination.playlist(playlist)) {
                             HStack(spacing: EchoSpace.m) {
                                 PlaylistCoverView(model: model, playlist: playlist)
@@ -5335,11 +5730,15 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.playlistKey, total: playlists.count, unit: "个歌单")
+                } header: {
+                    Text("歌单")
                 }
             }
             if !albums.isEmpty {
-                Section("最近专辑") {
-                    ForEach(albums) { album in
+                Section {
+                    ForEach(Array(visible(albums, key: Self.albumKey,
+                                          total: albums.count))) { album in
                         NavigationLink(value: EchoDestination.album(album)) {
                             HStack(spacing: EchoSpace.m) {
                                 AlbumCoverView(model: model, album: album)
@@ -5352,11 +5751,15 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.albumKey, total: albums.count, unit: "张专辑")
+                } header: {
+                    Text("最近专辑")
                 }
             }
             if !artists.isEmpty {
-                Section("歌手") {
-                    ForEach(artists) { artist in
+                Section {
+                    ForEach(Array(visible(artists, key: Self.artistKey,
+                                          total: artists.count))) { artist in
                         NavigationLink(value: EchoDestination.artist(artist)) {
                             HStack(spacing: EchoSpace.m) {
                                 ArtistCoverView(model: model, artist: artist,
@@ -5366,28 +5769,83 @@ struct ServerLibraryView: View {
                             }
                         }
                     }
+                    moreButton(key: Self.artistKey, total: artists.count, unit: "位歌手")
+                } header: {
+                    Text("歌手")
                 }
             }
             if !songs.isEmpty {
-                Section("随便听听") {
-                    ForEach(songs) { track in
+                Section {
+                    ForEach(Array(visible(songs, key: Self.songKey,
+                                          total: songs.count))) { track in
                         TrackRow(model: model, track: track,
                                  isCurrent: track.id == model.currentTrack?.id) {
                             Task { await model.play(track, in: songs) }
                         }
                     }
+                    moreButton(key: Self.songKey, total: songs.count, unit: "首歌")
+                } header: {
+                    Text("随便听听")
                 }
             }
         }
         .navigationTitle(account.name)
         .overlay {
-            if albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty {
-                EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
-                           message: "正在自动刷新，稍等一下；一直没有就检查这台服务器连通性")
-            }
+            if isEmpty { emptyOverlay }
         }
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
+    }
+
+    /// 空列表提示：刷新中转圈、刷新失败给原因和重试、没内容给手动刷新入口。
+    @ViewBuilder private var emptyOverlay: some View {
+        if model.isLoadingLibrary {
+            ProgressView("正在刷新这台服务器的内容…")
+        } else if let error = model.libraryError {
+            EmptyState(icon: "exclamationmark.icloud", title: "这台服务器刷新失败",
+                       message: error, actionTitle: "重试") {
+                Task { await model.refreshLibrary() }
+            }
+        } else {
+            EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
+                       message: "正在自动刷新，稍等一下；一直没有就检查这台服务器连通性",
+                       actionTitle: "立即刷新") {
+                Task { await model.refreshLibrary() }
+            }
+        }
+    }
+
+    /// 该分区当前可见的条目（总数变了自动从第一页重新开始）。
+    private func visible<T>(_ items: [T], key: String, total: Int) -> [T] {
+        let pager = pagers[key]
+        let count = pager?.total == total
+            ? min(pager?.visibleCount ?? 0, total)
+            : min(total, EchoRemotePager.defaultPageSize)
+        return Array(items.prefix(max(0, count)))
+    }
+
+    private func remaining(key: String, total: Int) -> Int {
+        let pager = pagers[key]
+        let visibleCount = pager?.total == total
+            ? (pager?.visibleCount ?? 0)
+            : min(total, EchoRemotePager.defaultPageSize)
+        return max(0, total - visibleCount)
+    }
+
+    @ViewBuilder
+    private func moreButton(key: String, total: Int, unit: String) -> some View {
+        let rest = remaining(key: key, total: total)
+        if rest > 0 {
+            Button {
+                var pager = pagers[key] ?? EchoRemotePager()
+                if pager.total != total { pager.reset(total: total) }
+                _ = pager.loadMore()
+                pagers[key] = pager
+            } label: {
+                Label("显示更多（还有 \(rest) \(unit)）", systemImage: "arrow.down.circle")
+                    .font(.subheadline)
+            }
+        }
     }
 }
 
@@ -5398,9 +5856,13 @@ struct WebDAVBrowserView: View {
     let title: String
     @State private var entries: [WebDAVEntry] = []
     @State private var tracks: [String: Track] = [:]
-    @State private var loading = true
-    @State private var errorText: String?
+    @State private var phase: EchoRemoteLoadPhase = .idle
+    @State private var pager = EchoRemotePager()
+    @State private var resolveTask: Task<Void, Never>?
 
+    private var visibleEntries: [WebDAVEntry] {
+        Array(pager.visibleSlice(entries))
+    }
     private var audioTracks: [Track] {
         entries.filter { !$0.isDirectory && WebDAVMusicSource.isAudio($0.name) }
             .compactMap { tracks[$0.path] }
@@ -5408,60 +5870,121 @@ struct WebDAVBrowserView: View {
 
     var body: some View {
         List {
-            ForEach(entries) { entry in
-                if entry.isDirectory {
-                    NavigationLink(value: EchoDestination.cloudBrowser(
-                        accountID: accountID, path: entry.path, title: entry.name)) {
-                        Label(entry.name, systemImage: "folder")
-                    }
-                } else if WebDAVMusicSource.isAudio(entry.name),
-                          let track = tracks[entry.path] {
-                    TrackRow(model: model, track: track,
-                             isCurrent: track.id == model.currentTrack?.id) {
-                        Task { await model.play(track, in: audioTracks) }
-                    }
-                } else {
-                    Label(entry.name, systemImage: "doc")
-                        .foregroundStyle(.secondary)
+            ForEach(Array(visibleEntries.enumerated()), id: \.element.id) { index, entry in
+                row(for: entry)
+                    .onAppear { loadMoreIfNeeded(at: index) }
+            }
+            if pager.hasMore {
+                Button {
+                    loadMorePage()
+                } label: {
+                    Label("加载更多（还有 \(pager.remaining) 项）", systemImage: "arrow.down.circle")
+                        .font(.subheadline)
                 }
             }
         }
         .listStyle(.plain)
         .navigationTitle(title)
-        .overlay {
-            if loading { ProgressView("正在打开云盘…") }
-            else if let errorText {
-                EmptyState(icon: "cloud.slash", title: "打不开这个目录",
-                           message: errorText, actionTitle: "重试") {
-                    Task { await load() }
-                }
-            } else if entries.isEmpty {
+        .overlay { overlayContent }
+        .refreshable { await load() }
+        .task {
+            if phase == .idle { await load() }
+        }
+        .onDisappear {
+            resolveTask?.cancel()
+            resolveTask = nil
+        }
+    }
+
+    @ViewBuilder private var overlayContent: some View {
+        switch phase {
+        case .idle, .loading:
+            ProgressView("正在打开云盘…")
+        case .failed(let message):
+            EmptyState(icon: "cloud.slash", title: "打不开这个目录",
+                       message: message, actionTitle: "重试") {
+                Task { await load() }
+            }
+        case .loaded:
+            if entries.isEmpty {
                 EmptyState(icon: "folder", title: "空目录", message: "这里没有文件")
             }
         }
-        .refreshable { await load() }
-        .task { await load() }
+    }
+
+    @ViewBuilder
+    private func row(for entry: WebDAVEntry) -> some View {
+        if entry.isDirectory {
+            NavigationLink(value: EchoDestination.cloudBrowser(
+                accountID: accountID, path: entry.path, title: entry.name)) {
+                Label(entry.name, systemImage: "folder")
+            }
+        } else if WebDAVMusicSource.isAudio(entry.name) {
+            if let track = tracks[entry.path] {
+                TrackRow(model: model, track: track,
+                         isCurrent: track.id == model.currentTrack?.id) {
+                    Task { await model.play(track, in: audioTracks) }
+                }
+            } else {
+                // 这首的 Track 还没建好（正在探测）：给个轻量占位，不挡住其它行。
+                HStack(spacing: EchoSpace.m) {
+                    ProgressView().controlSize(.small)
+                    Text(entry.name).lineLimit(1).foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            Label(entry.name, systemImage: "doc")
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func load() async {
-        loading = true
-        errorText = nil
+        resolveTask?.cancel()
+        resolveTask = nil
+        phase = .loading
         do {
-            entries = try await model.cloudList(accountID: accountID, path: path)
-            for entry in entries where !entry.isDirectory
-                && WebDAVMusicSource.isAudio(entry.name) {
-                if let track = await model.cloudTrack(accountID: accountID, entry: entry) {
-                    tracks[entry.path] = track
-                }
+            // 目录列表带超时：服务器卡住时不让页面一直转圈，超时给原因和重试。
+            let listed = try await EchoRemoteTimeout.run { [model, accountID, path] in
+                try await model.cloudList(accountID: accountID, path: path)
             }
-        } catch is CancellationError {
-            // 切页取消，不报错。
+            guard !Task.isCancelled else { return }
+            entries = listed
+            pager.reset(total: listed.count)
+            phase = .loaded
+            resolveVisibleTracks()
         } catch {
-            if !AppModel.isCancellation(error) {
-                errorText = AppModel.humanError(error)
+            guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
+            phase = .failed(EchoRemoteFailure.message(for: error, fallback: AppModel.humanError(error)))
+        }
+    }
+
+    /// 只为当前可见页的音频文件建 Track（一次不探测整个大目录）。
+    private func resolveVisibleTracks() {
+        resolveTask?.cancel()
+        let pending = visibleEntries.filter {
+            !$0.isDirectory && WebDAVMusicSource.isAudio($0.name)
+                && tracks[$0.path] == nil
+        }
+        guard !pending.isEmpty else { return }
+        resolveTask = Task {
+            for entry in pending {
+                if Task.isCancelled { return }
+                guard let track = await model.cloudTrack(
+                    accountID: accountID, entry: entry) else { continue }
+                if Task.isCancelled { return }
+                tracks[entry.path] = track
             }
         }
-        loading = false
+    }
+
+    private func loadMorePage() {
+        guard pager.loadMore() else { return }
+        resolveVisibleTracks()
+    }
+
+    private func loadMoreIfNeeded(at index: Int) {
+        guard pager.shouldLoadMore(at: index) else { return }
+        loadMorePage()
     }
 }
 
@@ -5482,6 +6005,9 @@ struct SearchView: View {
     @AppStorage("echonest.searchHistory") private var historyRaw = ""
     @State private var confirmingClearHistory = false
     @State private var addTarget: Track?
+    /// 最近一次已发起（或正等待防抖）的搜索词：回车提交与防抖到点、点历史都走
+    /// `startSearch`，同一个词只发一次请求，不再重复搜。
+    @State private var lastStartedQuery = ""
 
     private var history: [String] {
         historyRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
@@ -5535,15 +6061,22 @@ struct SearchView: View {
                 historySection
             } else {
                 scopeBar
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: EchoSpace.l,
                                               bottom: 4, trailing: EchoSpace.l))
                 if model.isSearching {
                     HStack { ProgressView(); Text("搜索中…") }
                         .frame(minHeight: 44)
+                        .listRowBackground(Color.clear)
                 }
                 if scope == .all, let topResult {
-                    Section("最佳结果") { topResultRow(topResult) }
+                    Section {
+                        topResultRow(topResult)
+                            .listRowBackground(Color.clear)
+                    } header: {
+                        Text("最佳结果").listRowBackground(Color.clear)
+                    }
                 }
                 if scope == .all || scope == .artists {
                     artistSection
@@ -5559,31 +6092,58 @@ struct SearchView: View {
                 }
                 if !hasResults && !model.isSearching {
                     Section {
-                        VStack(spacing: EchoSpace.s) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.largeTitle).foregroundStyle(.secondary)
+                        VStack(spacing: EchoSpace.m) {
+                            ZStack {
+                                Circle().fill(Color.accentColor.opacity(0.12))
+                                    .frame(width: 72, height: 72)
+                                Circle().strokeBorder(Color.accentColor.opacity(0.22),
+                                                      lineWidth: 1)
+                                    .frame(width: 72, height: 72)
+                                Image(systemName: "magnifyingglass")
+                                    .font(.title2.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .accessibilityHidden(true)
                             Text(model.searchErrorMessage ?? "没搜到「\(trimmed)」")
-                                .font(.headline)
+                                .font(.echoRoundedHeadline)
                                 .multilineTextAlignment(.center)
-                            Button("重试") { Task { await runSearch() } }
+                            Button("重试") { startSearch(trimmed, force: true) }
                                 .frame(minWidth: 88, minHeight: 44)
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
+                            Text("试试只输入歌名的一部分，或换一个关键词")
+                                .font(.footnote).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, EchoSpace.xl)
+                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
                 }
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(EchoPageBackdrop())
         .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
-        .onSubmit(of: .search) { Task { await runSearch(record: true) } }
+        .onSubmit(of: .search) {
+            // 回车：立即搜并记历史；随后到点的防抖任务看到同一个词会直接跳过。
+            guard !trimmed.isEmpty else { return }
+            recordHistory(trimmed)
+            startSearch(trimmed, force: true)
+        }
         .task(id: query) {
-            if trimmed.isEmpty { await model.search(""); return }
+            if trimmed.isEmpty {
+                lastStartedQuery = ""
+                await model.search("")
+                return
+            }
+            // 同词已在等防抖/已搜过（如刚点完回车）：不重复发请求。
+            if lastStartedQuery == trimmed { return }
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
-            await model.search(trimmed)
+            startSearch(trimmed)
         }
         .sheet(item: $addTarget) { track in
             AddToPlaylistSheet(model: model, tracks: [track])
@@ -5627,17 +6187,24 @@ struct SearchView: View {
                 EmptyState(icon: "magnifyingglass", title: "搜你的服务器和本地歌曲",
                            message: "输入歌名就搜，本地、服务器和云盘一起搜")
                     .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
         } else {
             Section {
                 ForEach(history, id: \.self) { item in
                     Button {
+                        recordHistory(item)
                         query = item
+                        startSearch(item, force: true)
                     } label: {
                         HStack(spacing: EchoSpace.m) {
                             Image(systemName: "clock.arrow.circlepath")
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .frame(width: 30, height: 30)
+                                .background(Color.primary.opacity(0.06),
+                                            in: Circle())
                             Text(item).foregroundStyle(.primary).lineLimit(1)
                             Spacer()
                             Image(systemName: "arrow.up.left")
@@ -5647,6 +6214,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             historyRaw = history.filter { $0 != item }
@@ -5664,6 +6232,7 @@ struct SearchView: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
+                .listRowBackground(Color.clear)
             }
         }
     }
@@ -5727,6 +6296,7 @@ struct SearchView: View {
                             sourceBadge(isLocal: artist.sourceID == model.localSource.id)
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { ArtistMenuItems(model: model, artist: artist) }
                 }
                 if scope == .all && model.searchArtists.count > 5 {
@@ -5735,8 +6305,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌手") }
+            } header: { Text("歌手").listRowBackground(Color.clear) }
         }
     }
 
@@ -5758,6 +6329,7 @@ struct SearchView: View {
                             sourceBadge(isLocal: album.sourceID == model.localSource.id)
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { AlbumMenuItems(model: model, album: album) }
                 }
                 if scope == .all && model.searchAlbums.count > 5 {
@@ -5766,8 +6338,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("专辑") }
+            } header: { Text("专辑").listRowBackground(Color.clear) }
         }
     }
 
@@ -5789,6 +6362,7 @@ struct SearchView: View {
                             }
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { PlaylistMenuItems(model: model, playlist: playlist) }
                 }
                 if scope == .all && model.searchPlaylists.count > 5 {
@@ -5797,8 +6371,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌单") }
+            } header: { Text("歌单").listRowBackground(Color.clear) }
         }
     }
 
@@ -5811,6 +6386,7 @@ struct SearchView: View {
                              isCurrent: track.id == model.currentTrack?.id) {
                         Task { await model.play(track, in: model.searchResults) }
                     }
+                    .listRowBackground(Color.clear)
                     .trackSwipeActions(model: model, track: track) {
                         addTarget = track
                     }
@@ -5833,19 +6409,26 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌曲") }
+            } header: { Text("歌曲").listRowBackground(Color.clear) }
         }
     }
 
-    private func runSearch(record: Bool = false) async {
-        guard !trimmed.isEmpty else { return }
-        if record {
-            var items = history.filter { $0 != trimmed }
-            items.insert(trimmed, at: 0)
-            historyRaw = Array(items.prefix(50)).joined(separator: "\n")
-        }
-        await model.search(trimmed)
+    private func recordHistory(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var items = history.filter { $0 != text }
+        items.insert(text, at: 0)
+        historyRaw = Array(items.prefix(50)).joined(separator: "\n")
+    }
+
+    /// 发起一次搜索；同一个词已在搜/已搜过时跳过（`force` 用于重试、回车、点历史）。
+    private func startSearch(_ text: String, force: Bool = false) {
+        guard !text.isEmpty else { return }
+        if !force, lastStartedQuery == text { return }
+        lastStartedQuery = text
+        Task { await model.search(text) }
     }
 }
 
@@ -5861,6 +6444,21 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                Section {
+                    HStack(spacing: EchoSpace.l) {
+                        AppLogoView(size: 60)
+                            .shadow(color: Color.accentColor.opacity(0.28), radius: 12, y: 5)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("EchoNest").font(.echoRoundedTitle)
+                            Text("属于自己的音乐库")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, EchoSpace.s)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
                 Section("音乐来源") {
                     NavigationLink {
                         SourcesSettingsView(model: model)
@@ -5868,8 +6466,10 @@ struct SettingsView: View {
                         settingsRow("server.rack", "服务器与云盘",
                                     detail: sourcesDetail)
                     }
-                    HStack {
-                        Label("本地歌曲", systemImage: "folder")
+                    HStack(spacing: EchoSpace.m) {
+                        EchoGlyphTile(systemName: "folder.fill",
+                                      tint: Color(red: 0.20, green: 0.60, blue: 0.90))
+                        Text("本地歌曲")
                         Spacer()
                         Text("\(model.localTracks.count) 首").foregroundStyle(.secondary)
                     }
@@ -5883,14 +6483,22 @@ struct SettingsView: View {
                                         : theme == "dark" ? "深色" : "跟随系统")
                     }
                     Toggle(isOn: $model.offlineMode) {
-                        Label("离线模式", systemImage: "wifi.slash")
+                        HStack(spacing: EchoSpace.m) {
+                            EchoGlyphTile(systemName: "wifi.slash",
+                                          tint: Color(red: 0.96, green: 0.58, blue: 0.16))
+                            Text("离线模式")
+                        }
                     }
                     Text("离线模式只显示和播放本地与已下载内容。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("播放") {
                     Toggle(isOn: $model.lyricsTranslationEnabled) {
-                        Label("歌词翻译", systemImage: "translate")
+                        HStack(spacing: EchoSpace.m) {
+                            EchoGlyphTile(systemName: "translate",
+                                          tint: Color(red: 0.40, green: 0.36, blue: 0.92))
+                            Text("歌词翻译")
+                        }
                     }
                     Text("外文歌词译成简体中文，中文歌词译成英文，显示在原文下面。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -5946,11 +6554,15 @@ struct SettingsView: View {
                         AboutSettingsView(model: model)
                     } label: {
                         HStack(spacing: EchoSpace.m) {
-                            AppLogoView(size: 30)
+                            AppLogoView(size: 28)
                             Text("关于 EchoNest")
                             Spacer()
-                            Text("\(AboutView.currentVersion) build \(AboutView.currentBuild)")
+                            Text("v\(AboutView.currentVersion) (\(AboutView.currentBuild))")
+                                .font(.footnote.weight(.medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
                         }
                     }
                 }
@@ -5958,6 +6570,8 @@ struct SettingsView: View {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(EchoPageBackdrop())
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -5996,14 +6610,31 @@ struct SettingsView: View {
         return parts.isEmpty ? "未连接" : parts.joined(separator: " · ")
     }
 
+    /// 设置项图标配色（iOS 设置风），深浅色一致。
+    private func settingsTint(_ icon: String) -> Color {
+        switch icon {
+        case "server.rack": return Color(red: 0.20, green: 0.56, blue: 0.92)
+        case "paintbrush": return Color(red: 0.90, green: 0.36, blue: 0.68)
+        case "play.circle": return Color(red: 0.95, green: 0.36, blue: 0.36)
+        case "slider.horizontal.3": return Color(red: 0.40, green: 0.36, blue: 0.92)
+        case "moon.zzz": return Color(red: 0.32, green: 0.30, blue: 0.72)
+        case "chart.bar": return Color(red: 0.22, green: 0.72, blue: 0.46)
+        case "folder": return Color(red: 0.20, green: 0.60, blue: 0.90)
+        case "arrow.down.circle": return Color(red: 0.16, green: 0.62, blue: 0.70)
+        case "tag": return Color(red: 0.97, green: 0.64, blue: 0.16)
+        case "square.and.arrow.up.on.square": return Color(red: 0.42, green: 0.50, blue: 0.62)
+        case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
+        case "wifi": return Color(red: 0.20, green: 0.56, blue: 0.92)
+        case "internaldrive": return Color(red: 0.50, green: 0.55, blue: 0.62)
+        default: return .accentColor
+        }
+    }
+
     private func settingsRow(_ icon: String, _ title: String,
                              detail: String) -> some View {
-        HStack {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: icon).foregroundStyle(.tint)
-            }
+        HStack(spacing: EchoSpace.m) {
+            EchoGlyphTile(systemName: icon, tint: settingsTint(icon))
+            Text(title)
             Spacer(minLength: EchoSpace.s)
             Text(detail).foregroundStyle(.secondary).lineLimit(1)
         }
@@ -6029,7 +6660,22 @@ struct AppearanceSettingsView: View {
             Section("强调色") {
                 Picker("主题色", selection: $model.themeAccent) {
                     ForEach(ThemeAccent.allCases, id: \.self) { accent in
-                        Text(accent.displayName).tag(accent)
+                        HStack(spacing: 12) {
+                            Circle()
+                                .fill(Color(red: accent.rgb.red,
+                                            green: accent.rgb.green,
+                                            blue: accent.rgb.blue))
+                                .frame(width: 20, height: 20)
+                                .overlay {
+                                    Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1)
+                                }
+                                .shadow(color: Color(red: accent.rgb.red,
+                                                     green: accent.rgb.green,
+                                                     blue: accent.rgb.blue).opacity(0.4),
+                                        radius: 4, y: 2)
+                            Text(accent.displayName)
+                        }
+                        .tag(accent)
                     }
                 }
                 .pickerStyle(.inline)
@@ -6050,6 +6696,8 @@ struct AppearanceSettingsView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(EchoPageBackdrop())
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -6094,6 +6742,7 @@ struct PlaybackSettingsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("播放设置")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -6150,6 +6799,7 @@ struct StorageSettingsView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("存储管理")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -6161,9 +6811,7 @@ struct StorageSettingsView: View {
 
 struct AboutSettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var checkingUpdate = false
-    @State private var updateStatus: String?
-    @State private var updatePageURL: URL?
+    @State private var showWelcome = false
     var body: some View {
         Form {
             Section {
@@ -6179,46 +6827,21 @@ struct AboutSettingsView: View {
                     }
                 }
             }
-            Section("更新") {
+            UpdateCheckSection()
+            Section("欢迎页") {
                 Button {
-                    checkingUpdate = true
-                    updateStatus = nil
-                    updatePageURL = nil
-                    Task {
-                        let result = await UpdateChecker.check(
-                            currentVersion: AboutView.currentVersion,
-                            currentBuild: AboutView.currentBuild)
-                        switch result {
-                        case .upToDate(let tag):
-                            updateStatus = "已是最新，公开源最新为 \(tag)。"
-                        case .updateAvailable(let tag, let pageURL):
-                            updateStatus = "有新版本 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
-                            updatePageURL = pageURL ?? UpdateSource.releasesPageURL
-                        case .unavailable(let reason):
-                            updateStatus = reason
-                        }
-                        checkingUpdate = false
-                    }
+                    showWelcome = true
                 } label: {
-                    HStack {
-                        Label("检测更新", systemImage: "arrow.triangle.2.circlepath")
-                        if checkingUpdate {
-                            Spacer()
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(checkingUpdate)
-                if let updateStatus {
-                    Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
-                }
-                if let updatePageURL {
-                    Link("打开下载页", destination: updatePageURL)
+                    Label("重新查看欢迎页", systemImage: "hand.wave")
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showWelcome) {
+            OnboardingView(model: model, showSettings: .constant(false))
+        }
     }
 }
 
@@ -6407,6 +7030,7 @@ struct SourcesSettingsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("服务器与云盘")
         .navigationBarTitleDisplayMode(.inline)
         .alert(item: $pendingDelete) { pending in
@@ -6519,6 +7143,7 @@ struct AddServerView: View {
                     }
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("添加服务器")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -6637,6 +7262,7 @@ struct AddCloudView: View {
                                   && serverText.isEmpty))
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("添加云盘")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -6733,8 +7359,11 @@ struct CloudDirectoryListView: View {
     let title: String
     @Binding var selected: Set<String>
     @State private var entries: [WebDAVEntry] = []
-    @State private var loading = true
-    @State private var errorText: String?
+    @State private var phase: EchoRemoteLoadPhase = .idle
+    @State private var pager = EchoRemotePager()
+
+    private var dirs: [WebDAVEntry] { entries.filter(\.isDirectory) }
+    private var visibleDirs: [WebDAVEntry] { Array(pager.visibleSlice(dirs)) }
 
     var body: some View {
         List {
@@ -6754,7 +7383,7 @@ struct CloudDirectoryListView: View {
                 Text("勾选要加入曲库的目录，可多选；只扫描选的目录。选了上级目录就不用再选它的子目录。")
             }
             Section("子目录") {
-                ForEach(entries.filter(\.isDirectory)) { entry in
+                ForEach(Array(visibleDirs.enumerated()), id: \.element.id) { index, entry in
                     HStack {
                         Button {
                             toggle(entry.path)
@@ -6778,42 +7407,59 @@ struct CloudDirectoryListView: View {
                             Label(entry.name, systemImage: "folder")
                         }
                     }
+                    .onAppear {
+                        if pager.shouldLoadMore(at: index), pager.loadMore() {}
+                    }
                 }
-                if !loading && entries.filter(\.isDirectory).isEmpty {
+                if pager.hasMore {
+                    Button {
+                        _ = pager.loadMore()
+                    } label: {
+                        Label("显示更多（还有 \(pager.remaining) 个目录）", systemImage: "arrow.down.circle")
+                            .font(.subheadline)
+                    }
+                }
+                if phase == .loaded && dirs.isEmpty {
                     Text("没有子目录").font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle(title)
         .overlay {
-            if loading { ProgressView("正在打开云盘…") }
-            else if let errorText {
+            switch phase {
+            case .idle, .loading:
+                ProgressView("正在打开云盘…")
+            case .failed(let message):
                 VStack(spacing: EchoSpace.m) {
-                    EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+                    EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: message)
                     Button("重试") { Task { await load() } }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.large)
                 }
+            case .loaded:
+                EmptyView()
             }
         }
         .task {
-            if entries.isEmpty { await load() }
+            if phase == .idle { await load() }
         }
     }
 
     private func load() async {
-        loading = true
-        errorText = nil
+        phase = .loading
         do {
-            entries = try await model.cloudList(accountID: accountID, path: path)
-        } catch is CancellationError {
-            // 切页取消，不报错。
-        } catch {
-            if !AppModel.isCancellation(error) {
-                errorText = AppModel.humanError(error)
+            let listed = try await EchoRemoteTimeout.run { [model, accountID, path] in
+                try await model.cloudList(accountID: accountID, path: path)
             }
+            guard !Task.isCancelled else { return }
+            entries = listed
+            pager.reset(total: listed.filter(\.isDirectory).count)
+            phase = .loaded
+        } catch {
+            guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
+            phase = .failed(EchoRemoteFailure.message(for: error, fallback: AppModel.humanError(error)))
         }
-        loading = false
     }
 
     private func toggle(_ path: String) {

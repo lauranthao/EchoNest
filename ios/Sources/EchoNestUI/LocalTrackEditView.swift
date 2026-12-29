@@ -138,6 +138,7 @@ struct LocalTrackEditView: View {
                     }
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("编辑歌曲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -150,7 +151,7 @@ struct LocalTrackEditView: View {
                 lyricsText = await model.localLyricsText(track)
             }
             #if canImport(PhotosUI)
-            .onChange(of: photoItem) { item in
+            .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task {
                     busy = true
@@ -159,6 +160,8 @@ struct LocalTrackEditView: View {
                         coverData = data
                     }
                     busy = false
+                    // 选完复位：否则再次选同一张图时 selection 没变化，onChange 不触发。
+                    photoItem = nil
                 }
             }
             #endif

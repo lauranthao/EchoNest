@@ -87,9 +87,11 @@ final class MelismaLyricsBridge: ObservableObject {
             let document = Self.applyingTranslations(
                 Self.wordSwept(result.document), map: self.translationMap)
             self.lastDocument = document
+            // 用最新时长：解析是异步的，期间引擎可能已报出真实总长，
+            // 拿进入时的旧值会把刚设上的时长又盖回 nil。
             self.controller.install(
                 document: document,
-                mediaDuration: duration > 0 ? duration : nil,
+                mediaDuration: self.lastDuration > 0 ? self.lastDuration : nil,
                 time: time, playing: self.lastPlaying)
             self.controller.synchronize(
                 time: time, playing: self.lastPlaying,
@@ -304,6 +306,34 @@ final class MelismaLyricsBridge: ObservableObject {
 }
 
 #if canImport(SwiftUI)
+/// 歌词显示设置（字号/行距倍率）：静态列表与流动舞台共用同一组
+/// @AppStorage 键，工具栏滑杆改一处、两处都生效。
+/// 行距倍率只作用于静态列表——MelismaKit 的 LyricsConfiguration
+/// 没有行距参数，流动歌词行高由字号按固定比例排版（字号变大
+/// 行距随之变大），界面文案如实说明，不做假开关。
+enum EchoLyricsDisplay {
+    static let fontScaleKey = "echonest.lyrics.fontScale"
+    static let lineSpacingScaleKey = "echonest.lyrics.lineSpacingScale"
+    static let fontScaleRange: ClosedRange<Double> = 0.7...1.4
+    static let lineSpacingScaleRange: ClosedRange<Double> = 0.7...1.6
+
+    /// 持久化值可能来自旧版/异常写入，读时夹回合法范围；
+    /// 非有限值（NaN/无穷）回退默认 1，避免字号算出 NaN 整页空白。
+    static func clampedFontScale(_ value: Double) -> Double {
+        value.isFinite
+            ? min(max(value, fontScaleRange.lowerBound),
+                  fontScaleRange.upperBound)
+            : 1
+    }
+
+    static func clampedLineSpacingScale(_ value: Double) -> Double {
+        value.isFinite
+            ? min(max(value, lineSpacingScaleRange.lowerBound),
+                  lineSpacingScaleRange.upperBound)
+            : 1
+    }
+}
+
 /// 全屏歌词舞台：流动封面背景铺满整个播放页（含安全区），
 /// 歌词只占 lyricsFrame（面板占位区）内渲染、点按与滚动；
 /// 非歌词页（封面/队列）歌词层整层离屏，背景继续流——
@@ -323,6 +353,11 @@ struct EchoFullscreenStageView: View {
     var onLineTap: (Double) -> Void
     var onUserScroll: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 动态字体：流动歌词字号跟系统文字大小走（默认 34/40pt 基准）。
+    @ScaledMetric(relativeTo: .largeTitle) private var stageFontScale: CGFloat = 36
+    /// 用户字号倍率（歌词工具栏设置，与静态列表共用持久化键）。
+    @AppStorage(EchoLyricsDisplay.fontScaleKey)
+    private var lyricsFontScale = 1.0
 
     var body: some View {
         MelismaStage(
@@ -352,7 +387,13 @@ struct EchoFullscreenStageView: View {
 
     private var lyricsConfiguration: LyricsConfiguration {
         var config = LyricsConfiguration()
-        config.typography.fontSize = isFullscreen ? 40 : 34
+        let base: CGFloat = isFullscreen ? 40 : 34
+        // 动态字体 × 用户倍率；夹取范围比旧版放宽（20–84），
+        // 否则倍率拉到两端会被旧 28–64 夹住、滑杆看似没反应。
+        let userScale = CGFloat(
+            EchoLyricsDisplay.clampedFontScale(lyricsFontScale))
+        config.typography.fontSize = min(
+            84, max(20, base * stageFontScale / 36 * userScale))
         config.typography.fontWeight = .bold
         config.layout.focusPosition = 0.36
         config.layout.horizontalPadding = 16

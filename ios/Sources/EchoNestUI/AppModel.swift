@@ -73,7 +73,9 @@ public final class AppModel: ObservableObject {
     var rowQualityCacheLoaded = false
     var rowQualitySaveTask: Task<Void, Never>?
     @Published public private(set) var isPlaying = false {
-        didSet { syncLyricsStage() }
+        didSet {
+            syncLyricsStage()
+        }
     }
     @Published public private(set) var isPreparing = false {
         didSet { syncLyricsStage() }
@@ -218,43 +220,74 @@ public final class AppModel: ObservableObject {
     }
     /// 当前歌词译文（原文行 -> 译文），静态歌词列表用。
     @Published public private(set) var translatedLyricLines: [String: String] = [:]
+    /// 当前这首歌有没有可显示的译文（源自带或已译出）。播放页的翻译
+    /// 入口按它显隐：没有译文的歌不摆一个点了没反应的按钮。
+    @Published public private(set) var lyricsTranslationAvailable = false
+    /// 播放页/设置判断翻译入口用。
+    public var hasLyricsTranslation: Bool { lyricsTranslationAvailable }
     private var translationTask: Task<Void, Never>?
     private var translationFingerprint = ""
+    /// 这一份译文的机翻已经跑完（缓存命中才可直接复用，否则中途取消/
+    /// 关开关后重新打开会永远补不上缺的行）。
+    private var translationFinished = false
 
     /// 歌词/开关变化时取译文：失败静默，原文照常显示。
+    /// 关开关时保留数据只停显示——入口按「有没有译文」仍在，能再打开；
+    /// 换歌时旧译文一并作废，不串台。
     private func refreshLyricsTranslation() {
         translationTask?.cancel()
-        guard lyricsTranslationEnabled else {
-            lyricsStage.applyTranslations(
-                translatedLyricLines, enabled: false)
-            return
-        }
         guard let lyrics, !lyrics.lines.isEmpty else {
             translatedLyricLines = [:]
             translationFingerprint = ""
+            translationFinished = false
+            lyricsTranslationAvailable = false
+            lyricsStage.applyTranslations([:], enabled: false)
             return
         }
         let lines = lyrics.lines.map(\.text)
         let fingerprint = lines.joined(separator: "\n")
             + "|" + (lyrics.translatedRawText ?? "")
-        if fingerprint == translationFingerprint,
-           !translatedLyricLines.isEmpty {
-            lyricsStage.applyTranslations(
-                translatedLyricLines, enabled: true)
-            return
-        }
-        translationFingerprint = fingerprint
+        // 同一首歌才沿用内存里的译文（可能已含机翻）。
+        let sameSong = fingerprint == translationFingerprint
+        // 换歌时旧译文/入口状态一并作废，不把上一首的「有译文」留给下一首。
+        var pool: [String: String] = sameSong ? translatedLyricLines : [:]
         // 源自带译文先上（网易云 tlyric / QQ trans），不用等机器翻译。
         let native = LyricsTranslator.nativeMap(for: lyrics)
-        translatedLyricLines = native
+        for (k, v) in native { pool[k] = v }
+        translatedLyricLines = pool
+        translationFingerprint = fingerprint
+        if sameSong {
+            if !native.isEmpty { lyricsTranslationAvailable = true }
+        } else {
+            translationFinished = false
+            lyricsTranslationAvailable = !native.isEmpty
+        }
+        guard lyricsTranslationEnabled else {
+            // 关着：已有译文留着不显示，也不再机翻。
+            lyricsStage.applyTranslations(pool, enabled: false)
+            return
+        }
+        if sameSong, translationFinished {
+            if !pool.isEmpty {
+                lyricsStage.applyTranslations(pool, enabled: true)
+            }
+            return
+        }
+        translationFinished = false
         if !native.isEmpty {
-            lyricsStage.applyTranslations(native, enabled: true)
+            lyricsStage.applyTranslations(pool, enabled: true)
         }
         let missing = lines.filter {
             native[$0.trimmingCharacters(
                 in: .whitespacesAndNewlines)] == nil
         }
         guard LyricsTranslator.needsTranslation(lines: missing) else {
+            // 全部行都有源译文（或都是不需要翻译的行）：算跑完。
+            translationFinished = true
+            if !pool.isEmpty {
+                lyricsTranslationAvailable = true
+                lyricsStage.applyTranslations(pool, enabled: true)
+            }
             return
         }
         // 播放即触发源译文快取（网易云/QQ 并行），不等整首匹配
@@ -285,6 +318,7 @@ public final class AppModel: ObservableObject {
                         var merged = fast
                         for (k, v) in self.translatedLyricLines { merged[k] = v }
                         self.translatedLyricLines = merged
+                        self.lyricsTranslationAvailable = true
                         self.lyricsStage.applyTranslations(merged, enabled: true)
                     }
                 }
@@ -297,8 +331,12 @@ public final class AppModel: ObservableObject {
                               self.translationFingerprint == fingerprint,
                               self.lyricsTranslationEnabled else { return }
                         var merged = native
+                        for (k, v) in self.translatedLyricLines {
+                            merged[k] = v
+                        }
                         for (k, v) in partial { merged[k] = v }
                         self.translatedLyricLines = merged
+                        self.lyricsTranslationAvailable = true
                         self.lyricsStage.applyTranslations(
                             merged, enabled: true)
                     }
@@ -307,9 +345,14 @@ public final class AppModel: ObservableObject {
                   self.translationFingerprint == fingerprint,
                   self.lyricsTranslationEnabled else { return }
             var merged = native
+            for (k, v) in self.translatedLyricLines { merged[k] = v }
             for (k, v) in map { merged[k] = v }
             self.translatedLyricLines = merged
-            self.lyricsStage.applyTranslations(merged, enabled: true)
+            self.translationFinished = true
+            if !merged.isEmpty {
+                self.lyricsTranslationAvailable = true
+                self.lyricsStage.applyTranslations(merged, enabled: true)
+            }
         }
     }
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
@@ -331,7 +374,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var appleMusicStatus: String =
         AppleMusicSource.authorizationText()
     @Published public var shuffle: Bool {
-        didSet { UserDefaults.standard.set(shuffle, forKey: Self.shuffleKey) }
+        didSet {
+            UserDefaults.standard.set(shuffle, forKey: Self.shuffleKey)
+            // 开关随机都从新一轮开始，不沿用上一轮的已播记录。
+            if shuffle != oldValue { shufflePlayed.removeAll() }
+        }
     }
     @Published public var repeatMode: RepeatMode {
         didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: Self.repeatKey) }
@@ -413,6 +460,10 @@ public final class AppModel: ObservableObject {
     private static let favoritesKey = "echonest.favorites"
     private static let onboardingKey = "echonest.onboardingDone"
     private static let queueKey = "echonest.queueSnapshot"
+    /// 本地歌曲断点续播（按歌 id 存上次位置；只服务本地文件源）。
+    private static let resumeKey = "echonest.resumePositions"
+    /// 播到一半时最多每 2 秒更新一次断点，避免每个时钟 tick 都写 UserDefaults。
+    private static let resumeRecordInterval: TimeInterval = 2
     private static let recentKey = "echonest.recent"
     private static let serverAccountsKey = "echonest.serverAccounts"
     private static let groupHomeKey = "echonest.groupHomeByServer"
@@ -480,12 +531,17 @@ public final class AppModel: ObservableObject {
     }
     private var playGeneration = 0
     private var playHistory: [String] = []
-    private var shuffleBag: [String] = []
+    /// 随机播放本轮已经播过的歌 id。不选重复模式时，一轮播完就停，
+    /// 与顺序播放走到队尾的行为一致；只有 repeatMode == .all 才洗牌重来。
+    private var shufflePlayed: Set<String> = []
     private var pauseWhenReady = false
     /// Apple Music 系统播放器进度轮询任务。
     private var appleMusicPollTask: Task<Void, Never>?
     /// 中途失败自动续播只试一次的歌 id，防死循环。
     private var autoRetriedTrackID: String?
+    /// 连续播放失败计数：自动跳下一首最多连跳 3 首，防整队坏歌死循环。
+    /// 成功出声或用户手动点播/切歌即清零。
+    private var consecutiveFailureCount = 0
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
     private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
@@ -529,6 +585,10 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var coverCacheBytes: Int64 = 0
     private var restoredPosition: Double?
     private var lastSnapshotSave: Date = .distantPast
+    private var resumeStore = EchoResumeStore()
+    private var resumeStoreLoaded = false
+    private var lastResumeRecordAt: Date = .distantPast
+    private var lastResumeTrackID = ""
     #if os(iOS)
     private var interruptionObserver: AudioSessionInterruptionObserver?
     #endif
@@ -622,7 +682,11 @@ public final class AppModel: ObservableObject {
     }
     public var hasNext: Bool {
         if queue.isEmpty { return false }
-        if shuffle && queue.count > 1 { return true }
+        if shuffle && queue.count > 1 {
+            if repeatMode == .all { return true }
+            let currentID = currentTrack?.id
+            return queue.contains { $0.id != currentID && !shufflePlayed.contains($0.id) }
+        }
         return queue.indices.contains(queueIndex + 1) || repeatMode == .all
     }
     public var hasPrevious: Bool { queue.indices.contains(queueIndex - 1) || position > 3 }
@@ -2688,26 +2752,24 @@ public final class AppModel: ObservableObject {
         } else {
             results = serverTracks
         }
-        // 简繁归一搜：搜陈奕迅能找到陳奕迅，反之亦然。
-        let needle = Self.simplifiedNormalized(q)
-        func matches(_ text: String) -> Bool {
-            !needle.isEmpty
-                && Self.simplifiedNormalized(text).contains(needle)
-        }
+        // 简繁归一、多词模糊搜：搜陈奕迅能找到陳奕迅，搜“taylor love”也能命中
+        // “Taylor Swift - Love Story”，词序与是否相邻不限。
+        let queryMatch = EchoSearchQuery(q)
+        func matches(_ text: String) -> Bool { queryMatch.matches(text) }
         foundAlbums += localAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundAlbums += cloudAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundAlbums += allAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundArtists += allArtists.filter { matches($0.name) }
-        // 歌曲也归一补齐（服务器/本地按原文搜不到简繁另一写法时）。
+        // 歌曲也归一补齐（服务器/本地按原文搜不到简繁另一写法或词序不同时）。
         var resultIDs = Set(results.map(\.id))
-        for track in allSongs where matches(track.title)
-            || matches(track.artist) || matches(track.album ?? "") {
+        for track in allSongs
+        where queryMatch.matchesAllFields([track.title, track.artist, track.album ?? ""]) {
             if resultIDs.insert(track.id).inserted {
                 results.append(track)
             }
@@ -2963,7 +3025,6 @@ public final class AppModel: ObservableObject {
     /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
     /// 自动匹配批量期：逐首改 cloudTracks 会让所有页面逐首重渲染
     /// （900 首匹配期间整个 app 卡）。批量期只攒，结束一次套用。
-    var lastWidgetState: String?
     private var matchedBatchDepth = 0
     private var pendingCoverRevision = false
     private var pendingMatchedCloud: [String: Track] = [:]
@@ -3069,13 +3130,20 @@ public final class AppModel: ObservableObject {
             playbackErrorMessage = "离线模式下只能播放本地和已下载的歌曲"
             return
         }
-        let tracks = list.isEmpty ? [track] : list
-        setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
+        // 单曲不在传入列表里（如从搜索结果点播但列表是另一批歌）时，
+        // 把这首放在最前面，而不是退回去播列表第一首。
+        let tracks = list.isEmpty
+            ? [track]
+            : (list.contains(where: { $0.id == track.id }) ? list : [track] + list)
+        shufflePlayed.removeAll()
+        consecutiveFailureCount = 0
+        setQueue(tracks, currentID: track.id)
         await playCurrent(queue[queueIndex])
     }
 
     public func playQueueIndex(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
+        consecutiveFailureCount = 0
         setQueue(queue, currentID: queue[index].id)
         await playCurrent(queue[index])
     }
@@ -3122,8 +3190,15 @@ public final class AppModel: ObservableObject {
     public func setRate(_ rate: Double) { playbackRate = rate }
     public func cycleRepeatMode() { repeatMode = repeatMode.next }
 
+    /// 远程命令/外部调用用：幂等的「设为播放/暂停」，不能盲点 toggle。
     public func setPlaying(_ desired: Bool) async {
-        guard desired != isPlaying || restoredPosition != nil else { return }
+        if isPreparing {
+            // 准备阶段还没真正出声，记住用户想要的最终状态即可。
+            pauseWhenReady = !desired
+            return
+        }
+        // 有恢复进度但尚未开播时 isPlaying 为 false，desired=true 仍需 toggle。
+        if desired == isPlaying { return }
         await toggle()
     }
 
@@ -3170,16 +3245,29 @@ public final class AppModel: ObservableObject {
         publishNowPlaying()
     }
 
-    public func next(startAt: Double = 0) async {
+    public func next(startAt: Double = 0, manual: Bool = true) async {
+        if manual { consecutiveFailureCount = 0 }
         guard !queue.isEmpty else { return }
         if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
-            // 洗牌袋：一轮内不重复，抽完再洗（不含当前歌）。
-            shuffleBag.removeAll { id in !queue.contains { $0.id == id } }
-            if shuffleBag.isEmpty {
-                shuffleBag = queue.map(\.id).filter { $0 != currentTrack?.id }.shuffled()
+            // 一轮内不重复（不含当前歌）。这一轮都播过了：
+            // 列表循环才清空已播记录重洗，否则和顺序播放一样停在这里。
+            var remaining = queue.map(\.id).filter {
+                $0 != currentTrack?.id && !shufflePlayed.contains($0)
             }
-            let nextID = shuffleBag.removeFirst()
+            if remaining.isEmpty {
+                guard repeatMode == .all else {
+                    playHistory.removeLast()
+                    return
+                }
+                shufflePlayed.removeAll()
+                remaining = queue.map(\.id).filter { $0 != currentTrack?.id }
+            }
+            guard let nextID = remaining.randomElement() else {
+                playHistory.removeLast()
+                return
+            }
+            shufflePlayed.insert(nextID)
             setQueue(queue, currentID: nextID)
         } else if playbackQueue.advance(repeatAll: repeatMode == .all) != nil {
             syncQueue()
@@ -3191,6 +3279,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func previous() async {
+        consecutiveFailureCount = 0
         if position > 3 { await seek(to: 0); return }
         // 上一首按实际播放历史回退（随机时也对），没有历史退回队列顺序。
         while let lastID = playHistory.popLast() {
@@ -3206,8 +3295,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func seek(to seconds: Double, cascade: Bool = false) async {
-        var target = max(0, seconds.isFinite ? seconds : 0)
-        if duration > 0 { target = min(target, duration) }
+        let target = EchoPlayerStatus.clampedSeekTarget(seconds, duration: duration)
         // 歌词先按跳转方式锚定（点行 cascade 波浪滚动），
         // 位置赋值不再重复同步，避免把级联动画压成硬跳。
         suppressLyricsSync = true
@@ -3224,7 +3312,27 @@ public final class AppModel: ObservableObject {
         publishNowPlaying()
     }
 
+    /// 长按快进/快退过程中的轻量落点：只挪进度时钟（歌词高亮不跟，
+    /// 避免每一步都触发级联滚动再被真实播放位置拉回），不落盘、不刷锁屏。
+    /// 播放时钟下一拍可能把位置写回真实播放位置，画面由调用方的目标值钉住，
+    /// 松手时用 finishScrubSeek(_:) 一次真正跳转落定。
+    public func scrubSeek(to seconds: Double) {
+        let target = EchoPlayerStatus.clampedSeekTarget(seconds, duration: duration)
+        suppressLyricsSync = true
+        position = target
+        suppressLyricsSync = false
+        if restoredPosition != nil { restoredPosition = target }
+    }
+
+    /// 长按快进/快退松手：一次真正 seek（引擎/Apple Music）、落盘并刷新锁屏。
+    public func finishScrubSeek(_ seconds: Double) async {
+        await seek(to: seconds)
+    }
+
     public func stop() async {
+        if let track = currentTrack, track.sourceID == localSource.id {
+            recordResume(id: track.id, position: position, duration: duration, force: true)
+        }
         engine?.cancelTransitionAndStop()
         pendingAutoMixFade = 0
         endStatsSession()
@@ -3237,6 +3345,7 @@ public final class AppModel: ObservableObject {
         currentTrack = nil; position = 0; duration = 0
         restoredPosition = nil
         lyrics = nil; coverURL = nil; coverData = nil; isLoadingLyrics = false
+        shufflePlayed.removeAll()
         setQueue([], currentID: nil)
         saveQueueSnapshot(force: true)
         publishNowPlaying()
@@ -3254,6 +3363,8 @@ public final class AppModel: ObservableObject {
         guard currentTrack?.id == trackID,
               token == String(playGeneration) else { return }
         endStatsSession()
+        // 自然播完即清掉断点，下次重播从头上开始。
+        clearResume(id: trackID)
         if sleepAfterTrack { sleepAfterTrack = false; isPlaying = false; publishNowPlaying(); return }
         if repeatMode == .one, let track = currentTrack {
             await playCurrent(track); return
@@ -3276,13 +3387,39 @@ public final class AppModel: ObservableObject {
         }
         await coordinator?.markFailed(trackID: trackID, token: token)
         isPlaying = false; isBuffering = false
-        playbackErrorMessage = "播放中断：已自动重取地址续播还是失败，检查网络或云盘登录"
-        publishNowPlaying()
+        await handlePlaybackFailure(
+            reason: "播放中断，已自动重取地址续播还是失败，检查网络或云盘登录")
         _ = message
+    }
+
+    /// 播放失败统一收尾：说明原因并自动跳下一首，不卡死在坏歌上。
+    /// 连续失败最多自动跳 3 首；没下一首或连跳到上限就停下报错，
+    /// 防整队都坏时无限循环。跳歌提示走顶部小条（importNotice），
+    /// 不写 playbackErrorMessage——下一首开播会把它清掉，用户就看不到原因。
+    private func handlePlaybackFailure(reason: String) async {
+        consecutiveFailureCount += 1
+        let title = currentTrack?.title ?? "这首歌"
+        if hasNext, consecutiveFailureCount <= 3 {
+            importNotice = "《\(title)》播放失败：\(reason)，已自动跳到下一首"
+            await next(manual: false)
+        } else {
+            isPlaying = false; isBuffering = false
+            playbackErrorMessage = consecutiveFailureCount > 3
+                ? "连续 \(consecutiveFailureCount) 首播放失败，已停下：\(reason)"
+                : "《\(title)》播放失败：\(reason)"
+            publishNowPlaying()
+        }
     }
 
     private func playCurrent(_ track: Track, startAt: Double = 0) async {
         guard let coordinator else { playbackErrorMessage = "播放器没初始化好"; return }
+        // 离开本地歌前先记下听到哪儿（切歌/换源都记）；同一首重播不记。
+        if let outgoing = currentTrack, outgoing.id != track.id,
+           outgoing.sourceID == localSource.id {
+            recordResume(id: outgoing.id, position: position, duration: duration, force: true)
+        }
+        // 显式 startAt 优先；否则本地歌若上次听到一半，从断点接着放。
+        let effectiveStartAt = resolvedStartPosition(track: track, startAt: startAt)
         let previousWasAppleMusic =
             currentTrack?.sourceID.hasPrefix("appleMusic:") == true
         let autoMixFade = pendingAutoMixFade
@@ -3295,7 +3432,7 @@ public final class AppModel: ObservableObject {
         currentTrack = track
         restoredPosition = nil
         isPreparing = true; isPlaying = false; isBuffering = false
-        position = startAt > 0 ? startAt : 0
+        position = effectiveStartAt
         duration = Double(track.durationSeconds ?? 0)
         lyrics = nil; coverURL = nil; coverData = nil
         playbackErrorMessage = nil
@@ -3309,7 +3446,7 @@ public final class AppModel: ObservableObject {
             scheduleAutoMatch([next])
         }
         if track.sourceID.hasPrefix("appleMusic:") {
-            await playAppleMusic(track, startAt: startAt, generation: generation,
+            await playAppleMusic(track, startAt: effectiveStartAt, generation: generation,
                                  fadeOutPrevious: previousWasAppleMusic
                                      ? 0 : autoMixFade)
             return
@@ -3333,9 +3470,10 @@ public final class AppModel: ObservableObject {
         }
         do {
             try await coordinator.play(
-                track, token: String(generation), startAt: startAt)
+                track, token: String(generation), startAt: effectiveStartAt)
             guard generation == playGeneration else { return }
             isPlaying = true
+            consecutiveFailureCount = 0
             if pauseWhenReady {
                 pauseWhenReady = false
                 if await coordinator.pause() { isPlaying = false }
@@ -3384,7 +3522,10 @@ public final class AppModel: ObservableObject {
             let prefix = sourceName(forSourceID: track.sourceID)
                 .map { "来源「\($0)」：" } ?? ""
             if !Self.isCancellation(error) {
-                playbackErrorMessage = prefix + Self.humanError(error)
+                if generation == playGeneration { isPreparing = false }
+                await handlePlaybackFailure(
+                    reason: prefix + Self.humanError(error))
+                return
             }
         }
         if generation == playGeneration { isPreparing = false }
@@ -3400,8 +3541,8 @@ public final class AppModel: ObservableObject {
         guard let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource else {
             isPreparing = false
-            playbackErrorMessage = "Apple Music 未授权，先到设置里授权"
-            publishNowPlaying()
+            await handlePlaybackFailure(
+                reason: "Apple Music 未授权，先到设置里授权")
             return
         }
         do {
@@ -3421,6 +3562,7 @@ public final class AppModel: ObservableObject {
                 }
             }
             isPlaying = true
+            consecutiveFailureCount = 0
             if pauseWhenReady {
                 pauseWhenReady = false
                 AppleMusicSource.pausePlayback()
@@ -3465,8 +3607,11 @@ public final class AppModel: ObservableObject {
             isPlaying = false
             pauseWhenReady = false
             if !Self.isCancellation(error) {
-                playbackErrorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
-                    + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
+                if generation == playGeneration { isPreparing = false }
+                await handlePlaybackFailure(
+                    reason: "Apple Music 播放失败：\(error.localizedDescription)。"
+                        + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement")
+                return
             }
         }
         if generation == playGeneration { isPreparing = false }
@@ -3483,6 +3628,7 @@ public final class AppModel: ObservableObject {
     public func retryCurrent() {
         guard let track = currentTrack else { return }
         autoRetriedTrackID = nil
+        consecutiveFailureCount = 0
         Task { await playCurrent(track) }
     }
 
@@ -3568,22 +3714,100 @@ public final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - 本地歌曲断点续播
+
+    private func loadResumeStoreIfNeeded() {
+        guard !resumeStoreLoaded else { return }
+        resumeStoreLoaded = true
+        guard let data = UserDefaults.standard.data(forKey: Self.resumeKey) else { return }
+        if let decoded = try? EchoResumeStore(data: data) {
+            resumeStore = decoded
+        } else {
+            Self.backupCorruptData(data, forKey: Self.resumeKey)
+            UserDefaults.standard.removeObject(forKey: Self.resumeKey)
+        }
+    }
+
+    private func persistResumeStore() {
+        if let data = try? resumeStore.encoded() {
+            UserDefaults.standard.set(data, forKey: Self.resumeKey)
+        }
+    }
+
+    /// 记录断点（位置太靠前/已到结尾会清掉旧断点）。
+    /// 非强制时同一首最多每 2 秒写一次盘；写盘失败或值没变则跳过。
+    private func recordResume(id: String, position: Double, duration: Double,
+                              force: Bool = false) {
+        loadResumeStoreIfNeeded()
+        let now = Date()
+        if !force, id == lastResumeTrackID,
+           now.timeIntervalSince(lastResumeRecordAt) < Self.resumeRecordInterval {
+            return
+        }
+        if resumeStore.record(id: id, position: position, duration: duration, now: now) {
+            lastResumeTrackID = id
+            lastResumeRecordAt = now
+            persistResumeStore()
+        }
+    }
+
+    /// 听完/手动清掉某首歌的断点。
+    private func clearResume(id: String) {
+        loadResumeStoreIfNeeded()
+        if resumeStore.clear(id: id) {
+            persistResumeStore()
+        }
+        if lastResumeTrackID == id {
+            lastResumeTrackID = ""
+            lastResumeRecordAt = .distantPast
+        }
+    }
+
+    /// 歌从头播时实际从哪一秒开始：显式 startAt 优先，其次本地断点。
+    /// 服务器/云盘直链会过期，不在这里续，靠队列快照兜底。
+    private func resolvedStartPosition(track: Track, startAt: Double) -> Double {
+        guard startAt <= 0, track.sourceID == localSource.id else { return max(0, startAt) }
+        loadResumeStoreIfNeeded()
+        let known = track.durationSeconds.map { Double($0) }
+        guard let point = resumeStore.resumePoint(for: track.id, duration: known),
+              point.isFinite, point > 0 else { return max(0, startAt) }
+        return point
+    }
+
+    /// 时钟回调里顺手记本地歌的断点（只记正在正常播放的本地歌）。
+    private func recordPlaybackResume(time: Double, total: Double) {
+        guard !isPreparing, let track = currentTrack,
+              track.sourceID == localSource.id else { return }
+        let known = total > 0 ? total : duration
+        recordResume(id: track.id, position: time, duration: known)
+    }
+
     // MARK: - 队列恢复（关掉 App 再打开接着听）
 
     private struct QueueSnapshot: Codable {
         let queue: [Track]
         let index: Int
         let position: Double
+        /// 随机播放这一轮已播的歌 id（旧快照没有，解出来为空）。
+        let shufflePlayed: [String]?
+        /// 循环模式（off/all/one，旧快照没有则不动当前值）。
+        let repeatMode: String?
 
-        private enum CodingKeys: String, CodingKey { case queue, index, position }
-        init(queue: [Track], index: Int, position: Double) {
+        private enum CodingKeys: String, CodingKey {
+            case queue, index, position, shufflePlayed, repeatMode
+        }
+        init(queue: [Track], index: Int, position: Double,
+             shufflePlayed: [String]? = nil, repeatMode: String? = nil) {
             self.queue = queue; self.index = index; self.position = position
+            self.shufflePlayed = shufflePlayed; self.repeatMode = repeatMode
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             queue = try c.decodeIfPresent([Track].self, forKey: .queue) ?? []
             index = try c.decodeIfPresent(Int.self, forKey: .index) ?? 0
             position = try c.decodeIfPresent(Double.self, forKey: .position) ?? 0
+            shufflePlayed = try c.decodeIfPresent([String].self, forKey: .shufflePlayed)
+            repeatMode = try c.decodeIfPresent(String.self, forKey: .repeatMode)
         }
     }
 
@@ -3601,10 +3825,23 @@ public final class AppModel: ObservableObject {
         let now = Date()
         guard force || now.timeIntervalSince(lastSnapshotSave) > 5 else { return }
         lastSnapshotSave = now
-        let snapshot = QueueSnapshot(queue: queue, index: queueIndex, position: position)
+        let snapshot = QueueSnapshot(
+            queue: queue, index: queueIndex, position: position,
+            shufflePlayed: shufflePlayed.isEmpty ? [] : shufflePlayed.sorted(),
+            repeatMode: repeatMode.rawValue)
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: Self.queueKey)
         }
+    }
+
+    /// 退到后台/被系统挂起前落盘：队列快照+本地断点都强制写，
+    /// 关 App 重开接着上次歌曲位置（启动 restoreQueueSnapshot 恢复）。
+    public func persistPlaybackState() {
+        if let track = currentTrack, track.sourceID == localSource.id {
+            recordResume(id: track.id, position: position,
+                         duration: duration, force: true)
+        }
+        saveQueueSnapshot(force: true)
     }
 
     private func restoreQueueSnapshot() {
@@ -3615,12 +3852,26 @@ public final class AppModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.queueKey)
             return
         }
-        guard snapshot.queue.indices.contains(snapshot.index) else { return }
+        // 坏索引（越界/负值/空队列）与解码失败同样处理：先备份原数据再清掉，
+        // 否则每次启动都会静默失败、反复读同一份坏快照，用户也永远等不到恢复。
+        guard EchoQueueSnapshotCheck.isValid(count: snapshot.queue.count, index: snapshot.index) else {
+            Self.backupCorruptData(data, forKey: Self.queueKey)
+            UserDefaults.standard.removeObject(forKey: Self.queueKey)
+            return
+        }
+        // 恢复循环模式与随机已播记录（旧快照没有就保持当前值）。
+        if let raw = snapshot.repeatMode, let mode = RepeatMode(rawValue: raw) {
+            repeatMode = mode
+        }
+        let savedPlayed = Set(snapshot.shufflePlayed ?? [])
+        shufflePlayed = savedPlayed.filter { id in
+            snapshot.queue.contains { $0.id == id }
+        }
         setQueue(snapshot.queue, currentID: snapshot.queue[snapshot.index].id)
         let track = snapshot.queue[snapshot.index]
         currentTrack = track
         duration = Double(track.durationSeconds ?? 0)
-        position = min(snapshot.position, duration > 0 ? duration : snapshot.position)
+        position = EchoQueueSnapshotCheck.restoredPosition(snapshot.position, duration: duration)
         restoredPosition = position
         isPlaying = false
         Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
@@ -3640,6 +3891,7 @@ public final class AppModel: ObservableObject {
                 if !self.isPreparing { self.position = time }
                 if total > 0 { self.duration = total }
                 self.saveQueueSnapshot()
+                self.recordPlaybackResume(time: time, total: total)
                 self.features21TimeTick(time: time, total: total)
             }
             engine?.onBufferingChange = { [weak self] token, buffering in
@@ -3729,6 +3981,20 @@ public final class AppModel: ObservableObject {
                    .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid]
                 .contains(urlError.code):
             return "服务器 https 证书不受信任（多半是自签证书）。确认是自己的服务器后，添加云盘时打开「允许自签证书」再连"
+        case let urlError as URLError:
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+                 .internationalRoamingOff:
+                return "网络断开了，连上网后再试"
+            case .timedOut:
+                return "连接超时，服务器没响应，检查网络或稍后再试"
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+                return "找不到服务器，检查地址和网络，确认服务已开启"
+            case .secureConnectionFailed:
+                return "加密连接失败（TLS 握手失败），检查服务器 https 配置或证书"
+            default:
+                return "连不上服务器，检查地址和网络"
+            }
         default: return "出错了：\(error.localizedDescription)"
         }
     }
@@ -3793,14 +4059,25 @@ public final class AppModel: ObservableObject {
         #if os(iOS) && canImport(MediaPlayer)
         guard let track = currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            applyRemoteAvailability()
             return
         }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0.0,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position
+            // 副标题带队列位置「第 n / m 首 · 歌手」，单曲时只显示歌手。
+            MPMediaItemPropertyArtist: EchoRemoteCommands.nowPlayingSubtitle(
+                artist: track.artist, queueIndex: queueIndex, queueCount: queue.count),
+            MPNowPlayingInfoPropertyPlaybackRate: EchoRemoteCommands.playbackRate(
+                isPlaying: isPlaying, rate: playbackRate),
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: EchoRemoteCommands.defaultRate(playbackRate),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: EchoRemoteCommands.elapsed(
+                position: position, duration: duration)
         ]
+        if let position = EchoRemoteCommands.queuePosition(
+            index: queueIndex, count: queue.count) {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = position.index
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = position.count
+        }
         if let album = track.album { info[MPMediaItemPropertyAlbumTitle] = album }
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         #if canImport(UIKit)
@@ -3809,6 +4086,24 @@ public final class AppModel: ObservableObject {
         }
         #endif
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        applyRemoteAvailability()
+        #endif
+    }
+
+    /// 按当前队列/播放状态开关锁屏与耳机的播放、切歌、拖动进度按钮。
+    private func applyRemoteAvailability() {
+        #if os(iOS) && canImport(MediaPlayer)
+        let center = MPRemoteCommandCenter.shared()
+        let availability = EchoRemoteCommands.availability(
+            queueCount: queue.count, queueIndex: queueIndex,
+            repeatAll: repeatMode == .all, isPlaying: isPlaying,
+            position: position, duration: duration)
+        center.playCommand.isEnabled = availability.canPlay
+        center.pauseCommand.isEnabled = availability.canPause
+        center.togglePlayPauseCommand.isEnabled = availability.canPlay || availability.canPause
+        center.nextTrackCommand.isEnabled = availability.canNext
+        center.previousTrackCommand.isEnabled = availability.canPrevious
+        center.changePlaybackPositionCommand.isEnabled = availability.canSeek
         #endif
     }
 
@@ -3841,12 +4136,17 @@ public final class AppModel: ObservableObject {
             Task { @MainActor in await self?.previous() }
             return .success
         }
-        center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in await self?.seek(to: event.positionTime) }
+            let target = event.positionTime
+            Task { @MainActor in
+                guard let self else { return }
+                let clamped = EchoRemoteCommands.seekTarget(target, duration: self.duration)
+                await self.seek(to: clamped)
+            }
             return .success
         }
+        applyRemoteAvailability()
     }
     #endif
 }
@@ -4366,11 +4666,17 @@ extension AppModel {
     public func addToPlaylist(_ playlist: Playlist, tracks: [Track]) async -> Bool {
         guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
         else { return false }
+        let trackIDs = tracks.filter { $0.sourceID == playlist.sourceID }
+            .map(\.sourceTrackID)
+        guard !trackIDs.isEmpty else {
+            // 不同来源的歌服务器不认，别发空请求再假装成功。
+            errorMessage = "只能添加与歌单同一来源的歌曲"
+            return false
+        }
         do {
             try await Self.serverAddToPlaylist(
                 account: account, store: credentialStore, playlist: playlist,
-                trackIDs: tracks.filter { $0.sourceID == playlist.sourceID }
-                    .map(\.sourceTrackID))
+                trackIDs: trackIDs)
             await refreshLibrary()
             return true
         } catch {
@@ -4386,6 +4692,7 @@ extension AppModel {
             try await Self.serverRemoveFromPlaylist(
                 account: account, store: credentialStore,
                 playlist: playlist, index: index)
+            await refreshLibrary()
             return true
         } catch {
             reportError(error, prefix: "移出歌单失败：")

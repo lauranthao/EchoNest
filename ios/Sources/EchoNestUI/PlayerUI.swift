@@ -51,15 +51,34 @@ struct MiniPlayerBar: View {
         } else {
             bar
                 .background {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(reduceTransparency
-                              ? AnyShapeStyle(Color(.systemBackground))
-                              : AnyShapeStyle(.ultraThinMaterial))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(reduceTransparency
+                                  ? AnyShapeStyle(Color(.systemBackground))
+                                  : AnyShapeStyle(.ultraThinMaterial))
+                        // 主题色从左上角轻轻晕开，跟播放页背景呼应。
+                        if !reduceTransparency {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(LinearGradient(
+                                    colors: [Color.accentColor.opacity(0.16),
+                                             Color.accentColor.opacity(0.03),
+                                             .clear],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing))
+                        }
+                    }
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.09),
                                       lineWidth: 0.5)
+                }
+                .overlay(alignment: .bottom) {
+                    if !inline {
+                        MiniProgressLine(clock: model.clock)
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 1)
+                    }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 18, y: 6)
                 .padding(.horizontal, 12)
@@ -73,9 +92,11 @@ struct MiniPlayerBar: View {
                     // 暂停时封面缩到 0.86（和播放页封面一致），
                     // 框尺寸不变，条不跳。
                     CoverView(model: model, track: track,
-                              cornerRadius: EchoRadius.row)
-                        .frame(width: inline ? 30 : 36,
-                               height: inline ? 30 : 36)
+                              cornerRadius: inline ? 8 : EchoRadius.row)
+                        .frame(width: inline ? 30 : 38,
+                               height: inline ? 30 : 38)
+                        .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
+                                radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading
                                      ? 1 : 0.86)
                         .animation(reduceMotion ? nil
@@ -164,17 +185,24 @@ struct MiniPlayerBar: View {
                     if isLoading {
                         ProgressView().progressViewStyle(.circular)
                             .controlSize(.small)
+                            .tint(inline ? Color.accentColor : Color.white)
                     } else {
                         Image(systemName: model.isPlaying
                               ? "pause.fill" : "play.fill")
-                            .font(.headline)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(inline ? Color.accentColor : Color.white)
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
+                .frame(width: 36, height: 36)
+                .background(inline ? AnyShapeStyle(Color.clear)
+                                   : AnyShapeStyle(Color.accentColor),
+                            in: Circle())
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(EchoMiniControlButtonStyle())
-            .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(isLoading ? "正在加载"
+                                : (model.isPlaying ? "暂停" : "播放"))
             if !inline {
                 Button {
                     lastControlTapAt = Date()
@@ -197,10 +225,10 @@ struct MiniPlayerBar: View {
         .offset(dragOffset)
         .scaleEffect(dragOffset.height < -8 && !reduceMotion
                      ? 1.02 : 1)
-        .accessibilityAction(named: "下一首") {
+        .accessibilityAction(named: Text("下一首")) {
             Task { await model.next() }
         }
-        .accessibilityAction(named: "上一首") {
+        .accessibilityAction(named: Text("上一首")) {
             Task { await model.previous() }
         }
     }
@@ -241,6 +269,34 @@ private struct EchoMiniControlButtonStyle: ButtonStyle {
 /// iOS 26 accessory 两形态：inline 收起（只播放键），
 /// expanded 展开（上一首+播放+下一首）；placement 暂时为空时
 /// 沿用上次形态，不闪。
+/// 迷你条底边的播放进度发丝线。只让这一小块观察时钟，
+/// 秒级刷新不会带动整条迷你栏重算。
+@MainActor
+private struct MiniProgressLine: View {
+    @ObservedObject var clock: PlaybackClock
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = clock.duration > 0
+                ? min(max(clock.position / clock.duration, 0), 1) : 0
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(LinearGradient(colors: [Color.accentColor,
+                                                  Color.accentColor.opacity(0.65)],
+                                         startPoint: .leading,
+                                         endPoint: .trailing))
+                    .frame(width: fraction > 0
+                           ? max(width * CGFloat(fraction), 4) : 0)
+            }
+        }
+        .frame(height: 3)
+        .animation(.linear(duration: 0.35), value: clock.position)
+        .accessibilityHidden(true)
+    }
+}
+
 @available(iOS 26.0, *)
 struct MiniAccessoryContent: View {
     @ObservedObject var model: AppModel
@@ -312,7 +368,7 @@ private struct EchoTransportButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
             .background {
                 Circle()
-                    .fill(.white.opacity(configuration.isPressed ? 0.1 : 0))
+                    .fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
                     .frame(width: diameter, height: diameter)
                     .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             }
@@ -369,15 +425,21 @@ struct EchoSlider: View {
             let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
             let filled = geo.size.width * CGFloat(clamped)
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.25))
+                Capsule().fill(.white.opacity(0.28))
                     .frame(height: trackHeight)
-                Capsule().fill(.white)
+                Capsule().fill(LinearGradient(
+                    colors: [.white, .white.opacity(0.86)],
+                    startPoint: .leading, endPoint: .trailing))
                     .frame(width: filled, height: trackHeight)
                     .opacity(clamped > 0 ? 1 : 0)
                 Circle().fill(.white)
-                    .frame(width: 13, height: 13)
-                    .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    .offset(x: filled - 6.5)
+                    .frame(width: 14, height: 14)
+                    .overlay {
+                        Circle().strokeBorder(Color.accentColor.opacity(0.55),
+                                              lineWidth: 1.5)
+                    }
+                    .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
+                    .offset(x: filled - 7)
                     .opacity(dragging ? 1 : 0)
                     .animation(.spring(response: 0.24, dampingFraction: 0.72),
                                value: dragging)
@@ -641,6 +703,9 @@ public struct PlayerView: View {
     @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
     @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
+    /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
+    /// 即恢复普通界面，不会下次打开还停在车载页找不到出口。
+    @State private var carMode = false
     @State private var controlsCollapsed = false
     @State private var controlsGeneration = 0
     @State private var controlsInteractionActive = false
@@ -650,9 +715,23 @@ public struct PlayerView: View {
         repeating: Color(white: 0.22), count: 4)
     @State private var scrubbing: Double?
     @State private var seekHold: Double?
+    /// 进度条时间显示：默认已播放，点一下切「剩余时长」，再点切回。
+    @State private var showsRemainingTime = false
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
     @State private var coverBounce: CGFloat = 1
+    /// 封面手势方向锁：一旦锁定本手势只做横滑或只做纵向（交给下滑关闭）。
+    @State private var coverAxis: EchoGestureAxis = .undecided
+    /// 横滑过阈值给过触感没有，回弹/切歌后复位。
+    @State private var coverArmed = false
+    /// 背景交叉淡入：旧色留在上层淡出，新色在底层。
+    @State private var previousBackgroundColors: [Color]?
+    @State private var backgroundCrossfade: CGFloat = 1
+    @State private var backgroundFadeTask: Task<Void, Never>?
+    /// 切歌时控制区淡入（0 → 1）。
+    @State private var controlReveal: CGFloat = 1
+    /// 「接下来播放」每次最多几行 / 行高（列表行含编辑手柄）。
+    private static let upNextRowHeight: CGFloat = 44
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
@@ -661,6 +740,15 @@ public struct PlayerView: View {
     @State private var showEQ = false
     @State private var undoToast: (track: Track, index: Int)?
     @State private var toastTask: Task<Void, Never>?
+    /// 长按快进/快退（第七轮）：按住上一首/下一首步进，松手一次落定。
+    @State private var skipPressActive = false
+    @State private var skipPressIsNext = true
+    @State private var skipHoldEngaged = false
+    @State private var skipPressTask: Task<Void, Never>?
+    @State private var holdSeekTarget: Double?
+    @State private var holdSeekIsNext = true
+    /// 进度拖动：每跨 1 秒一次轻触感（-1 表示当前没在拖）。
+    @State private var lastScrubTick = -1
 
     /// ignoresSafeArea 下 GeometryReader 可能报 0，兜底读窗口真实安全区
     /// （状态栏/灵动岛高度），顶部内容不与时间重叠。
@@ -682,7 +770,8 @@ public struct PlayerView: View {
 
     /// 舞台文字是否可见：歌词页（或全屏歌词）且有可渲染文档。
     private func stageShowsLyrics(twoColumn: Bool) -> Bool {
-        guard lyricsStage.hasDocument else { return false }
+        // 车载模式只留流动背景，歌词文字整层离屏、不吃触摸。
+        guard !carMode, lyricsStage.hasDocument else { return false }
         if lyricsFullscreen { return true }
         return twoColumn ? panelPage == .lyrics : compactPage == .lyrics
     }
@@ -734,6 +823,39 @@ public struct PlayerView: View {
             }
         }
         registerControlsActivity()
+    }
+
+    // MARK: 车载模式
+
+    /// 进入车载：退出全屏歌词（回普通页时不落在全屏歌词里），
+    /// 封面/歌词/队列的原选择不动，退出车载原样恢复；
+    /// 作废待执行的控制自动隐藏，车载期间不藏任何东西。
+    private func enterCarMode() {
+        echoHaptic()
+        controlsGeneration += 1
+        controlsCollapsed = false
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            lyricsFullscreen = false
+            carMode = true
+        }
+        setCarScreenAwake(true)
+    }
+
+    private func exitCarMode() {
+        echoHaptic()
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            carMode = false
+        }
+        setCarScreenAwake(false)
+        // 回到歌词页时控制区是展开的，并重新开始自动隐藏计时。
+        registerControlsActivity()
+    }
+
+    /// 车载时屏幕常亮（开车不方便点屏唤醒）；退出/关播放页恢复。
+    private func setCarScreenAwake(_ awake: Bool) {
+        #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = awake
+        #endif
     }
 
     private func toggleLyricsCompact() {
@@ -861,6 +983,7 @@ public struct PlayerView: View {
                     isPlaying: model.isPlaying,
                     controlsVisible: !controlsCollapsed,
                     onLineTap: { seekTime in
+                        echoSelectionHaptic()
                         Task {
                             await model.seek(
                                 to: max(0, seekTime - model.lyricsTimeOffset),
@@ -883,15 +1006,39 @@ public struct PlayerView: View {
                         autoHidePageActive = eligible
                         syncControlsForPage()
                     }
-                grabber.padding(.top, topInset)
+                if let target = holdSeekTarget {
+                    holdSeekBanner(target, total: model.duration)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .center)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+                // 车载模式藏抓手：顶部只留「退出车载」大按钮，
+                // 不与抓手重叠、也不误触关闭播放页。
+                if !carMode {
+                    grabber.padding(.top, topInset)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
+                       value: holdSeekTarget)
+            .onDisappear {
+                // 关播放页即退出车载并恢复息屏，下次打开是普通界面。
+                carMode = false
+                setCarScreenAwake(false)
+                skipPressTask?.cancel()
+                skipPressTask = nil
+                toastTask?.cancel()
+                toastTask = nil
+                backgroundFadeTask?.cancel()
+                backgroundFadeTask = nil
+            }
             .shadow(color: .black.opacity(dismissDrag > 0 ? 0.35 : 0),
                     radius: 24, y: 8)
             .simultaneousGesture(
                 dismissGesture(enabled: !twoColumn && compactPage == .cover
-                               && !lyricsFullscreen))
+                               && !lyricsFullscreen && !carMode))
         }
         .ignoresSafeArea()
         .foregroundStyle(.white)
@@ -902,6 +1049,19 @@ public struct PlayerView: View {
         .onChange(of: model.currentTrack?.id) { _ in
             scrubbing = nil
             seekHold = nil
+            // 长按/拖动跨歌一律作废，不把上一首的落点带到下一首。
+            skipPressTask?.cancel()
+            skipPressTask = nil
+            skipPressActive = false
+            skipHoldEngaged = false
+            holdSeekTarget = nil
+            coverAxis = .undecided
+            coverArmed = false
+            // 切歌后控制区淡入（减少动态效果时直接显示）。
+            controlReveal = reduceMotion ? 1 : 0
+            withAnimation(.easeOut(duration: reduceMotion ? 0 : 0.36)) {
+                controlReveal = 1
+            }
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
@@ -1001,24 +1161,43 @@ public struct PlayerView: View {
 
     /// 背景：封面四象限取色渐变垫底，压暗保白字可读。
     /// 流动封面背景在歌词舞台里（同画布渲染），封面页不重复跑一层。
+    /// LinearGradient 的 stops 本身不会插值，切歌/取色完成时旧色垫上层淡出，
+    /// 新色在底层显出来，两条渐变叠出交叉淡入。
     private var background: some View {
         ZStack {
+            backgroundGradient(backgroundColors)
+            if let previous = previousBackgroundColors {
+                backgroundGradient(previous)
+                    .opacity(Double(1 - backgroundCrossfade))
+                    .allowsHitTesting(false)
+            }
+            // 封面同色系在顶部中央再打一团柔光，像舞台追光。
+            RadialGradient(
+                colors: [.white.opacity(0.10), .clear],
+                center: .top, startRadius: 0, endRadius: 420)
             LinearGradient(
                 stops: [
-                    .init(color: backgroundColors[0], location: 0),
-                    .init(color: backgroundColors[1], location: 0.38),
-                    .init(color: backgroundColors[2], location: 0.72),
-                    .init(color: backgroundColors[3], location: 1)
+                    .init(color: .black.opacity(0.12), location: 0),
+                    .init(color: .black.opacity(0.34), location: 0.52),
+                    .init(color: .black.opacity(0.52), location: 1)
                 ],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
-            LinearGradient(
-                colors: [.black.opacity(0.22), .black.opacity(0.42)],
                 startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .clipped()
-        .animation(.easeInOut(duration: 0.45), value: backgroundColors)
-        .animation(.easeInOut(duration: 0.45), value: colorKey)
+    }
+
+    private func backgroundGradient(_ colors: [Color]) -> some View {
+        let safe = colors.count == 4
+            ? colors : Array(repeating: Color(white: 0.22), count: 4)
+        return LinearGradient(
+            stops: [
+                .init(color: safe[0], location: 0),
+                .init(color: safe[1], location: 0.38),
+                .init(color: safe[2], location: 0.72),
+                .init(color: safe[3], location: 1)
+            ],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     /// 抓手：白 0.52，命中 180x44，点按关闭、下拉过阈值关闭。
@@ -1035,6 +1214,8 @@ public struct PlayerView: View {
     }
 
     /// 下拉关闭：跟手，位移过 110 或预测过 190 关闭，否则弹回。
+    /// 纵向判定和阻力来自 EchoCoverSwipeSolver（Linux 可测），
+    /// 跟手位移超过 260pt 后加阻力，不把页面拖出太大空白。
     private func dismissGesture(enabled: Bool,
                                 minimumDistance: CGFloat = 24) -> some Gesture {
         DragGesture(minimumDistance: minimumDistance)
@@ -1042,12 +1223,15 @@ public struct PlayerView: View {
                 guard enabled else { return }
                 let dy = value.translation.height
                 guard dy > 0, dy > abs(value.translation.width) * 1.4 else { return }
-                dismissDrag = dy
+                dismissDrag = CGFloat(EchoCoverSwipeSolver.dismissOffset(dy: Double(dy)))
             }
             .onEnded { value in
                 guard enabled, dismissDrag > 0 else { return }
-                if value.translation.height > 110
-                    || value.predictedEndTranslation.height > 190 {
+                let dy = Double(value.translation.height)
+                let dx = Double(value.translation.width)
+                let predicted = Double(value.predictedEndTranslation.height)
+                if EchoCoverSwipeSolver.axis(dx: dx, dy: dy) == .vertical,
+                   EchoCoverSwipeSolver.shouldDismiss(dy: dy, predictedDy: predicted) {
                     close()
                     return
                 }
@@ -1061,7 +1245,12 @@ public struct PlayerView: View {
     private func content(size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
                          leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
         if let track = model.currentTrack {
-            if lyricsFullscreen {
+            if carMode {
+                carContent(track, size: size, topInset: topInset,
+                           bottomInset: bottomInset,
+                           leadingInset: leadingInset,
+                           trailingInset: trailingInset)
+            } else if lyricsFullscreen {
                 // 全屏歌词：隐藏封面/进度/播放控制/音量/底栏，
                 // 只留歌词与工具栏关闭/退出全屏键。
                 VStack(spacing: 0) {
@@ -1082,12 +1271,272 @@ public struct PlayerView: View {
                                bottomInset: bottomInset)
             }
         } else {
-            VStack {
+            VStack(spacing: 20) {
                 Spacer()
                 Text("没有正在播放的歌曲")
+                // 队列播完曲目变空时若还在车载模式，必须留出口，
+                // 不能只剩一行字无路可退。
+                if carMode {
+                    carExitButton
+                }
                 Spacer()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: 车载模式（大按钮：封面/歌名/超大播控/收藏/退出）
+
+    /// 退出车载大按钮（胶囊，高 56，车载页与空曲目页共用）。
+    private var carExitButton: some View {
+        Button(action: exitCarMode) {
+            HStack(spacing: 8) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 18, weight: .bold))
+                Text("退出车载")
+                    .font(.title3.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .frame(minHeight: 56)
+            .background(.white.opacity(0.16), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .accessibilityLabel("退出车载模式，回到普通播放页")
+    }
+
+    /// 车载界面：竖屏上下排、横屏封面左/控制右；所有触控目标
+    /// ≥52pt，播控直径 72–120pt（按可用宽缩放不溢出），
+    /// 盲操作也能点准。不挂封面横滑/
+    /// 下滑关闭手势，避免开车误触切歌或关页。
+    private func carContent(_ track: Track, size: CGSize,
+                            topInset: CGFloat, bottomInset: CGFloat,
+                            leadingInset: CGFloat,
+                            trailingInset: CGFloat) -> some View {
+        let landscape = size.width > size.height
+        let sidePadding = max(24, leadingInset, trailingInset)
+        // 封面边长：竖屏给标题/进度/播控/收藏留足高度后取剩余，
+        // 矮屏也不把播控挤出屏幕；横屏按高度取。
+        // 竖屏非封面预算：退出占位64+标题歌手~104+进度~40+播控120
+        // +收藏60+间距60+外边距28 ≈ 476，封面取剩余（矮屏保底110，
+        // 播控优先不被挤出）；横屏封面按高度取。
+        let coverSide: CGFloat = landscape
+            ? max(140, min(size.height - topInset - bottomInset - 48,
+                           size.width * 0.38, 360))
+            : max(110, min(size.width - sidePadding * 2,
+                           size.height - topInset - bottomInset - 476,
+                           340))
+        // 播控直径按可用宽算：竖屏整宽、横屏右栏宽，
+        // 375pt 窄屏上 92+120+92+间距会溢出，必须缩放。
+        let transportAvail = landscape
+            ? max(220, size.width - sidePadding * 2 - coverSide - 32)
+            : size.width - sidePadding * 2
+        let playDiameter = min(landscape ? 88 : 120,
+                               transportAvail * 0.36)
+        let skipDiameter = min(landscape ? 72 : 92,
+                               max(56, (transportAvail - 32
+                                        - playDiameter) / 2))
+        return ZStack(alignment: .topTrailing) {
+            Group {
+                if landscape {
+                    HStack(alignment: .center, spacing: 32) {
+                        carCover(track, side: coverSide)
+                        VStack(spacing: 8) {
+                            carMetadata(track, alignment: .leading,
+                                        compact: true)
+                            carProgress
+                            carTransport(playDiameter: playDiameter,
+                                         skipDiameter: skipDiameter)
+                            carFavoriteButton(track, minHeight: 52)
+                        }
+                        .frame(maxWidth: .infinity)
+                        // 右上退出按钮占位，标题不钻到按钮底下。
+                        .padding(.top, 56)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        carCover(track, side: coverSide)
+                            .padding(.top, 64)
+                        carMetadata(track, alignment: .center,
+                                    compact: false)
+                        carProgress
+                        Spacer(minLength: 4)
+                        carTransport(playDiameter: playDiameter,
+                                     skipDiameter: skipDiameter)
+                        carFavoriteButton(track, minHeight: 60)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, topInset + 12)
+            .padding(.bottom, bottomInset + 16)
+            .padding(.horizontal, sidePadding)
+            carExitButton
+                .padding(.top, topInset + 12)
+                .padding(.trailing, sidePadding)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+    }
+
+    private func carCover(_ track: Track, side: CGFloat) -> some View {
+        CoverView(model: model, track: track, cornerRadius: 20)
+            .frame(width: side, height: side)
+            .shadow(color: .black.opacity(model.isPlaying ? 0.38 : 0.2),
+                    radius: 28, y: 14)
+            .accessibilityHidden(true)
+    }
+
+    private func carMetadata(_ track: Track,
+                             alignment: HorizontalAlignment,
+                             compact: Bool) -> some View {
+        VStack(alignment: alignment, spacing: 6) {
+            Text(track.title)
+                .font(.system(size: compact ? 26 : 32, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(alignment == .center
+                                        ? .center : .leading)
+            Text(track.artist)
+                .font(.system(size: compact ? 18 : 20, weight: .medium))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(alignment == .center
+                                        ? .center : .leading)
+        }
+        .frame(maxWidth: .infinity,
+               alignment: alignment == .center ? .center : .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(track.title)，\(track.artist)")
+    }
+
+    /// 只读进度（车载不拖进度，避免分心）：粗条 + 已播/总时长，
+    /// 时长未知时只显已播、条不画占比。
+    private var carProgress: some View {
+        let shown = EchoPlayerStatus.progressModel(
+            position: model.position, duration: model.duration)
+        return VStack(spacing: 8) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    if shown.canScrub {
+                        Capsule().fill(.white)
+                            .frame(width: geo.size.width
+                                   * CGFloat(min(max(shown.fraction, 0), 1)))
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack {
+                Text(clock(model.position))
+                Spacer()
+                Text(shown.canScrub ? clock(model.duration) : "--:--")
+            }
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.75))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(EchoPlayerStatus.progressAccessibilityValue(
+            position: model.position, duration: model.duration))
+    }
+
+    /// 超大播控：上一首/播放暂停/下一首整圆可点；无上一首/下一首
+    /// 时对应键禁用变淡（与普通页 hasPrevious/hasNext 同口径）。
+    private func carTransport(playDiameter: CGFloat,
+                              skipDiameter: CGFloat) -> some View {
+        HStack(spacing: 16) {
+            carSkipButton(isNext: false, diameter: skipDiameter)
+            Button {
+                echoHaptic()
+                Task { await model.toggle() }
+            } label: {
+                ZStack {
+                    Circle().fill(.white)
+                    if model.isPreparing || model.isBuffering {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.black)
+                    } else {
+                        Image(systemName: model.isPlaying
+                              ? "pause.fill" : "play.fill")
+                            .font(.system(size: playDiameter * 0.42,
+                                          weight: .bold))
+                            .foregroundStyle(.black)
+                            // play 三角视觉重心偏左，右移一点居中。
+                            .offset(x: model.isPlaying ? 0 : 4)
+                    }
+                }
+                .frame(width: playDiameter, height: playDiameter)
+                .contentShape(Circle())
+            }
+            .buttonStyle(EchoPressableStyle())
+            .disabled(model.isPreparing || model.isBuffering)
+            .accessibilityLabel(model.isPreparing || model.isBuffering
+                                ? "正在加载"
+                                : (model.isPlaying ? "暂停" : "播放"))
+            carSkipButton(isNext: true, diameter: skipDiameter)
+        }
+    }
+
+    private func carSkipButton(isNext: Bool,
+                               diameter: CGFloat) -> some View {
+        let enabled = isNext ? model.hasNext : model.hasPrevious
+        return Button {
+            performSkip(isNext: isNext)
+        } label: {
+            Image(systemName: isNext
+                  ? "forward.fill" : "backward.fill")
+                .font(.system(size: diameter * 0.4, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .background(.white.opacity(0.16), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(.white.opacity(0.2),
+                                          lineWidth: 1)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel(isNext ? "下一首" : "上一首")
+    }
+
+    /// 大收藏键：整条胶囊可点，状态与普通页星标同一数据源。
+    private func carFavoriteButton(_ track: Track,
+                                   minHeight: CGFloat) -> some View {
+        let favorite = model.isFavorite(track)
+        return Button {
+            echoHaptic()
+            model.toggleFavorite(track)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .font(.system(size: 26, weight: .semibold))
+                Text(favorite ? "已收藏" : "收藏")
+                    .font(.title2.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .background(.white.opacity(favorite ? 0.28 : 0.14),
+                        in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: favorite)
+        .accessibilityLabel(favorite ? "取消收藏" : "收藏")
+        .accessibilityAddTraits(favorite ? [.isSelected] : [])
     }
 
     // MARK: 紧凑单栏（手机竖屏）
@@ -1100,9 +1549,21 @@ public struct PlayerView: View {
         let topPad = topInset + 34
         let bottomPad = bottomInset + 8
         let availableHeight = max(0, size.height - topPad - bottomPad)
-        let coverSide = max(0, min(contentWidth,
-                                   availableHeight - metrics.totalHeight - 56 - 32))
         let page = compactPage
+        // 「接下来播放」条：矮屏最多 2 行、高屏最多 3 行，按剩余高度算行数，
+        // 封面相应让出条高，不把控制区挤出屏幕。
+        let stripRows: Int = {
+            guard availableHeight > 420, !upNext.isEmpty else { return 0 }
+            let cap = availableHeight < 700 ? 2 : 3
+            let spacingBudget = metrics.totalHeight + headerHeight + 32 + 26 + 240
+            let fit = Int((availableHeight - spacingBudget) / Self.upNextRowHeight)
+            return max(1, min(upNext.count, cap, fit))
+        }()
+        let stripHeight = stripRows > 0
+            ? 26 + CGFloat(stripRows) * Self.upNextRowHeight : 0
+        let coverSide = max(0, min(contentWidth,
+                                   availableHeight - metrics.totalHeight
+                                       - headerHeight - 32 - stripHeight))
         return ZStack(alignment: .bottom) {
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
@@ -1141,13 +1602,17 @@ public struct PlayerView: View {
                 coverPager(track, side: coverSide, compact: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let message = model.playbackErrorMessage {
-                    Text(message).font(.footnote).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center)
+                    PlaybackErrorBanner(model: model, message: message)
                         .padding(.top, EchoSpace.s)
+                        .padding(.horizontal, EchoSpace.m)
                 }
                 header(track, width: controlsWidth)
                     .padding(.top, 20)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, stripRows > 0 ? 6 : 12)
+                if stripRows > 0 {
+                    upNextStrip(rowCount: stripRows, width: controlsWidth)
+                        .padding(.bottom, 6)
+                }
                 Color.clear.frame(height: metrics.totalHeight)
             }
             .frame(width: contentWidth, height: availableHeight)
@@ -1166,6 +1631,7 @@ public struct PlayerView: View {
                              queueSelected: page == .queue,
                              onLyrics: toggleLyricsCompact,
                              onQueue: toggleQueueCompact)
+                .opacity(controlReveal)
         }
         .frame(width: contentWidth, height: availableHeight)
         .padding(.top, topPad)
@@ -1234,18 +1700,19 @@ public struct PlayerView: View {
             ? ControlMetrics(scale: min(1, max(0.72, availableHeight * 0.62 / 280)))
             : ControlMetrics(width: controlsWidth)
         let coverSide = phoneLandscape
-            ? max(0, min(leftWidth, availableHeight - 56 - 14))
+            ? max(0, min(leftWidth, availableHeight - headerHeight - 14))
             : max(0, min(leftWidth,
-                         availableHeight - metrics.totalHeight - 56 - 32))
+                         availableHeight - metrics.totalHeight
+                             - headerHeight - 32))
         return HStack(alignment: .top, spacing: gutter) {
             // 左栏：封面 + 歌名行（大屏再加整套控制）。
             VStack(spacing: 0) {
                 coverPager(track, side: coverSide, compact: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let message = model.playbackErrorMessage {
-                    Text(message).font(.footnote).foregroundStyle(.orange)
-                        .multilineTextAlignment(.center)
+                    PlaybackErrorBanner(model: model, message: message)
                         .padding(.top, EchoSpace.s)
+                        .padding(.horizontal, EchoSpace.m)
                 }
                 header(track, width: phoneLandscape ? coverSide : controlsWidth)
                     .padding(.top, phoneLandscape ? 14 : 20)
@@ -1260,6 +1727,7 @@ public struct PlayerView: View {
                                          selectPanelWide(panelPage == .queue
                                                          ? .lyrics : .queue)
                                      })
+                        .opacity(controlReveal)
                 }
             }
             .frame(width: leftWidth, height: availableHeight)
@@ -1284,6 +1752,7 @@ public struct PlayerView: View {
                                          selectPanelWide(panelPage == .queue
                                                          ? .lyrics : .queue)
                                      })
+                        .opacity(controlReveal)
                 }
             }
             .frame(width: rightWidth, height: availableHeight)
@@ -1393,38 +1862,90 @@ public struct PlayerView: View {
         .accessibilityLabel(isCurrent
                             ? (compact ? "封面，点按打开歌词" : "封面，点按全屏歌词")
                             : "")
+        // 前后两页封面只是预览，别让 VoiceOver 停在空标签上。
+        .accessibilityHidden(!isCurrent)
+        .accessibilityAction(named: Text("下一首")) {
+            guard isCurrent, nextTrack != nil else { return }
+            performSkip(isNext: true)
+        }
+        .accessibilityAction(named: Text("上一首")) {
+            guard isCurrent, previousTrack != nil else { return }
+            performSkip(isNext: false)
+        }
+        .accessibilityAction(named: Text("关闭播放页")) {
+            guard isCurrent else { return }
+            close()
+        }
     }
 
+    /// 封面左右滑切歌：首次移动锁方向轴（横滑才跟手，纵向让给下滑关闭），
+    /// 到队列头/尾继续拉加阻力，过 64pt 轻触提示，松手按位移/快速轻扫判定。
+    /// 判定纯逻辑在 EchoCoverSwipeSolver，Linux 单测覆盖。
     private func coverSwipeGesture(side: CGFloat, spacing: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 18)
             .onChanged { value in
-                guard !coverFlying,
-                      abs(value.translation.width) > abs(value.translation.height)
-                else { return }
-                var x = value.translation.width
-                if (x < 0 && nextTrack == nil) || (x > 0 && previousTrack == nil) {
-                    x *= 0.3
+                guard !coverFlying else { return }
+                let dx = Double(value.translation.width)
+                let dy = Double(value.translation.height)
+                if coverAxis == .undecided {
+                    let axis = EchoCoverSwipeSolver.axis(dx: dx, dy: dy)
+                    guard axis == .horizontal else { return }
+                    coverAxis = .horizontal
                 }
-                coverDrag = x
+                guard coverAxis == .horizontal else { return }
+                let x = EchoCoverSwipeSolver.resistedHorizontal(
+                    dx: dx, canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                coverDrag = CGFloat(x)
+                let armed = EchoCoverSwipeSolver.isArmed(
+                    dx: x, canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                if armed != coverArmed {
+                    coverArmed = armed
+                    if armed { echoSelectionHaptic() }
+                }
             }
             .onEnded { value in
-                let x = value.translation.width
-                let velocity = value.predictedEndTranslation.width - x
-                let goNext = (x < -60 || velocity < -260) && nextTrack != nil
-                let goPrevious = (x > 60 || velocity > 260) && previousTrack != nil
-                guard goNext || goPrevious else {
+                let wasHorizontal = coverAxis == .horizontal
+                let wasDragging = coverDrag != 0
+                coverAxis = .undecided
+                coverArmed = false
+                guard !coverFlying, wasHorizontal else {
+                    if wasDragging {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            coverDrag = 0
+                        }
+                    }
+                    return
+                }
+                let intent = EchoCoverSwipeSolver.horizontalIntent(
+                    dx: Double(value.translation.width),
+                    dy: Double(value.translation.height),
+                    predictedDx: Double(value.predictedEndTranslation.width),
+                    canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                guard let intent else {
                     withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                         coverDrag = 0
                     }
                     return
                 }
+                let goNext = intent == .next
                 coverFlying = true
                 echoHaptic()
                 withAnimation(.easeInOut(duration: 0.24)) {
                     coverDrag = goNext ? -(side + spacing) : (side + spacing)
                 }
+                let originTrackID = model.currentTrack?.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                     Task {
+                        // 飞行途中歌已经换了（刚好播完自动下一首/外部切歌）：
+                        // 这次滑动的目标已过期，别再切一次把新歌跳掉。
+                        guard model.currentTrack?.id == originTrackID else {
+                            coverDrag = 0
+                            coverFlying = false
+                            return
+                        }
                         if goNext { await model.next() } else { await model.previous() }
                         coverDrag = 0
                         coverFlying = false
@@ -1433,7 +1954,7 @@ public struct PlayerView: View {
             }
     }
 
-    // MARK: 歌名 / 歌手行（title3 / 白0.62 / 总高56，点歌手跳歌手页）
+    // MARK: 歌名 / 歌手 / 状态行（title3 / 白0.62，点歌手跳歌手页）
 
     private func metadataColumn(_ track: Track) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -1454,17 +1975,40 @@ public struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开歌手页：\(track.artist)")
+            // 播放页状态行：音源 · 音质（压缩） · 混音。
             // 杜比档位改居中显示在进度条下（照参考图），不在这里重复。
             if model.currentTrack?.id == track.id,
-               let quality = model.currentQualityText,
-               !quality.contains("杜比") {
-                Text(quality)
+               let status = playerStatusLine {
+                Text(status)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityLabel("播放状态：\(status)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 当前歌曲状态行文案（无内容返回 nil，不留空行）。
+    private var playerStatusLine: String? {
+        guard let track = model.currentTrack else { return nil }
+        let quality = model.currentQualityText
+        let shownQuality = quality?.contains("杜比") == true ? nil : quality
+        let source = EchoPlayerStatus.sourceLabel(
+            sourceID: track.sourceID,
+            localSourceID: model.localSource.id,
+            remoteName: model.sourceName(forSourceID: track.sourceID))
+        let mix = EchoPlayerStatus.mixLabel(
+            autoMixEnabled: model.autoMixEnabled,
+            autoMixSummary: model.autoMixSummary,
+            crossfadeSeconds: model.crossfadeSeconds,
+            gaplessEnabled: model.gaplessEnabled)
+        return EchoPlayerStatus.statusLine([
+            source,
+            EchoPlayerStatus.compactQuality(shownQuality),
+            mix
+        ])
     }
 
     /// 封面页/双栏歌名行：歌名歌手 + 一键收藏星 + 更多菜单。
@@ -1475,7 +2019,7 @@ public struct PlayerView: View {
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
-        .frame(width: width, height: 56)
+        .frame(width: width, height: headerHeight)
     }
 
     /// 歌词/队列页头：小封面（点按回封面）+ 歌名行。
@@ -1492,7 +2036,17 @@ public struct PlayerView: View {
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
-        .frame(width: width, height: coverSide)
+        // 高度只定下限：歌名行带状态行时三行文字比小封面高，
+        // 写死 coverSide 会让文字溢出压到下面的歌词工具栏。
+        .frame(width: width)
+        .frame(minHeight: coverSide)
+    }
+
+    /// 歌名行高度：歌名 + 歌手两行按 56 排；当前歌带状态行时
+    /// 多一行 caption（约 16pt + 间距 2），固定 56 会上下各溢出几 pt，
+    /// 顶到封面、底进「接下来播放」。封面让位按同一高度算。
+    private var headerHeight: CGFloat {
+        playerStatusLine == nil ? 56 : 74
     }
 
     /// 裸 ellipsis 菜单（框40，tint 白 + 深色）：歌词时间调节 /
@@ -1500,6 +2054,10 @@ public struct PlayerView: View {
     private func moreMenu(_ track: Track) -> some View {
         Menu {
             lyricsTimingControls
+            Divider()
+            Button { enterCarMode() } label: {
+                Label("车载模式", systemImage: "car.fill")
+            }
             Divider()
             Button {
                 Task {
@@ -1631,7 +2189,8 @@ public struct PlayerView: View {
             Color.clear.frame(height: metrics.utilityGap)
             controlLayer(offset: 128, showDelay: 0.10, hideDelay: 0,
                          collapsed: collapsed) {
-                bottomBar(lyricsSelected: lyricsSelected,
+                bottomBar(width: width,
+                          lyricsSelected: lyricsSelected,
                           queueSelected: queueSelected,
                           onLyrics: onLyrics, onQueue: onQueue)
                     .frame(height: metrics.utilityHeight)
@@ -1672,16 +2231,36 @@ public struct PlayerView: View {
     }
 
     private func progress(metrics: ControlMetrics) -> some View {
-        let total = max(model.duration, 1)
-        let value = scrubbing ?? seekHold ?? model.position
+        // 时长未知（直播流 / 还没探测出总长）：不画占比、不可拖，
+        // 右端显「--:--」。旧实现用 max(duration, 1) 当总量，一点进度条
+        // 或无障碍调节就把进度落到 0–1 秒，歌直接跳回开头。
+        let shown = EchoPlayerStatus.progressModel(
+            position: scrubbing ?? holdSeekTarget ?? seekHold ?? model.position,
+            duration: model.duration)
+        let known = shown.canScrub
+        let total = shown.total ?? 1
+        let value = shown.elapsed
         return VStack(spacing: 5) {
             EchoSlider(
-                fraction: value / total,
+                fraction: shown.fraction,
                 trackHeight: metrics.trackHeight,
-                onScrub: { scrubbing = $0 * total },
+                onScrub: { ratio in
+                    guard known else { return }
+                    let target = ratio * total
+                    scrubbing = target
+                    // 拖动跨过整秒给一次轻触感（不按像素刷屏）。
+                    let tick = Int(target)
+                    if tick != lastScrubTick {
+                        lastScrubTick = tick
+                        echoSelectionHaptic()
+                    }
+                },
                 onCommit: { ratio in
+                    guard known else { return }
                     let target = ratio * total
                     scrubbing = nil
+                    lastScrubTick = -1
+                    echoHaptic()
                     // seek 确认不回跳：先钉住目标值，等播放器位置追上再放。
                     seekHold = target
                     Task {
@@ -1690,10 +2269,40 @@ public struct PlayerView: View {
                         if seekHold == target { seekHold = nil }
                     }
                     scheduleControlsHide()
+                },
+                onDragChanged: { active in
+                    if active { lastScrubTick = Int(value) } else { lastScrubTick = -1 }
                 })
                 .frame(height: 24)
+                .opacity(known ? 1 : 0.4)
+                .allowsHitTesting(known)
+                .overlay(alignment: .topLeading) {
+                    if let scrubbing, known {
+                        scrubBubble(scrubbing, total: total)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14),
+                           value: scrubbing != nil)
             HStack {
-                Text(clock(value))
+                // 时长未知时没有「剩余」可切，左端只当只读的已播时间。
+                if known {
+                    Button {
+                        showsRemainingTime.toggle()
+                        echoHaptic()
+                    } label: {
+                        Text(EchoPlayerStatus.progressLeftText(
+                            position: value, duration: model.duration,
+                            showsRemaining: showsRemainingTime))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showsRemainingTime
+                                        ? "切换为已播放时间" : "切换为剩余时间")
+                } else {
+                    Text(EchoPlayerStatus.progressLeftText(
+                        position: value, duration: model.duration,
+                        showsRemaining: showsRemainingTime))
+                }
                 Spacer()
                 if model.currentQualityText?.contains("杜比") == true {
                     Text("Dolby Atmos")
@@ -1701,18 +2310,24 @@ public struct PlayerView: View {
                         .foregroundStyle(.white.opacity(0.75))
                     Spacer()
                 }
-                Text("−" + clock(model.duration - value))
+                // 左端已切到剩余时间时右端改显总时长，不再两边重复同一个数。
+                Text(EchoPlayerStatus.progressRightText(
+                    position: value, duration: model.duration,
+                    showsRemaining: showsRemainingTime))
             }
-            .font(.footnote.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.55))
+            .font(.footnote.weight(.medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.72))
         }
         .frame(height: metrics.progressHeight)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("播放进度")
-        .accessibilityValue("\(clock(value)) / \(clock(model.duration))")
+        .accessibilityValue(EchoPlayerStatus.progressAccessibilityValue(
+            position: value, duration: model.duration))
         .accessibilityAdjustableAction { direction in
-            let delta = direction == .increment ? 10.0 : -10.0
-            let target = min(max(model.position + delta, 0), model.duration)
+            guard let target = EchoPlayerStatus.adjustableTarget(
+                position: model.position,
+                delta: direction == .increment ? 10 : -10,
+                duration: model.duration) else { return }
             Task { await model.seek(to: target) }
         }
     }
@@ -1729,14 +2344,8 @@ public struct PlayerView: View {
                 echoHaptic()
                 model.shuffle.toggle()
             }
-            EchoSkipButton(
-                isNext: false, isEnabled: model.hasPrevious,
-                hitSize: min(buttonWidth, height),
-                symbolSize: 28 * glyphScale, tintWhite: true) {
-                echoHaptic()
-                Task { await model.previous() }
-            }
-            .frame(width: buttonWidth, height: height)
+            skipControl(isNext: false, width: buttonWidth, height: height,
+                        glyphScale: glyphScale)
             ZStack {
                 if model.isPreparing || model.isBuffering {
                     ProgressView().tint(.white)
@@ -1754,14 +2363,8 @@ public struct PlayerView: View {
             .accessibilityLabel(model.isPreparing || model.isBuffering
                                 ? "正在加载"
                                 : (model.isPlaying ? "暂停" : "播放"))
-            EchoSkipButton(
-                isNext: true, isEnabled: model.hasNext,
-                hitSize: min(buttonWidth, height),
-                symbolSize: 28 * glyphScale, tintWhite: true) {
-                echoHaptic()
-                Task { await model.next() }
-            }
-            .frame(width: buttonWidth, height: height)
+            skipControl(isNext: true, width: buttonWidth, height: height,
+                        glyphScale: glyphScale)
             transportButton(icon: model.repeatMode == .one ? "repeat.1" : "repeat",
                             label: model.repeatMode == .off ? "循环关"
                                 : model.repeatMode == .all ? "列表循环" : "单曲循环",
@@ -1772,6 +2375,160 @@ public struct PlayerView: View {
                 model.cycleRepeatMode()
             }
         }
+    }
+
+    /// 进度气泡：拖动时在滑块正上方显示目标秒数（滑块到两端时贴边不裁切）。
+    private func scrubBubble(_ target: Double, total: Double) -> some View {
+        let text = showsRemainingTime
+            ? "−" + clock(max(total - target, 0))
+            : clock(target)
+        return GeometryReader { geo in
+            let raw = geo.size.width * CGFloat(min(max(target / total, 0), 1))
+            let half: CGFloat = 30
+            let x = min(max(raw, half), max(half, geo.size.width - half))
+            Text(text)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+                }
+                .fixedSize()
+                .position(x: x, y: -14)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// 上一首/下一首：点按切歌；长按 0.38 秒后进入快退/快进（每步 5 秒），
+    /// 松手一次真正 seek 落定，不触发切歌。
+    private func skipControl(isNext: Bool, width: CGFloat, height: CGFloat,
+                             glyphScale: CGFloat) -> some View {
+        let enabled = isNext ? model.hasNext : model.hasPrevious
+        let canHold = model.currentTrack != nil && model.duration > 0
+        return ZStack {
+            EchoSkipButton(
+                isNext: isNext, isEnabled: enabled,
+                hitSize: min(width, height),
+                symbolSize: 28 * glyphScale, tintWhite: true) {
+                performSkip(isNext: isNext)
+            }
+            if enabled || canHold {
+                // 透明手势层盖在按键上：点按/长按都走自己的判定，
+                // VoiceOver 仍聚焦下层按键。
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                if !skipPressActive {
+                                    beginSkipPress(isNext: isNext, canHold: canHold)
+                                }
+                            }
+                            .onEnded { _ in
+                                endSkipPress(isNext: isNext, canTap: enabled)
+                            })
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: width, height: height)
+        .scaleEffect(skipPressActive && skipPressIsNext == isNext && !reduceMotion
+                     ? 0.9 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12),
+                   value: skipPressActive)
+        .accessibilityAction(named: Text(isNext ? "快进 15 秒" : "快退 15 秒")) {
+            let target = EchoPlayerStatus.clampedSeekTarget(
+                model.position + (isNext ? 15 : -15),
+                duration: model.duration)
+            Task { await model.seek(to: target) }
+        }
+    }
+
+    private func performSkip(isNext: Bool) {
+        echoHaptic()
+        Task { if isNext { await model.next() } else { await model.previous() } }
+    }
+
+    private func beginSkipPress(isNext: Bool, canHold: Bool) {
+        skipPressActive = true
+        skipPressIsNext = isNext
+        skipHoldEngaged = false
+        skipPressTask?.cancel()
+        skipPressTask = nil
+        guard canHold else { return }
+        let trackID = model.currentTrack?.id
+        skipPressTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            guard !Task.isCancelled else { return }
+            skipHoldEngaged = true
+            holdSeekIsNext = isNext
+            var current = EchoPlayerStatus.clampedSeekTarget(
+                model.position, duration: model.duration)
+            holdSeekTarget = current
+            echoHaptic()
+            while !Task.isCancelled {
+                guard model.currentTrack?.id == trackID,
+                      model.duration > 0 else { break }
+                let step = EchoPlayerStatus.holdSeekStep(
+                    from: current, isNext: isNext, duration: model.duration)
+                current = step.target
+                holdSeekTarget = current
+                model.scrubSeek(to: current)
+                if step.atEdge { break }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+        }
+    }
+
+    private func endSkipPress(isNext: Bool, canTap: Bool) {
+        guard skipPressActive else { return }
+        skipPressActive = false
+        skipPressTask?.cancel()
+        skipPressTask = nil
+        guard skipHoldEngaged else {
+            if canTap { performSkip(isNext: isNext) }
+            return
+        }
+        skipHoldEngaged = false
+        let target = holdSeekTarget
+            ?? EchoPlayerStatus.clampedSeekTarget(model.position,
+                                                  duration: model.duration)
+        holdSeekTarget = nil
+        echoHaptic()
+        // 松手钉住目标值，等真实播放位置追上再放，避免进度条回跳。
+        seekHold = target
+        Task {
+            await model.finishScrubSeek(target)
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if seekHold == target { seekHold = nil }
+        }
+        scheduleControlsHide()
+    }
+
+    /// 长按快进/快退浮层：方向 + 目标时间 / 总时长。
+    private func holdSeekBanner(_ target: Double, total: Double) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: holdSeekIsNext ? "forward.fill" : "backward.fill")
+                .font(.system(size: 20, weight: .semibold))
+            Text(holdSeekIsNext ? "快进" : "快退")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+            Text("\(clock(target)) / \(clock(max(total, 0)))")
+                .font(.footnote.weight(.semibold).monospacedDigit())
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityHidden(true)
     }
 
     private func transportButton(icon: String, label: String, size: CGFloat,
@@ -1811,46 +2568,59 @@ public struct PlayerView: View {
         #endif
     }
 
-    /// 底栏：左 AirPlay，右组 歌词 / 睡眠定时 / 均衡器 / 队列。
-    private func bottomBar(lyricsSelected: Bool, queueSelected: Bool,
+    /// 底栏：左 AirPlay，右组 车载 / 歌词 / 睡眠定时 / 均衡器 / 队列。
+    /// 六个 44pt 键在窄屏（控制宽 <340）收紧间距，不挤出屏幕。
+    private func bottomBar(width: CGFloat,
+                           lyricsSelected: Bool, queueSelected: Bool,
                            onLyrics: @escaping () -> Void,
                            onQueue: @escaping () -> Void) -> some View {
-        HStack(spacing: 0) {
+        // 极窄控制宽（<300，如折叠屏窄栏）键边长收到 40，
+        // 六键+间距仍放得下，不裁掉任何入口。
+        let side: CGFloat = width >= 300 ? 44 : 40
+        return HStack(spacing: 0) {
             #if os(iOS) && canImport(AVKit)
             EchoAirPlayButton()
-                .frame(width: 44, height: 44)
+                .frame(width: side, height: 44)
                 .accessibilityLabel("隔空播放")
             #else
-            bottomButton("airplayaudio", "隔空播放", selected: false) {}
+            bottomButton("airplayaudio", "隔空播放", selected: false,
+                         side: side) {}
             #endif
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
+            Spacer(minLength: 4)
+            HStack(spacing: width >= 340 ? 8 : 2) {
+                bottomButton("car.fill", "车载模式", selected: false,
+                             side: side) {
+                    enterCarMode()
+                }
                 bottomButton("quote.bubble", "歌词", selected: lyricsSelected,
-                             action: onLyrics)
+                             side: side, action: onLyrics)
                 bottomButton("moon.zzz", "睡眠定时",
                              selected: model.sleepEndDate != nil
-                                 || model.sleepAfterTrack) {
+                                 || model.sleepAfterTrack,
+                             side: side) {
                     echoHaptic()
                     showSleepTimer = true
                 }
                 bottomButton("slider.vertical.3", "均衡器",
-                             selected: model.eqSettings.enabled) {
+                             selected: model.eqSettings.enabled,
+                             side: side) {
                     echoHaptic()
                     showEQ = true
                 }
                 bottomButton("list.bullet", "待播清单", selected: queueSelected,
-                             action: onQueue)
+                             side: side, action: onQueue)
             }
         }
     }
 
     private func bottomButton(_ icon: String, _ label: String, selected: Bool,
+                              side: CGFloat = 44,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
-                .frame(width: 44, height: 44)
+                .frame(width: side, height: 44)
                 .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(.white.opacity(selected ? 0.16 : 0))
@@ -1911,6 +2681,7 @@ public struct PlayerView: View {
                         let track = entry.track
                         let index = model.queueIndex + 1 + entry.offset
                         QueueRow(model: model, track: track, onNavigate: onNavigate) {
+                            echoHaptic()
                             Task { await model.playQueueIndex(index) }
                         }
                         .listRowInsets(EdgeInsets(top: 7, leading: 0,
@@ -1952,6 +2723,72 @@ public struct PlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    /// 封面页的「接下来播放」：最多 3 首，可拖动重排、编辑态删除，
+    /// 右上角「全部 N 首」进完整待播清单（复用 queuePage 的数据与撤销提示）。
+    private func upNextStrip(rowCount: Int, width: CGFloat) -> some View {
+        let entries = Array(upNextEntries.prefix(rowCount))
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("接下来播放")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.62))
+                Spacer(minLength: 0)
+                Button {
+                    echoHaptic()
+                    openFullQueue()
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("全部 \(upNext.count) 首")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开完整队列，共 \(upNext.count) 首待播")
+            }
+            .frame(height: 26)
+            List {
+                ForEach(entries) { entry in
+                    let track = entry.track
+                    let index = model.queueIndex + 1 + entry.offset
+                    UpNextStripRow(model: model, track: track) {
+                        echoHaptic()
+                        Task { await model.playQueueIndex(index) }
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0,
+                                              bottom: 0, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                .onMove { source, destination in
+                    let base = model.queueIndex + 1
+                    model.moveQueue(from: IndexSet(source.map { $0 + base }),
+                                    to: destination + base)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDisabled(true)
+            .environment(\.editMode, .constant(.active))
+            .frame(height: CGFloat(rowCount) * Self.upNextRowHeight)
+        }
+        .frame(width: width)
+    }
+
+    /// 从封面页「接下来播放」进完整队列（紧凑封面页专属，直接切到队列面板）。
+    private func openFullQueue() {
+        echoHaptic()
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            panelPage = .queue
+        }
+        registerControlsActivity()
+    }
+
     private var upNext: [Track] {
         guard model.queueIndex >= 0,
               model.queueIndex + 1 < model.queue.count else { return [] }
@@ -1986,8 +2823,7 @@ public struct PlayerView: View {
     }
 
     private func clock(_ seconds: Double) -> String {
-        let n = seconds.isFinite ? Int(max(seconds, 0)) : 0
-        return String(format: "%d:%02d", n / 60, n % 60)
+        EchoPlayerStatus.clockText(seconds)
     }
 
     // MARK: 背景取色（封面四象限平均）
@@ -2106,6 +2942,37 @@ private struct FavoriteStarButton: View {
 }
 
 /// 队列行：封面48圆角5、拖拽手柄常显（editMode active）、长按菜单。
+/// 封面页「接下来播放」紧凑行：30pt 小封面 + 歌名 + 时长，行高 44。
+private struct UpNextStripRow: View {
+    @ObservedObject var model: AppModel
+    let track: Track
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                CoverView(model: model, track: track, cornerRadius: 4)
+                    .frame(width: 30, height: 30)
+                Text(track.title)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let duration = echoClock(track.durationSeconds) {
+                    Text(duration)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 44)
+        .accessibilityLabel("\(track.title)，\(track.artist)")
+    }
+}
+
 struct QueueRow: View {
     @ObservedObject var model: AppModel
     let track: Track
@@ -2149,6 +3016,42 @@ struct QueueRow: View {
         .sheet(isPresented: $showInfo) {
             TrackInfoSheet(model: model, track: track)
         }
+    }
+}
+
+/// 播放失败提示 + 重试。封面页/双栏/歌词页共用：
+/// 旧版只有文字、没有重试入口，而且停在歌词页时完全看不到播放失败；
+/// 现在失败时歌词页工具栏下也会出现这条，点「重试」重播当前歌。
+private struct PlaybackErrorBanner: View {
+    @ObservedObject var model: AppModel
+    let message: String
+
+    var body: some View {
+        Button {
+            echoHaptic()
+            model.retryCurrent()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(message)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                Text("重试")
+                    .fontWeight(.semibold)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .padding(.horizontal, EchoSpace.m)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .accessibilityLabel("播放失败：\(message)")
+        .accessibilityHint("点按重新播放")
     }
 }
 
@@ -2203,12 +3106,39 @@ struct LyricsPage: View {
         self.onLyricsFrame = onLyricsFrame
     }
     @State private var browsing = false
+    @State private var showDisplaySettings = false
+    /// 字号/行距倍率（持久化；字号静态+流动都生效，行距静态生效）。
+    @AppStorage(EchoLyricsDisplay.fontScaleKey)
+    private var lyricsFontScale = 1.0
+    @AppStorage(EchoLyricsDisplay.lineSpacingScaleKey)
+    private var lyricsLineSpacingScale = 1.0
     @State private var resumeTask: Task<Void, Never>?
     @State private var seekTarget: Int?
     @State private var seekTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 动态字体：静态歌词列表字号跟系统文字大小走（默认 36pt 为基准，
+    /// 夹在 26–60pt，避免辅助功能超大字号把一行挤成一列）。
+    @ScaledMetric(relativeTo: .largeTitle) private var lyricFontScale: CGFloat = 36
 
-    private var fontSize: CGFloat { isFullscreen ? 40 : 36 }
+    private var fontSize: CGFloat {
+        let base: CGFloat = isFullscreen ? 40 : 36
+        // 先按动态字体夹 26–60，再乘用户倍率并放宽夹取到 18–72，
+        // 否则倍率两端被旧夹取吃掉、滑杆看似没反应。
+        let dynamic = min(60, max(26, base * lyricFontScale / 36))
+        let userScale = CGFloat(
+            EchoLyricsDisplay.clampedFontScale(lyricsFontScale))
+        return min(72, max(18, dynamic * userScale))
+    }
+
+    private var lineSpacingScale: CGFloat {
+        CGFloat(EchoLyricsDisplay.clampedLineSpacingScale(
+            lyricsLineSpacingScale))
+    }
+
+    /// 行内换行行距增量（随行距倍率增减，负值收紧）。
+    private var rowLineSpacing: CGFloat {
+        min(20, max(-6, (lineSpacingScale - 1) * fontSize * 0.35))
+    }
     private var anchorPoint: UnitPoint { UnitPoint(x: 0.5, y: 0.36) }
     private var followAnimation: Animation? {
         reduceMotion ? nil
@@ -2218,6 +3148,15 @@ struct LyricsPage: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
+            // 有歌词可看时停在歌词页照样能知道歌放不了并一键重试；
+            // 没歌词的空态自己在 content 里显示「这首歌放不了」。
+            if let message = model.playbackErrorMessage,
+               lyricsStage.hasDocument
+                   || model.lyrics?.lines.isEmpty == false {
+                PlaybackErrorBanner(model: model, message: message)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
             content
         }
     }
@@ -2245,7 +3184,9 @@ struct LyricsPage: View {
                     onControlsInteract?()
                 }
             }
-            if model.lyrics?.lines.isEmpty == false {
+            // 没有译文（源译文与机翻都没有）时不摆翻译键，
+            // 免得点了没反应；译文到达后按钮自动出现。
+            if model.hasLyricsTranslation {
                 toolbarButton("translate",
                               model.lyricsTranslationEnabled
                                   ? "关闭歌词翻译" : "开启歌词翻译",
@@ -2254,6 +3195,16 @@ struct LyricsPage: View {
                     echoHaptic()
                     onControlsInteract?()
                 }
+            }
+            toolbarButton("textformat.size", "歌词显示设置",
+                          selected: showDisplaySettings) {
+                showDisplaySettings.toggle()
+                echoHaptic()
+                onControlsInteract?()
+            }
+            .popover(isPresented: $showDisplaySettings,
+                     arrowEdge: .top) {
+                lyricsDisplaySettings
             }
             if let onToggleFullscreen {
                 toolbarButton(isFullscreen
@@ -2270,6 +3221,7 @@ struct LyricsPage: View {
         }
         .frame(minHeight: 44)
         .animation(.easeInOut(duration: 0.25), value: controlsVisible)
+        .animation(.easeInOut(duration: 0.2), value: model.hasLyricsTranslation)
     }
 
     private func toolbarButton(_ icon: String, _ label: String, selected: Bool,
@@ -2291,6 +3243,58 @@ struct LyricsPage: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
+    /// 歌词显示设置浮层：字号/行距倍率滑杆（即时生效、持久化），
+    /// 可一键恢复默认。行距作用范围如实写明，不做假开关。
+    private var lyricsDisplaySettings: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("歌词显示")
+                .font(.headline)
+            displaySlider(label: "字号", value: $lyricsFontScale,
+                          range: EchoLyricsDisplay.fontScaleRange)
+            displaySlider(label: "行距", value: $lyricsLineSpacingScale,
+                          range: EchoLyricsDisplay.lineSpacingScaleRange)
+            Text("字号对静态与流动歌词都生效；行距对静态歌词生效，流动歌词行距随字号自动排版。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("恢复默认") {
+                lyricsFontScale = 1
+                lyricsLineSpacingScale = 1
+                echoHaptic()
+                onControlsInteract?()
+            }
+            .disabled(lyricsFontScale == 1
+                      && lyricsLineSpacingScale == 1)
+        }
+        .padding(20)
+        .frame(width: 300)
+        // 浮层是系统材质底：用语义色与强调色，不继承播放页白字白 tint，
+        // 否则浅色浮层上滑杆/文字会白底白字看不见。
+        .foregroundStyle(.primary)
+        .tint(.accentColor)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func displaySlider(label: String,
+                               value: Binding<Double>,
+                               range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .frame(width: 36, alignment: .leading)
+            Slider(value: value, in: range, step: 0.05) {
+                Text(label)
+            }
+            .accessibilityLabel("歌词\(label)倍率")
+            .accessibilityValue(
+                "\(Int((value.wrappedValue * 100).rounded()))%")
+            Text("\(Int((value.wrappedValue * 100).rounded()))%")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .trailing)
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         Group {
@@ -2303,12 +3307,27 @@ struct LyricsPage: View {
                 // 扣掉浮层高度，否则文字与「重新加载」会压到进度条上。
                 Group {
                     if model.isLoadingLyrics && model.lyrics == nil {
-                        VStack(spacing: EchoSpace.l) {
-                            ProgressView().tint(.white)
-                            Text("歌词加载中…")
-                                .foregroundStyle(.white.opacity(0.7))
+                        // 骨架占位：固定行高/行距，歌词到了不跳版。
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach([0.72, 0.5, 0.64, 0.42, 0.58],
+                                    id: \.self) { width in
+                                RoundedRectangle(cornerRadius: 6,
+                                                 style: .continuous)
+                                    .fill(.white.opacity(0.14))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 26)
+                                    .scaleEffect(x: width, anchor: .leading)
+                            }
+                            HStack(spacing: EchoSpace.s) {
+                                ProgressView().tint(.white)
+                                Text("歌词加载中…")
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                            .padding(.top, EchoSpace.s)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, EchoSpace.xl)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .leading)
                     } else if model.currentTrack?.sourceID
                                 == model.localSource.id {
                         stateView(icon: "doc.text", title: "本地歌曲没有歌词",
@@ -2393,7 +3412,8 @@ struct LyricsPage: View {
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading,
-                               spacing: 25 * fontSize / 36) {
+                               spacing: 25 * fontSize / 36
+                                   * lineSpacingScale) {
                         Color.clear.frame(
                             height: synced ? viewport.size.height * 0.36 : 24)
                         ForEach(lines, id: \.offset) { item in
@@ -2409,8 +3429,10 @@ struct LyricsPage: View {
                                 isBrowsing: browsing || !synced,
                                 isSeekTarget: seekTarget == item.offset,
                                 fontSize: fontSize,
+                                lineSpacing: rowLineSpacing,
                                 synced: synced
                             ) {
+                                echoSelectionHaptic()
                                 seekTarget = item.offset
                                 scheduleSeekClear()
                                 browsing = false
@@ -2462,6 +3484,16 @@ struct LyricsPage: View {
                             proxy.scrollTo(active, anchor: anchorPoint)
                         }
                     }
+                }
+                .onChange(of: lyricsFontScale) { _ in
+                    // 字号/行距改动后行高全变，把当前行重新锚回
+                    // 0.36 位置，不让歌词跳到别处（浏览中不打扰）。
+                    guard autoScroll, !browsing, let active else { return }
+                    proxy.scrollTo(active, anchor: anchorPoint)
+                }
+                .onChange(of: lyricsLineSpacingScale) { _ in
+                    guard autoScroll, !browsing, let active else { return }
+                    proxy.scrollTo(active, anchor: anchorPoint)
                 }
                 .onChange(of: autoScroll) { enabled in
                     if enabled, let active {
@@ -2533,6 +3565,7 @@ private struct LyricRowView: View, Equatable {
     let isBrowsing: Bool
     let isSeekTarget: Bool
     let fontSize: CGFloat
+    var lineSpacing: CGFloat = 0
     let synced: Bool
     let seek: () -> Void
 
@@ -2545,7 +3578,9 @@ private struct LyricRowView: View, Equatable {
             && lhs.visualDistance == rhs.visualDistance
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget
-            && lhs.fontSize == rhs.fontSize && lhs.synced == rhs.synced
+            && lhs.fontSize == rhs.fontSize
+            && lhs.lineSpacing == rhs.lineSpacing
+            && lhs.synced == rhs.synced
     }
 
     /// 透明与模糊在 6 行外已到极限，远行变化不重绘。
@@ -2582,6 +3617,7 @@ private struct LyricRowView: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             Text(text.isEmpty ? "♪" : text)
             .font(.system(size: fontSize, weight: .bold))
+            .lineSpacing(lineSpacing)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2602,6 +3638,7 @@ private struct LyricRowView: View, Equatable {
             if let translation, !translation.isEmpty {
                 Text(translation)
                     .font(.system(size: fontSize * 0.55, weight: .medium))
+                    .lineSpacing(lineSpacing * 0.55)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

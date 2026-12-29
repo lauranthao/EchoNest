@@ -19,7 +19,13 @@ public protocol AudioPlaybackEngine: AnyObject, Sendable {
     /// 按实际结果回写状态，不假装已暂停。
     @discardableResult func pause() -> Bool
     @discardableResult func resume() -> Bool
+    /// 柔和停止：交叉淡化开启且正在播放时保留旧歌，等下一次
+    /// play 接续淡出（过渡切歌用）。用户停止/失败清理必须用
+    /// `stopImmediately()`，否则旧歌不会停。
     func stop()
+    /// 立刻停止所有声音（包括交叉淡化中的旧播放器），并清掉
+    /// 待生效的淡入/过渡状态。
+    func stopImmediately()
     func seek(to seconds: Double) async
     var currentTime: Double { get }
     var duration: Double { get }
@@ -30,6 +36,8 @@ public protocol AudioPlaybackEngine: AnyObject, Sendable {
 }
 
 public extension AudioPlaybackEngine {
+    /// 测试替身/简单引擎默认退化为 stop()。
+    func stopImmediately() { stop() }
     func play(url: URL, headers: [String: String], token: String,
               startAt: Double) async throws {
         try await play(url: url)
@@ -97,6 +105,14 @@ public actor PlaybackCoordinator: Player {
         self.audioCache = audioCache
     }
 
+    /// 清掉云盘整首下载的临时文件。
+    private func discardTempDownload() {
+        if let old = tempDownloadURL {
+            try? FileManager.default.removeItem(at: old)
+            tempDownloadURL = nil
+        }
+    }
+
     /// 只更新源表，播放状态/引擎不动。
     public func updateSources(_ newSources: [any MusicSource]) {
         sources = Dictionary(newSources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -110,10 +126,7 @@ public actor PlaybackCoordinator: Player {
         resumeAfterInterruption = false
         stateMachine.force(.preparing(trackID: track.id))
         await engine.stop()
-        if let old = tempDownloadURL {
-            try? FileManager.default.removeItem(at: old)
-            tempDownloadURL = nil
-        }
+        discardTempDownload()
         guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
@@ -156,7 +169,10 @@ public actor PlaybackCoordinator: Player {
         } catch {
             // 已被新一次播放/stop 取代：不碰引擎（那是新歌的），直接抛。
             guard activeAttempt == attempt else { throw error }
-            await engine.stop()
+            // 失败必须硬停：交叉淡化开着时 stop() 会把旧歌留在后台
+            // 一直播，界面却已经显示失败。
+            await engine.stopImmediately()
+            discardTempDownload()
             let failure: PlaybackFailure
             if error is CancellationError {
                 failure = .cancelled
@@ -308,6 +324,10 @@ public actor PlaybackCoordinator: Player {
     public func markFinished(trackID: String, token: String) async {
         guard currentTrackID == trackID, currentToken == token else { return }
         resumeAfterInterruption = false
+        // 防止重复结束回调，也避免已播完的歌继续被当作当前曲目。
+        currentTrackID = nil
+        currentToken = nil
+        discardTempDownload()
         stateMachine.force(.idle)
     }
 
@@ -315,7 +335,10 @@ public actor PlaybackCoordinator: Player {
         guard currentTrackID == trackID, currentToken == token else { return }
         resumeAfterInterruption = false
         activeAttempt = UUID()
-        await engine.stop()
+        currentTrackID = nil
+        currentToken = nil
+        await engine.stopImmediately()
+        discardTempDownload()
         stateMachine.force(.failed(trackID: trackID, reason: .invalidAudioResponse))
     }
 
@@ -324,11 +347,8 @@ public actor PlaybackCoordinator: Player {
         currentTrackID = nil
         currentToken = nil
         resumeAfterInterruption = false
-        await engine.stop()
-        if let old = tempDownloadURL {
-            try? FileManager.default.removeItem(at: old)
-            tempDownloadURL = nil
-        }
+        await engine.stopImmediately()
+        discardTempDownload()
         stateMachine.force(.idle)
     }
 
@@ -344,7 +364,8 @@ public actor PlaybackCoordinator: Player {
             currentTrackID = nil
             currentToken = nil
             stateMachine.force(.failed(trackID: trackID, reason: .cancelled))
-            await engine.stop()
+            await engine.stopImmediately()
+            discardTempDownload()
         default:
             resumeAfterInterruption = false
         }

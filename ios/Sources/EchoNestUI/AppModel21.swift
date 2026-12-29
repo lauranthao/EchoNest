@@ -3,9 +3,6 @@ import PlaybackCore
 #if canImport(AVFoundation)
 import AVFoundation
 #endif
-#if canImport(WidgetKit)
-import WidgetKit
-#endif
 
 extension AppModel {
     /// 结束当前听歌统计事件并落盘（切歌/播完/停止时）。
@@ -16,15 +13,31 @@ extension AppModel {
         statsRevision += 1
     }
 
-    // 睡眠定时
+    // 睡眠定时：到点前最后 30 秒渐弱音量，不突然停。
+    // Apple Music 走系统播放器、音量不受控，只能到点暂停。
     public func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel(); sleepTask = nil; sleepAfterTrack = false
+        engine?.setOutputVolume(1)
         guard let minutes, minutes > 0 else { sleepEndDate = nil; return }
-        sleepEndDate = Date().addingTimeInterval(Double(minutes) * 60)
+        let total = Double(minutes) * 60
+        sleepEndDate = Date().addingTimeInterval(total)
         sleepTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+            let fadeSeconds = min(30, total)
+            try? await Task.sleep(
+                nanoseconds: UInt64((total - fadeSeconds) * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
+            // 渐弱：每 0.5 秒降一档，等功率曲线，降到 0 再暂停。
+            let steps = max(1, Int(fadeSeconds * 2))
+            for i in 1...steps {
+                if Task.isCancelled { return }
+                let t = Double(i) / Double(steps)
+                self.engine?.setOutputVolume(Float(cos(t * .pi / 2)))
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard !Task.isCancelled else { return }
             if self.isPlaying { await self.toggle() }
+            // 暂停后还原音量，下次手动播放不静音。
+            self.engine?.setOutputVolume(1)
             self.sleepEndDate = nil
         }
     }
@@ -89,7 +102,6 @@ extension AppModel {
             crossfadeTriggeredFor = track.id
             Task { await next() }
         }
-        publishWidgetState()
     }
 
     public func nextTrackPreview() -> Track? {
@@ -101,22 +113,6 @@ extension AppModel {
     private func preloadNext(_ track: Track) async {
         await prepareNextTrack(track)
     }
-    // 小组件数据（App Group；自签剥权限时读不到，只显示占位）
-    public func publishWidgetState() {
-        // tick 每 0.25 秒调一次：内容没变不写 defaults、不刷小组件，
-        // 不然 WidgetCenter 每秒被刷四次，系统和 app 一起卡。
-        let state = "\(currentTrack?.title ?? "")|\(currentTrack?.artist ?? "")|\(isPlaying)"
-        guard state != lastWidgetState else { return }
-        lastWidgetState = state
-        let defaults = UserDefaults(suiteName: "group.com.haostudio.echonest")
-        defaults?.set(currentTrack?.title ?? "", forKey: "echonest.widget.title")
-        defaults?.set(currentTrack?.artist ?? "", forKey: "echonest.widget.artist")
-        defaults?.set(isPlaying, forKey: "echonest.widget.isPlaying")
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")
-        #endif
-    }
-
     // 文件夹浏览：本地相对路径建树
     public struct FolderNode: Identifiable {
         public var id: String { path }
@@ -473,31 +469,68 @@ extension AppModel {
     public func importM3U(text: String) -> [Track] {
         let entries = M3UPlaylist.parse(text)
         var matched: [Track] = []
+        var seen = Set<String>()
         for entry in entries {
             if let hit = allSongs.first(where: {
                 $0.sourceTrackID == entry.path
                     || ($0.title == entry.title && (entry.artist.isEmpty || $0.artist == entry.artist))
-            }) { matched.append(hit) }
+            }), seen.insert(hit.id).inserted {
+                // 同一首在 m3u 里重复出现只保留一次。
+                matched.append(hit)
+            }
         }
         return matched
     }
 
     // 备份/恢复
     public func makeBackup() -> BackupData {
-        BackupData(favorites: favorites, recent: recent,
-                   playlists: [BackupPlaylist(name: "我喜欢", tracks: favorites)],
-                   settings: ["accent": themeAccent.rawValue,
-                              "crossfade": String(crossfadeSeconds),
-                              "eq": eqSettings.presetName])
+        var settings: [String: String] = [
+            "accent": themeAccent.rawValue,
+            "crossfade": String(crossfadeSeconds),
+            "eq": eqSettings.presetName,
+            "gapless": gaplessEnabled ? "1" : "0",
+            "autoMix": autoMixEnabled ? "1" : "0"
+        ]
+        if let data = try? JSONEncoder().encode(eqSettings),
+           let json = String(data: data, encoding: .utf8) {
+            settings["eqSettings"] = json
+        }
+        return BackupData(favorites: favorites, recent: recent,
+                          playlists: [BackupPlaylist(name: "我喜欢", tracks: favorites)],
+                          settings: settings)
     }
     public func restoreBackup(_ backup: BackupData) {
-        favorites = backup.favorites
-        recent = backup.recent
+        // 去重（同一首只留一次）并限量（最近播放与平时一致，最多 50 首），
+        // 手改过或重复导出合并的备份不会把列表撑爆。
+        favorites = Self.dedupedTracks(backup.favorites)
+        recent = Array(Self.dedupedTracks(backup.recent).prefix(50))
         Self.saveTracks(favorites, "echonest.favorites")
         Self.saveTracks(recent, "echonest.recent")
         if let accent = backup.settings["accent"],
            let value = ThemeAccent(rawValue: accent) { themeAccent = value }
-        importNotice = "备份已恢复：收藏 \(backup.favorites.count) 首"
+        if let raw = backup.settings["crossfade"], let value = Double(raw),
+           value.isFinite {
+            // 与设置页可选范围一致，防止坏文件写入离谱秒数。
+            crossfadeSeconds = min(max(value, 0), 12)
+        }
+        if let json = backup.settings["eqSettings"],
+           let data = json.data(using: .utf8),
+           let restored = try? JSONDecoder().decode(EQSettings.self, from: data) {
+            eqSettings = restored
+        } else if let name = backup.settings["eq"],
+                  // 旧备份只有预设名：按名字还原内置预设。
+                  let preset = EQSettings.preset(named: name) {
+            eqSettings = preset
+        }
+        if let raw = backup.settings["gapless"] { gaplessEnabled = raw == "1" }
+        if let raw = backup.settings["autoMix"] { autoMixEnabled = raw == "1" }
+        importNotice = "备份已恢复：收藏 \(favorites.count) 首、最近播放 \(recent.count) 首"
+    }
+
+    /// 按曲目 id 去重，保留第一次出现的顺序。
+    static func dedupedTracks(_ tracks: [Track]) -> [Track] {
+        var seen = Set<String>()
+        return tracks.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
     }
 
     // 批量编辑本地标签
@@ -516,8 +549,9 @@ extension AppModel {
         downloadedTracks.reduce(0) { sum, track in
             let url = LocalMusicSource.libraryDirectory
                 .appendingPathComponent(track.sourceTrackID)
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-            return sum + (size ?? 0)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            return sum + size
         }
     }
 }

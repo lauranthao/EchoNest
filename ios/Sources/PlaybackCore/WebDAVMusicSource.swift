@@ -344,6 +344,8 @@ public actor WebDAVMusicSource: CloudMusicSource {
         while true {
             var digestRetried = false
             while true {
+                // 已取消（如用户离开页面、切了账号）：别再发下一次请求/重试。
+                try Task.checkCancellation()
                 var req = URLRequest(url: url)
                 req.httpMethod = method
                 req.timeoutInterval = 20
@@ -354,7 +356,15 @@ public actor WebDAVMusicSource: CloudMusicSource {
                     req.setValue(auth, forHTTPHeaderField: "Authorization")
                 }
                 req.httpBody = body
-                let (data, response) = try await session.data(for: req)
+                let data: Data
+                let response: URLResponse
+                do {
+                    (data, response) = try await session.data(for: req)
+                } catch let error as URLError where error.code == .cancelled {
+                    // URLSession 把任务取消包成 URLError(.cancelled)，
+                    // 统一成 CancellationError，上层才不会把它当网络失败弹错。
+                    throw CancellationError()
+                }
                 guard let http = response as? HTTPURLResponse else {
                     throw MusicSourceError.serverUnavailable
                 }
@@ -437,6 +447,9 @@ public actor WebDAVMusicSource: CloudMusicSource {
         xml.delegate = parser
         _ = xml.parse()
         var entries: [WebDAVEntry] = []
+        // 只收 selfPath 这一层的直接子项：有的服务器无视 Depth:1 把整棵子树
+        // 都吐回来，不过滤会把孙目录/深层文件当成本层条目显示甚至重复入队。
+        let dirPrefix = selfPath.isEmpty || selfPath.hasSuffix("/") ? selfPath : selfPath + "/"
         for item in parser.items {
             var href = item.href.removingPercentEncoding ?? item.href
             if let range = href.range(of: "://") {
@@ -445,7 +458,11 @@ public actor WebDAVMusicSource: CloudMusicSource {
             }
             guard href.hasPrefix(basePath) else { continue }
             let relative = String(href.dropFirst(basePath.count))
-            if relative == selfPath || relative.isEmpty { continue }
+            if relative == selfPath || relative == dirPrefix || relative.isEmpty { continue }
+            guard dirPrefix.isEmpty || relative.hasPrefix(dirPrefix) else { continue }
+            var tail = dirPrefix.isEmpty ? relative : String(relative.dropFirst(dirPrefix.count))
+            if tail.hasSuffix("/") { tail.removeLast() }
+            guard !tail.isEmpty, !tail.contains("/") else { continue }
             let name = item.displayName.isEmpty
                 ? ((relative as NSString).lastPathComponent) : item.displayName
             entries.append(WebDAVEntry(

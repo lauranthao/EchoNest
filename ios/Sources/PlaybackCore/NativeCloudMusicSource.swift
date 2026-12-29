@@ -1049,6 +1049,10 @@ public actor NativeCloudMusicSource: CloudMusicSource {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
+        } catch {
+            // 超时 / DNS / 连接被拒等传输层错误统一归为「连不上」，
+            // 与其他网络源的 send 一致，界面按 serverUnavailable 给中文提示。
+            throw MusicSourceError.serverUnavailable
         }
         guard let http = response as? HTTPURLResponse else {
             throw MusicSourceError.malformedResponse

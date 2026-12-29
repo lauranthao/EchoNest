@@ -211,7 +211,8 @@ public actor FeiniuMusicSource: ServerMusicSource {
         let probe = try await list("track/list", size: 1)
         guard probe.total > 0 else { return [] }
         let size = min(100, max(1, limit))
-        let pages = max(1, probe.total / size)
+        // 向上取整：最后一页不足 size 时也要算进可选页数，否则永远随机不到尾部。
+        let pages = max(1, (probe.total + size - 1) / size)
         let page = Int.random(in: 1...pages)
         let result = try await list("track/list", page: page, size: size)
         return result.items.compactMap { track(from: $0) }.shuffled()

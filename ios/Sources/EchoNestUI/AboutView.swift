@@ -20,11 +20,20 @@ enum UpdateSource {
 
 enum UpdateCheckResult: Equatable {
     case upToDate(latestTag: String)
-    case updateAvailable(tag: String, pageURL: URL?)
+    case updateAvailable(tag: String, notes: String?, pageURL: URL?, downloadURL: URL?)
     case unavailable(reason: String)
 }
 
 enum UpdateChecker {
+    /// 「自动检测更新」开关的持久化键（设置/关于页共用，默认开）。
+    static let autoCheckDefaultsKey = "echonest.autoCheckUpdate"
+
+    /// 启动时是否自动查更新。没设过默认开；关了只影响启动自动查，
+    /// 关于页手动「检查更新」不受影响。
+    static var autoCheckEnabled: Bool {
+        UserDefaults.standard.object(forKey: autoCheckDefaultsKey) as? Bool ?? true
+    }
+
     /// 从标签里抽版本号数字，如 "v0.1.0-build15" -> [0, 1, 0, 14]。
     static func versionNumbers(in text: String) -> [Int] {
         var numbers: [Int] = []
@@ -52,18 +61,25 @@ enum UpdateChecker {
         return false
     }
 
-    static func evaluate(tag: String, pageURL: URL?,
+    static func evaluate(tag: String, notes: String? = nil, pageURL: URL?,
+                         downloadURL: URL? = nil,
                          currentVersion: String, currentBuild: String) -> UpdateCheckResult {
         let latest = versionNumbers(in: tag)
-        let current = versionNumbers(in: currentVersion) + versionNumbers(in: currentBuild)
-        guard !current.isEmpty else {
+        let version = versionNumbers(in: currentVersion)
+        // 版本号本身读不到（"未知"）就如实说无法判断；不能只拿 build 号
+        // 拼进比较数组，否则 build 65 会被当成主版本 65，永远报「已是最新」。
+        guard !version.isEmpty else {
             return .unavailable(reason: "当前版本未知，无法判断是否有新版本。")
         }
+        let current = version + versionNumbers(in: currentBuild)
         guard !latest.isEmpty else {
             return .unavailable(reason: "公开源最新标签「\(tag)」里没有可识别的版本号。")
         }
+        // 按版本号+build 号逐段比：分支构建 build 高于发行版时不提示，
+        // 不会把发行版误报成降级更新。
         return isNewer(latest: latest, than: current)
-            ? .updateAvailable(tag: tag, pageURL: pageURL)
+            ? .updateAvailable(tag: tag, notes: notes, pageURL: pageURL,
+                               downloadURL: downloadURL)
             : .upToDate(latestTag: tag)
     }
 
@@ -88,7 +104,14 @@ enum UpdateChecker {
                 return .unavailable(reason: "更新源返回内容无法识别。")
             }
             let page = (json["html_url"] as? String).flatMap(URL.init(string:))
-            return evaluate(tag: tag, pageURL: page,
+            let notes = (json["body"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let assets = json["assets"] as? [[String: Any]] ?? []
+            let download = assets.first {
+                ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true
+            }.flatMap { ($0["browser_download_url"] as? String).flatMap(URL.init(string:)) }
+            return evaluate(tag: tag, notes: notes?.isEmpty == true ? nil : notes,
+                            pageURL: page, downloadURL: download,
                             currentVersion: currentVersion, currentBuild: currentBuild)
         } catch {
             return .unavailable(reason: "检测失败：\(error.localizedDescription)")
@@ -97,6 +120,67 @@ enum UpdateChecker {
 }
 
 #if canImport(SwiftUI)
+/// 检查更新段：关于页与设置关于子页共用。手动点才查，结果人话显示，
+/// 有新版给版本号+更新说明+下载/发行页链接。
+struct UpdateCheckSection: View {
+    @AppStorage(UpdateChecker.autoCheckDefaultsKey)
+    private var autoCheckUpdate = true
+    @State private var checking = false
+    @State private var status: String?
+    @State private var notes: String?
+    @State private var pageURL: URL?
+    @State private var downloadURL: URL?
+    var body: some View {
+        Section("更新") {
+            Toggle(isOn: $autoCheckUpdate) {
+                Label("自动检测更新", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Text("打开后启动时自动查一次，有新版才提示；关了启动不查，手动点「检查更新」照样能查。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Button {
+                checking = true
+                status = nil; notes = nil; pageURL = nil; downloadURL = nil
+                Task {
+                    let result = await UpdateChecker.check(
+                        currentVersion: AboutView.currentVersion,
+                        currentBuild: AboutView.currentBuild)
+                    switch result {
+                    case .upToDate(let tag):
+                        status = "已是最新，公开源最新为 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
+                    case .updateAvailable(let tag, let body, let page, let download):
+                        status = "有新版本 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
+                        notes = body
+                        pageURL = page ?? UpdateSource.releasesPageURL
+                        downloadURL = download
+                    case .unavailable(let reason):
+                        status = reason
+                    }
+                    checking = false
+                }
+            } label: {
+                HStack {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                    if checking { Spacer(); ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(checking)
+            if let status {
+                Text(status).font(.footnote).foregroundStyle(.secondary)
+            }
+            if let notes {
+                Text(notes).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(12)
+            }
+            if let downloadURL {
+                Link("下载新版本", destination: downloadURL)
+            }
+            if let pageURL {
+                Link("打开发行页", destination: pageURL)
+            }
+        }
+    }
+}
+
 struct AboutView: View {
     // 读不到就如实说未知，不写死回退版本冒充当前版（会误报/漏报更新）。
     static var currentVersion: String {
@@ -108,25 +192,41 @@ struct AboutView: View {
             .flatMap { $0.isEmpty ? nil : $0 } ?? "未知"
     }
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 6) {
-                    AppLogoView(size: 88)
-                    Text("EchoNest").font(.title2.bold())
-                    Text("版本 \(Self.currentVersion) build \(Self.currentBuild)")
-                        .font(.footnote).foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    AppLogoView(size: 92)
+                        .shadow(color: EchoTheme.shadow(scheme), radius: 14, y: 6)
+                    Text("EchoNest").font(.echoRoundedTitle)
+                    Text("v\(Self.currentVersion) (\(Self.currentBuild))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
                     Text("发行人 HAo Studio")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 10)
             }
             Section("链接") {
-                Link("官网", destination: URL(string: "https://lauranthao.github.io/EchoNest/")!)
-                Link("开源地址 GitHub", destination: URL(string: "https://github.com/lauranthao/EchoNest")!)
-                Link("反馈问题 Issue", destination: URL(string: "https://github.com/lauranthao/EchoNest/issues")!)
-                Link("更新日志 Releases", destination: URL(string: "https://github.com/lauranthao/EchoNest/releases")!)
+                linkRow("官网", icon: "globe",
+                        url: "https://lauranthao.github.io/EchoNest/")
+                linkRow("开源地址 GitHub", icon: "chevron.left.forwardslash.chevron.right",
+                        url: "https://github.com/lauranthao/EchoNest")
+                linkRow("反馈问题 Issue", icon: "exclamationmark.bubble",
+                        url: "https://github.com/lauranthao/EchoNest/issues")
+                linkRow("更新日志 Releases", icon: "sparkles",
+                        url: "https://github.com/lauranthao/EchoNest/releases")
+            }
+            UpdateCheckSection()
+            Section("版本说明") {
+                Text("本版本不包含桌面与锁屏小组件（相关源码保留在仓库 ios/Widget/，自签构建未启用 App Group 与小组件扩展），所以设置和桌面都看不到小组件入口。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("鸣谢") {
                 Text("感谢开源社区与公开协议：Subsonic / OpenSubsonic、WebDAV，以及 Navidrome、Jellyfin、Nextcloud 等项目提供的服务器与协议文档。EchoNest 与上述项目无隶属关系。")
@@ -144,8 +244,37 @@ struct AboutView: View {
                     .font(.footnote)
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 链接行：彩色图标块 + 标题 + 系统外链箭头。
+    private func linkRow(_ title: String, icon: String, url: String) -> some View {
+        HStack(spacing: EchoSpace.m) {
+            EchoGlyphTile(systemName: icon, tint: linkTint(icon))
+            if let url = URL(string: url) {
+                Link(title, destination: url)
+                    .foregroundStyle(.primary)
+            } else {
+                Text(title)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func linkTint(_ icon: String) -> Color {
+        switch icon {
+        case "globe": return Color(red: 0.20, green: 0.56, blue: 0.92)
+        case "exclamationmark.bubble": return Color(red: 0.97, green: 0.64, blue: 0.16)
+        case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
+        default: return Color(red: 0.25, green: 0.28, blue: 0.34)
+        }
     }
 }
 #endif

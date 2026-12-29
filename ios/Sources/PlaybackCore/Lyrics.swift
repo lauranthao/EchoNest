@@ -47,7 +47,15 @@ public struct Lyrics: Codable, Equatable, Sendable {
         self.isSynced = isSynced
         self.rawText = rawText
         self.translatedRawText = translatedRawText
-        self.lines = isSynced ? lines.sorted { $0.time < $1.time } : lines
+        // 同一时间戳的行（如原文+译文/多人对唱）保持文件里的先后顺序：
+        // Swift 的 sort 不保证稳定，用原始下标做二次键。
+        self.lines = isSynced
+            ? lines.enumerated()
+                .sorted { $0.element.time != $1.element.time
+                    ? $0.element.time < $1.element.time
+                    : $0.offset < $1.offset }
+                .map(\.element)
+            : lines
     }
 
     /// 补上原文（解析入口统一走这里，逐字时间不丢）。
@@ -184,17 +192,24 @@ public enum LyricsParser {
     /// Parses `mm:ss`, `mm:ss.xx`, `mm:ss.xxx` or `hh:mm:ss.xx`.
     /// Returns nil for anything else, including metadata tags.
     static func parseTimestamp(_ tag: Substring) -> Double? {
-        let parts = tag.split(separator: ":", omittingEmptySubsequences: false)
+        // 容忍标签里的空格（`[ 00:12.00 ]`）；所有段都必须是数字，
+        // `[length:03:45]` 这类元数据标签因首段不是数字而不会被当成时间戳。
+        let parts = tag.trimmingCharacters(in: .whitespaces)
+            .split(separator: ":", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
         guard parts.count == 2 || parts.count == 3 else { return nil }
 
         var total = 0.0
         for (index, part) in parts.enumerated() {
             let isLast = index == parts.count - 1
             if isLast {
-                guard let seconds = Double(part), seconds >= 0, seconds < 60 else { return nil }
+                guard !part.isEmpty, part.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }),
+                      let seconds = Double(part), seconds.isFinite,
+                      seconds >= 0, seconds < 60 else { return nil }
                 total += seconds
             } else {
-                guard let value = Int(part), value >= 0 else { return nil }
+                guard !part.isEmpty, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
+                      let value = Int(part), value >= 0 else { return nil }
                 total = total * 60 + Double(value) * 60
             }
         }

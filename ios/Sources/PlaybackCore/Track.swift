@@ -54,9 +54,24 @@ public struct Track: Codable, Equatable, Identifiable, Sendable {
     /// 也能读出来，不整批收藏/队列一起丢。
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        let decodedID = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
         sourceID = try c.decodeIfPresent(String.self, forKey: .sourceID) ?? "local"
-        sourceTrackID = try c.decodeIfPresent(String.self, forKey: .sourceTrackID) ?? id
+        let decodedSourceTrackID = try c.decodeIfPresent(
+            String.self, forKey: .sourceTrackID) ?? ""
+        // 旧/损坏存档缺 id 时不能留空串：空 id 会让所有这类歌在列表里
+        // 撞成同一个 Identifiable 身份、收藏/队列互相串。按来源键重建，
+        // 两边都缺才退随机 id。
+        if !decodedID.isEmpty {
+            id = decodedID
+            sourceTrackID = decodedSourceTrackID.isEmpty ? decodedID : decodedSourceTrackID
+        } else if !decodedSourceTrackID.isEmpty {
+            id = "\(sourceID):\(decodedSourceTrackID)"
+            sourceTrackID = decodedSourceTrackID
+        } else {
+            let generated = UUID().uuidString
+            id = generated
+            sourceTrackID = generated
+        }
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? "未知歌曲"
         artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? "未知艺术家"
         album = try c.decodeIfPresent(String.self, forKey: .album)
@@ -110,10 +125,12 @@ public enum FilenameTrackParser {
     public static func parse(_ base: String,
                              fallbackArtist: String) -> (title: String, artist: String) {
         var name = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 去掉曲目号前缀：01. / 01、 / 01_ / 01 -
+        // 去掉曲目号前缀：01. / 01、 / 01_ / 01 - / 01- / 01 –
+        // 之前漏了横线形态，「01 - 歌名」会把曲目号当成歌手。
         if let range = name.range(
-            of: #"^\d{1,3}\s*[.、_]\s*"#, options: .regularExpression) {
-            name = String(name[range.upperBound...])
+            of: #"^\d{1,3}\s*[.、_\-–—]\s*"#, options: .regularExpression) {
+            let stripped = String(name[range.upperBound...])
+            if !stripped.isEmpty { name = stripped }
         }
         for separator in [" - ", " – ", " — ", "-", "–", "—"] {
             let parts = name.components(separatedBy: separator)
@@ -124,6 +141,8 @@ public enum FilenameTrackParser {
             guard !left.isEmpty, !right.isEmpty, left.count <= 60 else {
                 continue
             }
+            // 纯数字的左边（年份、曲目号）不是歌手名，宁可不拆。
+            if left.allSatisfy({ $0.isNumber || $0.isWhitespace }) { continue }
             if looksLikeTitle(left), !looksLikeTitle(right),
                right.count <= 30 {
                 return (title: left, artist: right)

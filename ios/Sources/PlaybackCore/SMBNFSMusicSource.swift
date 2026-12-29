@@ -1240,6 +1240,8 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
     private var treeID: UInt32 = 0
     private var messageID: UInt64 = 0
     private var readChunk: Int = 65536
+    /// 服务器已授予、尚未用完的 credit 数（SMB2 序列窗口）。初始 1（协商前）。
+    private var credits: Int = 1
     private(set) var dialect: UInt16 = 0
     private(set) var isGuestSession = false
 
@@ -1336,7 +1338,17 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
     }
 
     private func fullPath(_ relative: String) throws -> String {
-        joinedSharePath(config.rootPath, try normalizedSharePath(relative))
+        joinedSharePath(config.rootPath, try smbRelativePath(relative))
+    }
+
+    /// SMB 同时接受 "/" 与 "\" 作分隔符；normalizedSharePath 只按 "/" 拆，
+    /// 含反斜杠的 "..\\x" 会绕过检查跳出 rootPath，这里再按 "\" 校验一遍。
+    private func smbRelativePath(_ path: String) throws -> String {
+        let normalized = try normalizedSharePath(path)
+        if normalized.components(separatedBy: "\\").contains("..") {
+            throw NetworkShareError.invalidConfiguration("路径不能包含 ..：\(path)")
+        }
+        return normalized
     }
 
     // MARK: 连接建立
@@ -1362,6 +1374,7 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
         socket = nil
         sessionID = 0
         treeID = 0
+        credits = 1
     }
 
     private func negotiateLocked() throws {
@@ -1549,7 +1562,7 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
     }
 
     private func listLocked(path: String) throws -> [NetworkShareEntry] {
-        let relative = try normalizedSharePath(path)
+        let relative = try smbRelativePath(path)
         let full = joinedSharePath(config.rootPath, relative)
         let handle = try openLocked(path: full, directory: true)
         var entries: [NetworkShareEntry] = []
@@ -1649,7 +1662,10 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
             }
             var offset: Int64 = 0
             while offset < handle.size {
-                let wanted = Int(min(Int64(readChunk), handle.size - offset))
+                // 单次 READ 受读块大小与可用 credit 双重限制（2.1 下每个 credit
+                // 最多覆盖 64 KiB 载荷），否则服务器会拒绝多 credit 请求。
+                let creditCap = dialect == 0x0202 ? readChunk : max(1, credits) * 65536
+                let wanted = Int(min(Int64(min(readChunk, creditCap)), handle.size - offset))
                 var body = Data()
                 body.appendLE16(49)            // StructureSize
                 body.append(0)                 // Padding
@@ -1662,7 +1678,8 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
                 body.appendLE32(0)             // RemainingBytes
                 body.appendLE16(0)             // ReadChannelInfoOffset
                 body.appendLE16(0)             // ReadChannelInfoLength
-                let response = try requestLocked(.read, body: body, operation: "读取 \(path)")
+                let response = try requestLocked(.read, body: body, operation: "读取 \(path)",
+                                                 creditLength: wanted)
                 if response.status == 0xC000_0011 { break }  // STATUS_END_OF_FILE
                 try checkStatus(response.status, operation: "读取", path: path)
                 let reader = ByteReader(bytes: response.body)
@@ -1698,13 +1715,26 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
 
     // MARK: 报文收发
 
+    /// creditLength：本次请求按协议参与计费的载荷长度（READ 的 Length）；
+    /// nil 时按整包长度算。
     private func requestLocked(_ command: Command, body: Data,
-                               operation: String) throws -> Response {
+                               operation: String,
+                               creditLength: Int? = nil) throws -> Response {
         guard let socket else { throw NetworkShareError.connectionLost }
+        // SMB 2.0.2 该字段保留必须为 0；2.1 多 credit 规则：每 64 KiB 计 1，
+        // 即 1 + (Length - 1) / 65536。否则 >64 KiB 的 READ 会被服务器
+        // 以 STATUS_INVALID_PARAMETER 拒绝。
+        let payloadLength = creditLength ?? (64 + body.count)
+        let charge: UInt16
+        if dialect == 0x0202 {
+            charge = 0
+        } else {
+            charge = UInt16(clamping: 1 + max(0, payloadLength - 1) / 65536)
+        }
         var packet = Data()
         packet.append(contentsOf: [0xFE, 0x53, 0x4D, 0x42])  // "\xFESMB"
         packet.appendLE16(64)                  // StructureSize
-        packet.appendLE16(1)                   // CreditCharge
+        packet.appendLE16(charge)              // CreditCharge
         packet.appendLE32(0)                   // Status / ChannelSequence
         packet.appendLE16(command.rawValue)
         packet.appendLE16(64)                  // CreditRequest
@@ -1741,6 +1771,9 @@ private final class SMB2Client: NetworkShareClient, @unchecked Sendable {
             let reader = ByteReader(bytes: bytes)
             let status = try reader.le32(at: 8)
             if status == 0x0000_0103 { continue }  // STATUS_PENDING
+            // 最终响应里服务器授予的 credit；更新可用额度供后续多 credit READ 使用。
+            let granted = Int(try reader.le16(at: 14))
+            credits = max(1, credits - Int(charge) + granted)
             let responseCommand = try reader.le16(at: 12)
             guard responseCommand == command.rawValue else {
                 throw NetworkShareError.protocolError(
@@ -2247,7 +2280,9 @@ private final class NFSClient: NetworkShareClient, @unchecked Sendable {
         var args = XDRWriter()
         args.u32(program)
         args.u32(version)
-        args.u32(config.useTCP ? 6 : 17)       // IPPROTO_TCP / UDP
+        // 必须按本次尝试的传输（useTCP）查端口，不能用 config.useTCP：
+        // 换传输重试时若还按原传输查，会拿到另一种协议的端口去连，必然失败。
+        args.u32(useTCP ? 6 : 17)              // IPPROTO_TCP / UDP
         args.u32(0)
         var reader = try portmap.call(
             program: 100000, version: 2, procedure: 3,
@@ -2255,7 +2290,7 @@ private final class NFSClient: NetworkShareClient, @unchecked Sendable {
         let port = try reader.xdrU32()
         guard port > 0, port <= 65535 else {
             throw NetworkShareError.rpcError(
-                "portmap 未登记 \(name)（\(config.useTCP ? "TCP" : "UDP")）："
+                "portmap 未登记 \(name)（\(useTCP ? "TCP" : "UDP")）："
                 + "服务可能未开启，或只支持 NFSv4")
         }
         return Int(port)
