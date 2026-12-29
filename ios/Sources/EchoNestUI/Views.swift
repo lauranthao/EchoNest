@@ -195,9 +195,11 @@ public struct RootView: View {
     @State private var showPlayer = false
     @State private var showSettings = false
     @State private var showOnboarding = false
+    @State private var updateAlert: (tag: String, notes: String?, url: URL)?
     @AppStorage("echonest.theme") private var theme = "system"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @Namespace private var playerNamespace
     public init() {}
 
@@ -294,6 +296,22 @@ public struct RootView: View {
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
+        .alert("有新版本", isPresented: Binding(
+            get: { updateAlert != nil },
+            set: { if !$0 { updateAlert = nil } })) {
+            if let updateAlert {
+                Button("打开下载页") {
+                    openURL(updateAlert.url)
+                    self.updateAlert = nil
+                }
+            }
+            Button("稍后", role: .cancel) { updateAlert = nil }
+        } message: {
+            if let updateAlert {
+                Text(updateAlert.notes.map { "\(updateAlert.tag)\n\(String($0.prefix(300)))" }
+                     ?? updateAlert.tag)
+            }
+        }
         .task(id: model.importNotice) {
             guard let notice = model.importNotice else { return }
             let seconds: UInt64 = (notice.contains("失败")
@@ -319,6 +337,13 @@ public struct RootView: View {
             await model.autoRefreshIfNeeded()
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
                 showOnboarding = true
+            }
+            // 启动自动查一次更新：有新版才提示，无新版/查不到不打扰。
+            if !showOnboarding,
+               case .updateAvailable(let tag, let notes, let page, let download)
+                = await UpdateChecker.check(currentVersion: AboutView.currentVersion,
+                                            currentBuild: AboutView.currentBuild) {
+                updateAlert = (tag, notes, download ?? page ?? UpdateSource.releasesPageURL)
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -465,71 +490,97 @@ public struct RootView: View {
     }
 }
 
-/// 首次打开：选本地文件夹或连接服务器。
+/// 首次打开的多页欢迎：滑动介绍真实功能，最后一页选本地导入或连接服务器。
+/// 看过（onboardingDone）不再自动弹；设置→关于可重新查看。
 struct OnboardingView: View {
     @ObservedObject var model: AppModel
     @Binding var showSettings: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
+    @State private var page = 0
     @Environment(\.colorScheme) private var scheme
+
+    private struct Page {
+        let icon: String
+        let title: String
+        let text: String
+    }
+    private let pages: [Page] = [
+        Page(icon: "music.note.house.fill", title: "欢迎使用 EchoNest",
+             text: "你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。"),
+        Page(icon: "folder.fill", title: "本地导入",
+             text: "导入手机里的歌曲或整个文件夹，支持常见无损与有损格式；封面和歌词会自动补齐，补不到的也可以自己改。"),
+        Page(icon: "server.rack", title: "服务器与云盘",
+             text: "连接你自己的 Navidrome、Jellyfin 等音乐服务器，或 WebDAV 等云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。"),
+        Page(icon: "apple.logo", title: "Apple Music 与歌词音质",
+             text: "授权后可播放你 Apple Music 资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。"),
+    ]
+
     var body: some View {
         ZStack {
             EchoPageBackdrop()
-            VStack(spacing: 24) {
-                Spacer()
-                // 品牌光晕：主题色柔光 + 细圆环 + 投影，替代单个悬空图标。
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14))
-                        .frame(width: 164, height: 164)
-                        .blur(radius: 6)
-                    Circle()
-                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
-                        .frame(width: 140, height: 140)
-                    AppLogoView(size: 96)
-                        .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+            VStack(spacing: 16) {
+                HStack {
+                    Spacer()
+                    if page < pages.count {
+                        Button("跳过") { finish() }
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(minHeight: 44)
+                    }
                 }
-                .accessibilityHidden(true)
-                Text("EchoNest").font(.system(size: 34, weight: .bold, design: .rounded))
-                Text("你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。")
-                    .font(.subheadline)
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 36)
-                VStack(spacing: 12) {
-                    Button {
-                        model.onboardingDone = true
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                            showSettings = true
+                .padding(.horizontal, 24)
+                TabView(selection: $page) {
+                    ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
+                        VStack(spacing: 24) {
+                            Spacer()
+                            ZStack {
+                                Circle()
+                                    .fill(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14))
+                                    .frame(width: 164, height: 164)
+                                    .blur(radius: 6)
+                                Circle()
+                                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                                    .frame(width: 140, height: 140)
+                                if index == 0 {
+                                    AppLogoView(size: 96)
+                                        .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+                                } else {
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 56, weight: .semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .accessibilityHidden(true)
+                            Text(item.title)
+                                .font(.system(size: 30, weight: .bold, design: .rounded))
+                                .multilineTextAlignment(.center)
+                            Text(item.text)
+                                .font(.subheadline)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 36)
+                            Spacer()
                         }
+                        .tag(index)
+                    }
+                    startPage.tag(pages.count)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .always))
+                if page < pages.count {
+                    Button {
+                        withAnimation { page += 1 }
                     } label: {
-                        Label("连接音乐服务器", systemImage: "server.rack")
+                        Text(page == pages.count - 1 ? "开始设置" : "下一页")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 50)
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                    Button {
-                        importing = true
-                    } label: {
-                        Label("导入本地歌曲或文件夹", systemImage: "folder")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    Button("先逛逛") {
-                        model.onboardingDone = true
-                        dismiss()
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 32)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 32)
-                .padding(.top, EchoSpace.xs)
-                Spacer()
             }
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity)
@@ -542,6 +593,56 @@ struct OnboardingView: View {
                 await model.importLocal(urls)
             }
         }
+    }
+
+    private var startPage: some View {
+        VStack(spacing: 24) {
+            Spacer()
+            AppLogoView(size: 96)
+                .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+            Text("开始使用")
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+            Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 36)
+            VStack(spacing: 12) {
+                Button {
+                    model.onboardingDone = true
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        showSettings = true
+                    }
+                } label: {
+                    Label("连接音乐服务器", systemImage: "server.rack")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                Button {
+                    importing = true
+                } label: {
+                    Label("导入本地歌曲或文件夹", systemImage: "folder")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                Button("先逛逛") { finish() }
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 32)
+            Spacer()
+        }
+    }
+
+    private func finish() {
+        model.onboardingDone = true
+        dismiss()
     }
 }
 
@@ -6694,9 +6795,7 @@ struct StorageSettingsView: View {
 
 struct AboutSettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var checkingUpdate = false
-    @State private var updateStatus: String?
-    @State private var updatePageURL: URL?
+    @State private var showWelcome = false
     var body: some View {
         Form {
             Section {
@@ -6712,47 +6811,21 @@ struct AboutSettingsView: View {
                     }
                 }
             }
-            Section("更新") {
+            UpdateCheckSection()
+            Section("欢迎页") {
                 Button {
-                    checkingUpdate = true
-                    updateStatus = nil
-                    updatePageURL = nil
-                    Task {
-                        let result = await UpdateChecker.check(
-                            currentVersion: AboutView.currentVersion,
-                            currentBuild: AboutView.currentBuild)
-                        switch result {
-                        case .upToDate(let tag):
-                            updateStatus = "已是最新，公开源最新为 \(tag)。"
-                        case .updateAvailable(let tag, let pageURL):
-                            updateStatus = "有新版本 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
-                            updatePageURL = pageURL ?? UpdateSource.releasesPageURL
-                        case .unavailable(let reason):
-                            updateStatus = reason
-                        }
-                        checkingUpdate = false
-                    }
+                    showWelcome = true
                 } label: {
-                    HStack {
-                        Label("检测更新", systemImage: "arrow.triangle.2.circlepath")
-                        if checkingUpdate {
-                            Spacer()
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(checkingUpdate)
-                if let updateStatus {
-                    Text(updateStatus).font(.footnote).foregroundStyle(.secondary)
-                }
-                if let updatePageURL {
-                    Link("打开下载页", destination: updatePageURL)
+                    Label("重新查看欢迎页", systemImage: "hand.wave")
                 }
             }
         }
         .echoFormBackdrop()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showWelcome) {
+            OnboardingView(model: model, showSettings: .constant(false))
+        }
     }
 }
 

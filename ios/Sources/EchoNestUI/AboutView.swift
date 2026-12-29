@@ -20,7 +20,7 @@ enum UpdateSource {
 
 enum UpdateCheckResult: Equatable {
     case upToDate(latestTag: String)
-    case updateAvailable(tag: String, pageURL: URL?)
+    case updateAvailable(tag: String, notes: String?, pageURL: URL?, downloadURL: URL?)
     case unavailable(reason: String)
 }
 
@@ -52,7 +52,8 @@ enum UpdateChecker {
         return false
     }
 
-    static func evaluate(tag: String, pageURL: URL?,
+    static func evaluate(tag: String, notes: String? = nil, pageURL: URL?,
+                         downloadURL: URL? = nil,
                          currentVersion: String, currentBuild: String) -> UpdateCheckResult {
         let latest = versionNumbers(in: tag)
         let version = versionNumbers(in: currentVersion)
@@ -65,8 +66,11 @@ enum UpdateChecker {
         guard !latest.isEmpty else {
             return .unavailable(reason: "公开源最新标签「\(tag)」里没有可识别的版本号。")
         }
+        // 按版本号+build 号逐段比：分支构建 build 高于发行版时不提示，
+        // 不会把发行版误报成降级更新。
         return isNewer(latest: latest, than: current)
-            ? .updateAvailable(tag: tag, pageURL: pageURL)
+            ? .updateAvailable(tag: tag, notes: notes, pageURL: pageURL,
+                               downloadURL: downloadURL)
             : .upToDate(latestTag: tag)
     }
 
@@ -91,7 +95,14 @@ enum UpdateChecker {
                 return .unavailable(reason: "更新源返回内容无法识别。")
             }
             let page = (json["html_url"] as? String).flatMap(URL.init(string:))
-            return evaluate(tag: tag, pageURL: page,
+            let notes = (json["body"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let assets = json["assets"] as? [[String: Any]] ?? []
+            let download = assets.first {
+                ($0["name"] as? String)?.lowercased().hasSuffix(".ipa") == true
+            }.flatMap { ($0["browser_download_url"] as? String).flatMap(URL.init(string:)) }
+            return evaluate(tag: tag, notes: notes?.isEmpty == true ? nil : notes,
+                            pageURL: page, downloadURL: download,
                             currentVersion: currentVersion, currentBuild: currentBuild)
         } catch {
             return .unavailable(reason: "检测失败：\(error.localizedDescription)")
@@ -100,6 +111,60 @@ enum UpdateChecker {
 }
 
 #if canImport(SwiftUI)
+/// 检查更新段：关于页与设置关于子页共用。手动点才查，结果人话显示，
+/// 有新版给版本号+更新说明+下载/发行页链接。
+struct UpdateCheckSection: View {
+    @State private var checking = false
+    @State private var status: String?
+    @State private var notes: String?
+    @State private var pageURL: URL?
+    @State private var downloadURL: URL?
+    var body: some View {
+        Section("更新") {
+            Button {
+                checking = true
+                status = nil; notes = nil; pageURL = nil; downloadURL = nil
+                Task {
+                    let result = await UpdateChecker.check(
+                        currentVersion: AboutView.currentVersion,
+                        currentBuild: AboutView.currentBuild)
+                    switch result {
+                    case .upToDate(let tag):
+                        status = "已是最新，公开源最新为 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
+                    case .updateAvailable(let tag, let body, let page, let download):
+                        status = "有新版本 \(tag)，当前 \(AboutView.currentVersion) build \(AboutView.currentBuild)。"
+                        notes = body
+                        pageURL = page ?? UpdateSource.releasesPageURL
+                        downloadURL = download
+                    case .unavailable(let reason):
+                        status = reason
+                    }
+                    checking = false
+                }
+            } label: {
+                HStack {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                    if checking { Spacer(); ProgressView().controlSize(.small) }
+                }
+            }
+            .disabled(checking)
+            if let status {
+                Text(status).font(.footnote).foregroundStyle(.secondary)
+            }
+            if let notes {
+                Text(notes).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(12)
+            }
+            if let downloadURL {
+                Link("下载新版本", destination: downloadURL)
+            }
+            if let pageURL {
+                Link("打开发行页", destination: pageURL)
+            }
+        }
+    }
+}
+
 struct AboutView: View {
     // 读不到就如实说未知，不写死回退版本冒充当前版（会误报/漏报更新）。
     static var currentVersion: String {
@@ -142,6 +207,7 @@ struct AboutView: View {
                 linkRow("更新日志 Releases", icon: "sparkles",
                         url: "https://github.com/lauranthao/EchoNest/releases")
             }
+            UpdateCheckSection()
             Section("版本说明") {
                 Text("本版本不包含桌面与锁屏小组件（相关源码保留在仓库 ios/Widget/，自签构建未启用 App Group 与小组件扩展），所以设置和桌面都看不到小组件入口。")
                     .font(.footnote).foregroundStyle(.secondary)
