@@ -278,12 +278,13 @@ struct BatchEditView: View {
 
 struct DownloadsManageView: View {
     @ObservedObject var model: AppModel
+    @State private var downloadedBytes: Int64 = 0
     var body: some View {
         Form {
             Section("已下载") {
                 LabeledContent("歌曲", value: "\(model.downloadedTracks.count) 首")
                 LabeledContent("占用", value: ByteCountFormatter.string(
-                    fromByteCount: model.downloadedBytes, countStyle: .file))
+                    fromByteCount: downloadedBytes, countStyle: .file))
                 ForEach(model.downloadedTracks) { track in
                     HStack {
                         VStack(alignment: .leading) {
@@ -293,7 +294,13 @@ struct DownloadsManageView: View {
                         Spacer()
                         Button(role: .destructive) {
                             Task { await model.deleteLocal(track) }
-                        } label: { Image(systemName: "trash") }
+                        } label: {
+                            Image(systemName: "trash")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("删除下载 \(track.title)")
                     }
                 }
             }
@@ -303,6 +310,8 @@ struct DownloadsManageView: View {
                     HStack {
                         Text("正在下载：\(active.title)").lineLimit(1); Spacer()
                         Button("取消") { model.cancelQueuedDownload(active) }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                 }
                 if model.downloadQueueTracks.isEmpty && model.activeDownloadTrack == nil {
@@ -312,11 +321,16 @@ struct DownloadsManageView: View {
                     HStack {
                         Text(track.title).lineLimit(1); Spacer()
                         Button("取消") { model.cancelQueuedDownload(track) }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                 }
             }
         }
         .navigationTitle("离线下载").navigationBarTitleDisplayMode(.inline)
+        .task(id: model.downloadedTracks.map(\.id).joined(separator: "|")) {
+            downloadedBytes = model.downloadedBytes
+        }
     }
 }
 

@@ -421,25 +421,28 @@ struct OnboardingView: View {
                     }
                 } label: {
                     Label("连接音乐服务器", systemImage: "server.rack")
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 Button {
                     importing = true
                 } label: {
                     Label("导入本地歌曲或文件夹", systemImage: "folder")
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
                 Button("先逛逛") {
                     model.onboardingDone = true
                     dismiss()
                 }
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 32)
             Spacer()
         }
+        .frame(maxWidth: 480)
+        .frame(maxWidth: .infinity)
         .localImportPicker(isPresented: $importing) { urls in
             Task {
                 model.onboardingDone = true
@@ -1401,6 +1404,7 @@ struct EmptyState: View {
                 .multilineTextAlignment(.center)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
+                    .frame(minWidth: 120, minHeight: 44)
                     .buttonStyle(.borderedProminent)
                     .padding(.top, EchoSpace.s)
             }
@@ -2168,6 +2172,9 @@ struct LibraryView: View {
                 Button { importing = true } label: {
                     Label("导入", systemImage: "plus")
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
             ForEach(Array(model.localTracks.prefix(10))) { track in
@@ -2721,6 +2728,9 @@ struct SongsListView: View {
                 } label: {
                     Label(sort.rawValue, systemImage: "arrow.up.arrow.down")
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -2763,6 +2773,7 @@ struct FavoritesView: View {
                 Text("歌手").tag(2)
             }
             .pickerStyle(.segmented)
+            .frame(minHeight: 44)
             .padding(.horizontal, EchoSpace.l)
             .padding(.vertical, EchoSpace.m)
             switch segment {
@@ -2773,7 +2784,7 @@ struct FavoritesView: View {
                         .frame(maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150),
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220),
                                                      spacing: EchoSpace.l)],
                                   spacing: EchoSpace.xl) {
                             ForEach(model.favoriteAlbums) { album in
@@ -2804,13 +2815,14 @@ struct FavoritesView: View {
                         NavigationLink(value: EchoDestination.artist(artist)) {
                             HStack(spacing: EchoSpace.m) {
                                 ArtistCoverView(model: model, artist: artist,
-                                                cornerRadius: 24)
-                                    .frame(width: 48, height: 48)
+                                                cornerRadius: 28)
+                                    .frame(width: 56, height: 56)
                                 Text(artist.name).lineLimit(1)
                                 Spacer()
                                 Image(systemName: "star.fill")
                                     .font(.caption).foregroundStyle(.yellow)
                             }
+                            .frame(minHeight: 56)
                         }
                         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
                     }
@@ -2823,6 +2835,31 @@ struct FavoritesView: View {
                         .frame(maxHeight: .infinity)
                 } else {
                     List {
+                        Section {
+                            HStack(spacing: EchoSpace.m) {
+                                Button {
+                                    Task {
+                                        if let first = model.favorites.first {
+                                            await model.play(first, in: model.favorites)
+                                        }
+                                    }
+                                } label: {
+                                    Label("播放全部", systemImage: "play.fill")
+                                        .frame(maxWidth: .infinity, minHeight: 48)
+                                        .detailGlass(in: Capsule())
+                                }
+                                Button {
+                                    Task { await model.playShuffled(model.favorites) }
+                                } label: {
+                                    Label("随机播放", systemImage: "shuffle")
+                                        .frame(maxWidth: .infinity, minHeight: 48)
+                                        .detailGlass(in: Capsule())
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.body.weight(.semibold))
+                            .listRowSeparator(.hidden)
+                        }
                         ForEach(model.favorites) { track in
                             TrackRow(model: model, track: track,
                                      isCurrent: track.id == model.currentTrack?.id) {
@@ -2854,28 +2891,58 @@ struct FavoritesView: View {
 struct DownloadsView: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        List {
-            ForEach(model.downloadedTracks) { track in
-                TrackRow(model: model, track: track,
-                         isCurrent: track.id == model.currentTrack?.id) {
-                    Task { await model.play(track, in: model.downloadedTracks) }
-                }
-                .swipeActions(edge: .trailing) {
-                    Button(role: .destructive) {
-                        Task { await model.deleteLocal(track) }
-                    } label: { Label("删除下载", systemImage: "trash") }
-                }
-            }
-        }
-        .listStyle(.plain)
-        .navigationTitle("已下载")
-        .navigationBarTitleDisplayMode(.large)
-        .overlay {
-            if model.downloadedTracks.isEmpty {
+        let tracks = model.downloadedTracks
+        return Group {
+            if tracks.isEmpty {
                 EmptyState(icon: "arrow.down.circle", title: "还没有下载",
                            message: "长按歌曲或专辑点下载，离线也能听")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    Section {
+                        HStack(spacing: EchoSpace.m) {
+                            Button {
+                                Task {
+                                    if let first = tracks.first {
+                                        await model.play(first, in: tracks)
+                                    }
+                                }
+                            } label: {
+                                Label("播放全部", systemImage: "play.fill")
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .detailGlass(in: Capsule())
+                            }
+                            Button {
+                                Task { await model.playShuffled(tracks) }
+                            } label: {
+                                Label("随机播放", systemImage: "shuffle")
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .detailGlass(in: Capsule())
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.body.weight(.semibold))
+                        .listRowSeparator(.hidden)
+                    } header: {
+                        Text("\(tracks.count) 首 · 离线可听")
+                    }
+                    ForEach(tracks) { track in
+                        TrackRow(model: model, track: track,
+                                 isCurrent: track.id == model.currentTrack?.id) {
+                            Task { await model.play(track, in: tracks) }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Task { await model.deleteLocal(track) }
+                            } label: { Label("删除下载", systemImage: "trash") }
+                        }
+                    }
+                }
+                .listStyle(.plain)
             }
         }
+        .navigationTitle("已下载")
+        .navigationBarTitleDisplayMode(.large)
     }
 }
 
@@ -3054,8 +3121,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .lineLimit(2)
                 }
             }
             .padding(.top, 8)
@@ -3133,9 +3199,11 @@ struct DetailRefreshBanner: View {
             Spacer(minLength: 8)
             Button("重试", action: retry)
                 .font(.footnote.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 4)
         .background(.ultraThinMaterial,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
@@ -3177,6 +3245,7 @@ struct DetailSectionHeader<Destination: View>: View {
             }
             Spacer(minLength: 0)
         }
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 }
@@ -3630,6 +3699,7 @@ struct ArtistDetailView: View {
                     Text(artist.name).font(.echoDetailTitle)
                     if let biography {
                         Text(biography).font(.body).foregroundStyle(.primary)
+                        .textSelection(.enabled)
                     } else {
                         Text("服务器没有提供这个歌手的简介。")
                             .foregroundStyle(.secondary)
@@ -3841,6 +3911,7 @@ struct AlbumDetailView: View {
                     .clipShape(Circle())
                     Text(album.artist).font(.subheadline).lineLimit(1)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(DetailPressButtonStyle())
@@ -4155,6 +4226,7 @@ struct PlaylistDetailView: View {
                         playlist, name: newName.trimmingCharacters(in: .whitespaces))
                 }
             }
+            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .confirmationDialog("删除这个歌单？", isPresented: $confirmingDelete,
                             titleVisibility: .visible) {
@@ -4279,6 +4351,8 @@ struct PlaylistDetailView: View {
                         Spacer()
                         Button("清空") { filter = "" }
                             .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .padding(.top, 20)
                     .listRowSeparator(.hidden)
@@ -4367,7 +4441,9 @@ struct PlaylistDetailView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
-        .environment(\.editMode, .constant(editing ? .active : .inactive))
+        .environment(\.editMode, .constant(editing && sort == .original
+            && filter.trimmingCharacters(in: .whitespaces).isEmpty
+            ? .active : .inactive))
         .refreshable { await load(force: true) }
     }
 
@@ -4714,6 +4790,7 @@ struct SearchView: View {
                                               bottom: 4, trailing: EchoSpace.l))
                 if model.isSearching {
                     HStack { ProgressView(); Text("搜索中…") }
+                        .frame(minHeight: 44)
                 }
                 if scope == .all, let topResult {
                     Section("最佳结果") { topResultRow(topResult) }
@@ -4737,7 +4814,9 @@ struct SearchView: View {
                                 .font(.largeTitle).foregroundStyle(.secondary)
                             Text(model.errorMessage ?? "没搜到「\(trimmed)」")
                                 .font(.headline)
+                                .multilineTextAlignment(.center)
                             Button("重试") { Task { await runSearch() } }
+                                .frame(minWidth: 88, minHeight: 44)
                                 .buttonStyle(.bordered)
                         }
                         .frame(maxWidth: .infinity)
@@ -4775,9 +4854,14 @@ struct SearchView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(scope == item ? .white : .primary)
                             .padding(.horizontal, EchoSpace.l)
-                            .frame(height: 34)
-                            .background(scope == item ? Color.accentColor
-                                        : Color.primary.opacity(0.06), in: Capsule())
+                            .frame(height: 44)
+                            .background {
+                                Capsule()
+                                    .fill(scope == item ? Color.accentColor
+                                          : Color.primary.opacity(0.06))
+                                    .frame(height: 34)
+                            }
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(scope == item ? [.isSelected] : [])
@@ -4809,6 +4893,7 @@ struct SearchView: View {
                             Image(systemName: "arrow.up.left")
                                 .font(.caption).foregroundStyle(.tertiary)
                         }
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -4826,6 +4911,8 @@ struct SearchView: View {
                     Button("清空") { confirmingClearHistory = true }
                         .font(.caption.weight(.semibold))
                         .textCase(nil)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -4895,6 +4982,9 @@ struct SearchView: View {
                 if scope == .all && model.searchArtists.count > 5 {
                     Button("查看全部歌手") { scope = .artists }
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             } header: { Text("歌手") }
         }
@@ -4923,6 +5013,9 @@ struct SearchView: View {
                 if scope == .all && model.searchAlbums.count > 5 {
                     Button("查看全部专辑") { scope = .albums }
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             } header: { Text("专辑") }
         }
@@ -4951,6 +5044,9 @@ struct SearchView: View {
                 if scope == .all && model.searchPlaylists.count > 5 {
                     Button("查看全部歌单") { scope = .playlists }
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             } header: { Text("歌单") }
         }
@@ -4984,6 +5080,9 @@ struct SearchView: View {
                 if scope == .all && model.searchResults.count > 5 {
                     Button("查看全部歌曲") { scope = .songs }
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             } header: { Text("歌曲") }
         }

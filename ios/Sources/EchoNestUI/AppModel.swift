@@ -121,14 +121,22 @@ public final class AppModel: ObservableObject {
     /// 主页货架（getAlbumList2 recent/frequent + getStarred2，Jellyfin 对应查询）。
     @Published public var recentlyPlayedAlbums: [Album] = []
     @Published public private(set) var frequentAlbums: [Album] = []
-    @Published public private(set) var starredAlbums: [Album] = []
-    @Published public private(set) var starredArtists: [Artist] = []
+    @Published public private(set) var starredAlbums: [Album] = [] {
+        didSet { cachedFavoriteAlbums = nil }
+    }
+    @Published public private(set) var starredArtists: [Artist] = [] {
+        didSet { cachedFavoriteArtists = nil }
+    }
     /// 曲库刷新失败提示（主页横幅+重试），成功刷新后清空。
     @Published public private(set) var libraryError: String?
     @Published public private(set) var isLoadingLyrics = false
     /// 专辑/歌手星标（本地记录 + 服务器 star 同步，刷新时与服务器对齐）。
-    @Published public private(set) var favoriteAlbumIDs: Set<String> = []
-    @Published public private(set) var favoriteArtistIDs: Set<String> = []
+    @Published public private(set) var favoriteAlbumIDs: Set<String> = [] {
+        didSet { cachedFavoriteAlbums = nil }
+    }
+    @Published public private(set) var favoriteArtistIDs: Set<String> = [] {
+        didSet { cachedFavoriteArtists = nil }
+    }
     /// 离线模式：只显示/播放本地与已下载内容。
     @Published public var offlineMode: Bool {
         didSet { UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey) }
@@ -272,6 +280,9 @@ public final class AppModel: ObservableObject {
     private var cachedAllAlbums: [Album]?
     private var cachedAllArtists: [Artist]?
     private var cachedAllSongs: [Track]?
+    private var cachedDownloadedTracks: [Track]?
+    private var cachedFavoriteAlbums: [Album]?
+    private var cachedFavoriteArtists: [Artist]?
     /// 高频货架缓存：输入（服务器 frequent / 最近播放 / 收藏）没变就
     /// 返回同一份，播放进度每 0.25 秒重渲染不重排，货架不乱跳。
     private var cachedFrequentShelf: [Album]?
@@ -280,6 +291,9 @@ public final class AppModel: ObservableObject {
         cachedAllAlbums = nil
         cachedAllArtists = nil
         cachedAllSongs = nil
+        cachedDownloadedTracks = nil
+        cachedFavoriteAlbums = nil
+        cachedFavoriteArtists = nil
     }
     @Published public private(set) var queue: [Track] = []
     @Published public private(set) var queueIndex: Int = -1
@@ -2769,7 +2783,12 @@ extension AppModel {
 
     /// 已下载到本地的歌曲（Downloads 目录 + 下载映射命中的本地文件）。
     public var downloadedTracks: [Track] {
-        localTracks.filter { $0.sourceTrackID.hasPrefix("Downloads/") }
+        if let cachedDownloadedTracks { return cachedDownloadedTracks }
+        let value = localTracks.filter {
+            $0.sourceTrackID.hasPrefix("Downloads/")
+        }
+        cachedDownloadedTracks = value
+        return value
     }
 
     /// 全部歌曲（本地 + 云盘 + 随机推荐 + 收藏 + 最近，去重）。
@@ -2785,15 +2804,23 @@ extension AppModel {
 
     /// 收藏专辑：服务器星标 + 本地星标记录命中的专辑。
     public var favoriteAlbums: [Album] {
+        if let cachedFavoriteAlbums { return cachedFavoriteAlbums }
         var seen = Set<String>()
-        return (starredAlbums + allAlbums.filter { favoriteAlbumIDs.contains($0.id) })
+        let value = (starredAlbums
+            + allAlbums.filter { favoriteAlbumIDs.contains($0.id) })
             .filter { seen.insert($0.id).inserted }
+        cachedFavoriteAlbums = value
+        return value
     }
 
     public var favoriteArtists: [Artist] {
+        if let cachedFavoriteArtists { return cachedFavoriteArtists }
         var seen = Set<String>()
-        return (starredArtists + allArtists.filter { favoriteArtistIDs.contains($0.id) })
+        let value = (starredArtists
+            + allArtists.filter { favoriteArtistIDs.contains($0.id) })
             .filter { seen.insert($0.id).inserted }
+        cachedFavoriteArtists = value
+        return value
     }
 
     /// 最近播放专辑（服务器 recent 货架为空时按最近播放歌曲派生）。
