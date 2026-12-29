@@ -53,6 +53,7 @@ struct SleepTimerView: View {
             Section {
                 if let end = model.sleepEndDate {
                     Text("将在 \(end, style: .time) 停止播放")
+                    LabeledContent("剩余") { Text(end, style: .relative) }
                 } else if model.sleepAfterTrack {
                     Text("当前歌曲播完后停止")
                 } else {
@@ -249,6 +250,8 @@ struct BatchEditView: View {
                             tracks: tracks,
                             artist: artist.isEmpty ? nil : artist,
                             album: album.isEmpty ? nil : album)
+                        // 应用完成后的曲目 id 可能因标签变化而变化，旧选择作废。
+                        selected.removeAll()
                     }
                 }
                 .disabled(selected.isEmpty || (artist.isEmpty && album.isEmpty))
@@ -523,16 +526,18 @@ struct MatchSongView: View {
         Form {
             Section("这首歌") {
                 TextField("歌名", text: $title)
+                    .submitLabel(.search)
+                    .onSubmit { if canSearch { search() } }
                 TextField("歌手", text: $artist)
+                    .submitLabel(.search)
+                    .onSubmit { if canSearch { search() } }
                 if let matched = model.matchedMetadata(for: track) {
                     Text("已匹配：\(matched.candidate.artist) - \(matched.candidate.title)"
                          + (matched.auto ? "（自动）" : "（手动）"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button(searching ? "搜索中…" : "搜索匹配") { search() }
-                    .disabled(searching
-                              || title.trimmingCharacters(in: .whitespaces).isEmpty
-                              || artist.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!canSearch)
                 Text("自动匹配多源查找（iTunes、Deezer、MusicBrainz、LRCLIB），判定同歌才套；手动点候选按你选的套，封面、歌词、专辑一起补。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let message { Text(message).foregroundStyle(.secondary) }
@@ -594,7 +599,14 @@ struct MatchSongView: View {
         .task { if candidates.isEmpty { search() } }
     }
 
+    private var canSearch: Bool {
+        !searching
+            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func search() {
+        guard canSearch || searching else { return }
         searching = true; message = nil
         let queryTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let queryArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
