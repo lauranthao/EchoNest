@@ -94,8 +94,18 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             try await playDirect(url: url, headers: headers, token: token, startAt: startAt)
         } catch let error as AudioPlaybackEngineError {
             if case .itemFailed = error {
+                // 下载嗅探真实格式：能直放的改对扩展名播；直放还失败
+                // 就强制转码再试一次，不直接报错给用户。
                 let local = try await AudioTranscoder.transcode(url: url, headers: headers)
-                try await playDirect(url: local, headers: [:], token: token, startAt: startAt)
+                do {
+                    try await playDirect(url: local, headers: [:], token: token, startAt: startAt)
+                } catch let retryError as AudioPlaybackEngineError {
+                    guard case .itemFailed = retryError else { throw retryError }
+                    let transcoded = try await AudioTranscoder.transcode(
+                        url: url, headers: headers, forceTranscode: true)
+                    try await playDirect(url: transcoded, headers: [:],
+                                         token: token, startAt: startAt)
+                }
             } else { throw error }
         }
     }

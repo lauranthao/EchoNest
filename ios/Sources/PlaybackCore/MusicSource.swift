@@ -4,6 +4,8 @@ public enum MusicSourceError: Error, Equatable, Sendable {
     case unsupportedTrack
     /// 系统播放器解不了的格式（ogg/opus/ape/wma 等），带格式名报人话。
     case unsupportedFormat(String)
+    /// 播放/转码失败，已是人话说明（含真实原因），界面直接显示。
+    case playbackFailed(String)
     case invalidServerURL
     case unauthorized
     case forbidden
