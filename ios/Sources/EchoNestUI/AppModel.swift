@@ -214,6 +214,7 @@ public final class AppModel: ObservableObject {
         }
         let lines = lyrics.lines.map(\.text)
         let fingerprint = lines.joined(separator: "\n")
+            + "|" + (lyrics.translatedRawText ?? "")
         if fingerprint == translationFingerprint,
            !translatedLyricLines.isEmpty {
             lyricsStage.applyTranslations(
@@ -221,14 +222,41 @@ public final class AppModel: ObservableObject {
             return
         }
         translationFingerprint = fingerprint
-        translatedLyricLines = [:]
+        // 源自带译文先上（网易云 tlyric / QQ trans），不用等机器翻译。
+        let native = LyricsTranslator.nativeMap(for: lyrics)
+        translatedLyricLines = native
+        if !native.isEmpty {
+            lyricsStage.applyTranslations(native, enabled: true)
+        }
+        let missing = lines.filter {
+            native[$0.trimmingCharacters(
+                in: .whitespacesAndNewlines)] == nil
+        }
+        guard LyricsTranslator.needsTranslation(lines: missing) else {
+            return
+        }
         translationTask = Task { [weak self] in
-            let map = await LyricsTranslator.translate(lines: lines)
+            let map = await LyricsTranslator.translate(
+                lines: missing,
+                onPartial: { partial in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.translationFingerprint == fingerprint,
+                              self.lyricsTranslationEnabled else { return }
+                        var merged = native
+                        for (k, v) in partial { merged[k] = v }
+                        self.translatedLyricLines = merged
+                        self.lyricsStage.applyTranslations(
+                            merged, enabled: true)
+                    }
+                })
             guard let self, !Task.isCancelled,
                   self.translationFingerprint == fingerprint,
                   self.lyricsTranslationEnabled else { return }
-            self.translatedLyricLines = map
-            self.lyricsStage.applyTranslations(map, enabled: true)
+            var merged = native
+            for (k, v) in map { merged[k] = v }
+            self.translatedLyricLines = merged
+            self.lyricsStage.applyTranslations(merged, enabled: true)
         }
     }
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
@@ -3015,16 +3043,20 @@ public final class AppModel: ObservableObject {
         // 没有就后台严格匹配，匹配上立刻刷新这一页（不挡播放）。
         // Apple Music 本身不给歌词（MusicKit 无歌词接口），
         // 以前被排除在自动匹配外所以永远没歌词。
+        let needsNativeTranslation = lyrics != nil
+            && lyrics?.translatedRawText == nil
+            && LyricsTranslator.needsTranslation(
+                lines: lyrics?.lines.map(\.text) ?? [])
         if allowAutoMatch,
            track.sourceID == localSource.id
                || Self.isCloudSourceID(track.sourceID)
                || Self.isAppleMusicSourceID(track.sourceID),
-           lyrics == nil || coverData == nil {
+           lyrics == nil || coverData == nil || needsNativeTranslation {
             if let matchedLyrics = MatchedMetadataStore.shared.lyrics(for: track.id),
                lyrics == nil {
                 lyrics = matchedLyrics
             }
-            if lyrics == nil || coverData == nil {
+            if lyrics == nil || coverData == nil || needsNativeTranslation {
                 Task { [weak self] in
                     guard let self, await self.autoMatch(track),
                           generation == self.playGeneration,

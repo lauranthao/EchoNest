@@ -133,19 +133,40 @@ extension AppModel {
     /// 播放页当前音质：切歌后探测实际播放来源。
     func updateCurrentQuality() {
         qualityTask?.cancel()
-        currentQualityText = nil
-        guard let track = currentTrack else { return }
+        guard let track = currentTrack else {
+            currentQualityText = nil
+            return
+        }
+        // 播放页先用列表同一标签，永不空白，再探测更新。
+        currentQualityText = rowQualityText(for: track)
         qualityTask = Task { [weak self] in
             guard let self else { return }
-            // 等直链/缓存就绪再探，远程流探测只读头部元数据。
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled,
-                  self.currentTrack?.id == track.id else { return }
-            let text = await self.probeQualityText(for: track)
-            guard !Task.isCancelled,
-                  self.currentTrack?.id == track.id else { return }
-            self.currentQualityText = text
+            // 等直链/缓存就绪再探；探不到自动重试几次，
+            // 失败保留诚实标签，不清空。
+            for attempt in 0..<4 {
+                try? await Task.sleep(
+                    nanoseconds: attempt == 0 ? 600_000_000 : 3_000_000_000)
+                guard !Task.isCancelled,
+                      self.currentTrack?.id == track.id else { return }
+                if let text = await self.probeQualityText(for: track),
+                   !text.isEmpty {
+                    self.currentQualityText = text
+                    let key = Self.rowQualityKey(track)
+                    if Self.isCompleteQualityText(text) {
+                        self.rowQualityCache[key] = text
+                        self.rowQualityNegativeUntil[key] = nil
+                        self.scheduleRowQualitySave()
+                    }
+                    if Self.isCompleteQualityText(text) { return }
+                }
+            }
         }
+    }
+
+    /// 标签是否已是真实档位（占位/未知不算，要继续重试）。
+    static func isCompleteQualityText(_ text: String) -> Bool {
+        !text.contains("探测中") && !text.contains("未知")
+            && text != "Apple Music"
     }
 
     /// 所有歌曲行音质：所有来源都标。缓存命中直接出；未命中先出
@@ -172,13 +193,15 @@ extension AppModel {
     }
 
     private static func rowQualityPlaceholder(_ track: Track) -> String {
-        if track.sourceID.hasPrefix("appleMusic:") { return "Apple Music" }
+        if track.sourceID.hasPrefix("appleMusic:") {
+            return "Apple Music · 档位探测中"
+        }
         let ext = (track.sourceTrackID as NSString).pathExtension
             .lowercased()
         let known = ["flac", "alac", "m4a", "aac", "mp3", "ogg", "opus",
                      "wav", "aiff", "aif", "ape", "wma", "dsf", "dff",
                      "mqa", "webm", "mka", "tta", "wv", "mpc", "amr"]
-        return known.contains(ext) ? ext.uppercased() : "音质探测中"
+        return known.contains(ext) ? ext.uppercased() : "未知格式 · 探测中"
     }
 
     private func enqueueRowQuality(_ track: Track, key: String) {
@@ -208,16 +231,19 @@ extension AppModel {
                 let text = await self.probeQualityWithTimeout(track)
                 self.rowQualityInFlight.remove(key)
                 self.rowQualityActive -= 1
-                if let text, !text.isEmpty {
+                if let text, !text.isEmpty,
+                   Self.isCompleteQualityText(text) {
                     self.rowQualityCache[key] = text
                     self.scheduleRowQualitySave()
                 } else {
                     // 探不到也给行一个诚实标签，10 分钟后可重试。
                     self.rowQualityNegativeUntil[key] =
                         Date().addingTimeInterval(600)
-                    let fallback = Self.rowQualityPlaceholder(track)
+                    // 失败也给诚实标签，负缓存到期自动重试。
                     self.rowQualityCache[key] =
-                        fallback == "音质探测中" ? "未知格式" : fallback
+                        Self.rowQualityPlaceholder(track)
+                            .replacingOccurrences(
+                                of: "探测中", with: "未知")
                 }
                 self.pumpRowQualityQueue()
             }
@@ -241,7 +267,7 @@ extension AppModel {
     private nonisolated static var rowQualityCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory,
                                  in: .userDomainMask).first?
-            .appendingPathComponent("row-quality-v53.json")
+            .appendingPathComponent("row-quality-v54.json")
     }
 
     private func loadRowQualityCache() {
@@ -278,10 +304,11 @@ extension AppModel {
         if track.sourceID.hasPrefix("appleMusic:") {
             if let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource {
-                return await source.qualityText(
+                let text = await source.qualityText(
                     sourceTrackID: track.sourceTrackID)
+                return Self.isCompleteQualityText(text) ? text : nil
             }
-            return "Apple Music"
+            return nil
         }
         // 本地或已下载：读本地文件真实参数。
         if track.sourceID == localSource.id || isDownloaded(track) {
@@ -528,7 +555,10 @@ extension AppModel {
                     || Self.isAppleMusicSourceID(track.sourceID),
                   Self.matchQuery(for: track) != nil else { return false }
             guard let matched = matchedMetadata(for: track) else { return true }
-            return matched.partial == true && matched.auto
+            // 已有歌词但没自带译文的外文歌也再匹配补译文。
+            return (matched.partial == true && matched.auto)
+                || (matched.auto && matched.lyricsTranslationText == nil
+                    && matched.lyricsText != nil)
         }
         guard !eligible.isEmpty else { return }
         MatchedMetadataStore.shared.enqueueAutoMatch(eligible) { [weak self] batch in
@@ -561,9 +591,11 @@ extension AppModel {
                 || Self.isAppleMusicSourceID(track.sourceID),
               let query = Self.matchQuery(for: track) else { return false }
         if let matched = matchedMetadata(for: track),
-           !(matched.partial == true && matched.auto) { return false }
+           !((matched.partial == true && matched.auto)
+             || (matched.auto && matched.lyricsTranslationText == nil
+                 && matched.lyricsText != nil)) { return false }
         let duration = durationOverride ?? track.durationSeconds.map(Double.init)
-        let fingerprint = "v52|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
+        let fingerprint = "v54|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
         if MatchedMetadataStore.shared.recentlyAttempted(
             trackID: track.id, fingerprint: fingerprint) { return false }
         MatchedMetadataStore.shared.recordAttempt(
@@ -608,6 +640,8 @@ extension AppModel {
         // 再匹配补歌词时别把已有的歌词/封面冲掉。
         let lyricsText = online?.syncedLyrics ?? online?.plainLyrics
             ?? existing?.lyricsText
+        let lyricsTranslationText = online?.translatedLyrics
+            ?? existing?.lyricsTranslationText
         func downloadCover(_ url: URL) async -> Data? {
             guard let (data, response) = try? await URLSession.shared.data(from: url),
                   (response as? HTTPURLResponse).map(
@@ -693,6 +727,7 @@ extension AppModel {
         }
         MatchedMetadataStore.shared.save(MatchedMetadata(
             candidate: candidate, lyricsText: lyricsText,
+            lyricsTranslationText: lyricsTranslationText,
             coverFile: coverFile, auto: auto, date: Date(),
             // 没补到歌词记 partial，自动套的之后允许再试补歌词。
             partial: lyricsText == nil), for: track.id)
@@ -719,6 +754,8 @@ extension AppModel {
 public struct MatchedMetadata: Codable, Equatable {
     public var candidate: MetadataCandidate
     public var lyricsText: String?
+    /// 源自带译文 LRC（tlyric/trans），重启还在。
+    public var lyricsTranslationText: String?
     public var coverFile: String?
     public var auto: Bool
     public var date: Date
@@ -883,9 +920,11 @@ final class MatchedMetadataStore {
     }
 
     func lyrics(for trackID: String) -> Lyrics? {
-        guard let text = data.matched[trackID]?.lyricsText,
+        guard let matched = data.matched[trackID],
+              let text = matched.lyricsText,
               !text.isEmpty else { return nil }
-        return Lyrics.parseSyncedOrPlain(text)
+        return Lyrics.parseSyncedOrPlain(text)?
+            .withTranslatedRawText(matched.lyricsTranslationText)
     }
 
     /// 自动匹配队列：一次跑一批，跑的时候新来的排队，不并发打接口。

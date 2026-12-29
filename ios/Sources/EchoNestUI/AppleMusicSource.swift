@@ -672,23 +672,42 @@ public actor AppleMusicSource: ServerMusicSource {
     /// 可用变体如实标「无损可用/杜比全景声可用」，拿不到只标来源。
     public func qualityText(sourceTrackID: String) async -> String {
         #if canImport(MusicKit) && os(iOS)
-        if let song = songsByID[sourceTrackID] {
-            let variants = song.audioVariants ?? []
+        if let cached = qualityByID[sourceTrackID] { return cached }
+        let (origin, raw) = Self.splitID(sourceTrackID)
+        var song = songsByID[sourceTrackID]
+        if song == nil {
+            song = try? await fetchSong(origin: origin, raw: raw)
+        }
+        if let song {
+            // audioVariants 默认不带，必须 with(.audioVariants) 现取，
+            // 旧版直接读永远 nil，所以只显示 Apple Music。
+            let detailed = (try? await song.with(.audioVariants)) ?? song
+            songsByID[sourceTrackID] = detailed
+            let variants = detailed.audioVariants ?? []
             var parts = ["Apple Music"]
-            if variants.contains(.dolbyAtmos) {
+            if variants.contains(.dolbyAtmos)
+                || variants.contains(.spatialAudio) {
                 parts.append("杜比全景声可用")
             }
-            if variants.contains(.lossless) {
+            if variants.contains(.highResolutionLossless) {
+                parts.append("高解析无损可用")
+            } else if variants.contains(.lossless) {
                 parts.append("无损可用")
             }
             if parts.count == 1, variants.contains(.lossyStereo) {
                 parts.append("AAC")
             }
-            return parts.joined(separator: " · ")
+            if parts.count > 1 {
+                let text = parts.joined(separator: " · ")
+                qualityByID[sourceTrackID] = text
+                return text
+            }
         }
         #endif
-        return "Apple Music"
+        return "Apple Music · 档位探测中"
     }
+
+    private var qualityByID: [String: String] = [:]
 
     /// 当前是否在用 MediaPlayer 播曲库歌（iTunes 兜底的 catalog
     /// 歌没有 MusicKit 对象，用 storeID 队列播，不走开发者令牌）。
