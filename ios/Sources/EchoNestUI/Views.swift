@@ -3721,8 +3721,9 @@ struct ArtistDetailView: View {
         return ZStack(alignment: .bottom) {
             #if canImport(UIKit)
             if let editorialImage, let uiImage = UIImage(data: editorialImage) {
+                // 写真原图自带名字大字排版，顶对齐铺满不裁排版。
                 Image(uiImage: uiImage).resizable().scaledToFill()
-                    .frame(width: pageWidth, height: height)
+                    .frame(width: pageWidth, height: height, alignment: .top)
                     .clipped()
             } else if loading && !hasContent {
                 DetailSkeletonBlock(cornerRadius: 0)
@@ -3739,10 +3740,15 @@ struct ArtistDetailView: View {
             LinearGradient(colors: [.clear, .black.opacity(0.2), .black.opacity(0.75)],
                            startPoint: .center, endPoint: .bottom)
             VStack(spacing: 10) {
-                Text(artist.name)
-                    .font(.system(size: 40, weight: .bold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center).lineLimit(2)
+                // 写真自带名字排版时不再叠名字遮挡；
+                // 回落封面图时才叠名字。
+                if editorialImage == nil {
+                    Text(artist.name)
+                        .font(.system(size: 40, weight: .bold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                }
+                Color.clear.frame(height: 1)
                     .background {
                         GeometryReader { geometry in
                             Color.clear.preference(
@@ -3875,6 +3881,11 @@ struct ArtistDetailView: View {
                 }).first, latest.year != nil {
                     latestRelease(latest)
                 }
+                // 推荐专辑深色卡（与最新发行同一张就不重复）。
+                if let featured = editorial?.featured,
+                   featured.albumID != editorial?.latest?.albumID {
+                    featuredAlbumCard(featured)
+                }
                 if !topTracks.isEmpty {
                     topSongsList
                 }
@@ -3963,6 +3974,69 @@ struct ArtistDetailView: View {
                                              style: .continuous))
             .padding(.horizontal, 20)
         }
+    }
+
+    /// 推荐专辑：深色卡，小字「推荐专辑」+ 标题 + 简介 + 加号，
+    /// 数据 amp-api featured-albums（简介 editorialNotes）。
+    private func featuredAlbumCard(
+        _ featured: MotionArtworkService.ArtistEditorial.LatestRelease
+    ) -> some View {
+        let album = albums.first {
+            $0.sourceAlbumID.contains(featured.albumID)
+        } ?? Album(sourceID: artist.sourceID,
+                   sourceAlbumID: "catalog:\(featured.albumID)",
+                   title: featured.title, artist: artist.name,
+                   year: featured.releaseDate.flatMap { Int($0.prefix(4)) },
+                   coverArtID: featured.artworkURL?.absoluteString,
+                   songCount: featured.songCount)
+        return HStack(spacing: 16) {
+            NavigationLink(value: EchoDestination.album(album)) {
+                HStack(spacing: 16) {
+                    AlbumCoverView(model: model, album: album,
+                                   cornerRadius: 10)
+                        .frame(width: 112, height: 112)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("推荐专辑")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(featured.title).font(.headline)
+                            .foregroundStyle(.primary).lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if let notes = featured.notes, !notes.isEmpty {
+                            Text(notes).font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.leading)
+                        } else if let date = featured.releaseDate {
+                            Text(Self.releaseDateText(date))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(DetailPressButtonStyle())
+            Button {
+                echoHaptic(); model.toggleFavorite(album: album)
+            } label: {
+                Image(systemName: model.isFavorite(album: album)
+                      ? "checkmark" : "plus")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.isFavorite(album: album)
+                                ? "取消收藏专辑" : "收藏专辑")
+        }
+        .padding(16)
+        .background(Color.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 20,
+                                         style: .continuous))
+        .padding(.horizontal, 20)
     }
 
     private static func releaseDateText(_ raw: String) -> String {

@@ -554,6 +554,8 @@ public struct PlayerView: View {
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
     @State private var coverBounce: CGFloat = 1
+    /// 动态封面视频已就绪：全屏背景 + 藏方形封面。
+    @State private var motionActive = false
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
@@ -586,6 +588,11 @@ public struct PlayerView: View {
         guard lyricsStage.hasDocument else { return false }
         if lyricsFullscreen { return true }
         return twoColumn ? panelPage == .lyrics : compactPage == .lyrics
+    }
+
+    /// 动态视频是否露面：封面页（或双栏）且非全屏歌词。
+    private func motionVisible(twoColumn: Bool) -> Bool {
+        !lyricsFullscreen && (twoColumn || compactPage == .cover)
     }
 
     private var hasLyricsLines: Bool {
@@ -751,6 +758,40 @@ public struct PlayerView: View {
                     || (phoneLandscape && panelPage == .lyrics))
             ZStack(alignment: .top) {
                 background
+                // 动态封面：全屏视频铺满做背景（不是方形封面框），
+                // 歌名/进度/播控叠下半部；歌词/队列页藏视频，
+                // 流动背景舞台照常。无动态版什么都不画。
+                if let track = model.currentTrack, !reduceMotion,
+                   track.sourceID.hasPrefix("appleMusic:") {
+                    MotionCoverOverlay(
+                        track: track, isPlaying: model.isPlaying,
+                        cornerRadius: 0,
+                        onActiveChange: { motionActive = $0 })
+                        .frame(width: geo.size.width,
+                               height: geo.size.height)
+                        .opacity(motionVisible(twoColumn: twoColumn)
+                                 ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.3),
+                                   value: motionVisible(twoColumn: twoColumn))
+                    if motionActive,
+                       motionVisible(twoColumn: twoColumn) {
+                        // 下半部渐变遮罩保歌名/播控可读，顶部轻压。
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black.opacity(0.18),
+                                      location: 0),
+                                .init(color: .clear, location: 0.30),
+                                .init(color: .clear, location: 0.52),
+                                .init(color: .black.opacity(0.55),
+                                      location: 0.78),
+                                .init(color: .black.opacity(0.72),
+                                      location: 1)
+                            ],
+                            startPoint: .top, endPoint: .bottom)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
+                }
                 // 流动封面背景全屏铺满播放页，歌词只在占位区内；
                 // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
                 EchoFullscreenStageView(
@@ -803,6 +844,7 @@ public struct PlayerView: View {
         .onChange(of: model.currentTrack?.id) { _ in
             scrubbing = nil
             seekHold = nil
+            motionActive = false
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
@@ -1258,22 +1300,17 @@ public struct PlayerView: View {
                     ? 12 : min(18, max(6, side * 18 / 340))
                 let pausedScale: CGFloat = isCurrent && !model.isPlaying
                     ? (compact ? 0.74 : 0.95) : 1
-                ZStack {
-                    CoverView(model: model, track: track, cornerRadius: radius)
-                    // Apple Music 动态封面：有就盖在静态封面上循环，
-                    // 没有/没加载出来静态封面照常；减弱动态效果时不播。
-                    if isCurrent, !reduceMotion,
-                       track.sourceID.hasPrefix("appleMusic:") {
-                        MotionCoverOverlay(track: track,
-                                           isPlaying: model.isPlaying,
-                                           cornerRadius: radius)
-                    }
-                }
+                // 动态版就绪时视频已全屏做背景，方形封面藏起
+                // （布局/手势保留，点按进歌词、横滑切歌照常）。
+                CoverView(model: model, track: track, cornerRadius: radius)
+                    .opacity(isCurrent && motionActive ? 0 : 1)
+                    .animation(.easeInOut(duration: 0.3), value: motionActive)
                 .frame(width: side, height: side)
                     .scaleEffect(pausedScale
                                  * (compact && isCurrent ? coverBounce : 1))
                     .shadow(color: .black.opacity(
-                                compact && isCurrent
+                                isCurrent && motionActive ? 0
+                                : compact && isCurrent
                                     ? (model.isPlaying ? 0.34 : 0.18)
                                     : (compact ? 0.18 : 0.45)),
                             radius: compact && isCurrent
@@ -1365,8 +1402,10 @@ public struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开歌手页：\(track.artist)")
+            // 杜比档位改居中显示在进度条下（照参考图），不在这里重复。
             if model.currentTrack?.id == track.id,
-               let quality = model.currentQualityText {
+               let quality = model.currentQualityText,
+               !quality.contains("杜比") {
                 Text(quality)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
@@ -1604,6 +1643,12 @@ public struct PlayerView: View {
             HStack {
                 Text(clock(value))
                 Spacer()
+                if model.currentQualityText?.contains("杜比") == true {
+                    Text("Dolby Atmos")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                }
                 Text("−" + clock(model.duration - value))
             }
             .font(.footnote.monospacedDigit())

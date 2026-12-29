@@ -36,9 +36,13 @@ actor MotionArtworkService {
             let artworkURL: URL?
             let songCount: Int?
             let isSingle: Bool
+            /// editorialNotes 简介（已去 HTML），推荐专辑卡用。
+            let notes: String?
         }
         let imageURL: URL
         let latest: LatestRelease?
+        /// 推荐专辑（view/featured-albums 首张，带简介）。
+        let featured: LatestRelease?
     }
 
     /// 歌手写真：iTunes 按名严格对上拿目录 artistId（陈奕迅→陳奕迅
@@ -75,30 +79,49 @@ actor MotionArtworkService {
                     guard let attrs = (artist.json["data"] as? [[String: Any]])?
                             .first?["attributes"] as? [String: Any],
                           let artwork = attrs["artwork"] as? [String: Any],
-                          let template = artwork["url"] as? String,
-                          let imageURL = Self.artworkURL(template, width: 1400,
-                                                         height: 1400)
+                          let template = artwork["url"] as? String
                     else { continue }
-                    var latest: ArtistEditorial.LatestRelease?
-                    if let view = await ampJSON(
-                        path: "catalog/\(storefront)/artists/\(id)"
-                            + "/view/latest-release", token: token),
-                       !view.rejected,
-                       let item = (view.json["data"] as? [[String: Any]])?.first,
-                       let albumID = item["id"] as? String,
-                       let a = item["attributes"] as? [String: Any],
-                       let title = a["name"] as? String {
+                    // 写真自带名字大字排版，按原图比例取图，
+                    // 不强行裁方切掉排版。
+                    let srcW = artwork["width"] as? Int ?? 1400
+                    let srcH = artwork["height"] as? Int ?? 1400
+                    let scale = min(1.0, 1600.0 / Double(max(srcW, srcH)))
+                    guard let imageURL = Self.artworkURL(
+                        template,
+                        width: max(1, Int(Double(srcW) * scale)),
+                        height: max(1, Int(Double(srcH) * scale)))
+                    else { continue }
+                    func albumCard(_ viewName: String) async
+                        -> ArtistEditorial.LatestRelease? {
+                        guard let view = await ampJSON(
+                            path: "catalog/\(storefront)/artists/\(id)"
+                                + "/view/\(viewName)", token: token),
+                           !view.rejected,
+                           let item = (view.json["data"]
+                                       as? [[String: Any]])?.first,
+                           let albumID = item["id"] as? String,
+                           let a = item["attributes"] as? [String: Any],
+                           let title = a["name"] as? String
+                        else { return nil }
                         let art = (a["artwork"] as? [String: Any])?["url"]
                             as? String
-                        latest = .init(
+                        let notes = a["editorialNotes"] as? [String: Any]
+                        let rawNotes = (notes?["short"] as? String)
+                            ?? (notes?["standard"] as? String)
+                        return .init(
                             albumID: albumID, title: title,
                             releaseDate: a["releaseDate"] as? String,
                             artworkURL: art.flatMap {
                                 Self.artworkURL($0, width: 600, height: 600) },
                             songCount: a["availableTrackCount"] as? Int,
-                            isSingle: a["isSingle"] as? Bool ?? false)
+                            isSingle: a["isSingle"] as? Bool ?? false,
+                            notes: rawNotes.map(Self.plainText))
                     }
-                    result = ArtistEditorial(imageURL: imageURL, latest: latest)
+                    let latest = await albumCard("latest-release")
+                    let featured = await albumCard("featured-albums")
+                    result = ArtistEditorial(imageURL: imageURL,
+                                             latest: latest,
+                                             featured: featured)
                     break outer
                 }
                 if !rejected { break }
@@ -152,6 +175,23 @@ actor MotionArtworkService {
               let json = try? JSONSerialization.jsonObject(with: data)
                 as? [String: Any] else { return nil }
         return (json, false)
+    }
+
+    /// 简介去 HTML 标签与实体，只留纯文本。
+    private static func plainText(_ raw: String) -> String {
+        var text = raw
+        if let regex = try? NSRegularExpression(pattern: "<[^>]+>") {
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text),
+                withTemplate: "")
+        }
+        for (entity, plain) in [("&amp;", "&"), ("&quot;", "\""),
+                                ("&#39;", "'"), ("&apos;", "'"),
+                                ("&lt;", "<"), ("&gt;", ">"),
+                                ("&nbsp;", " ")] {
+            text = text.replacingOccurrences(of: entity, with: plain)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func artworkURL(_ template: String, width: Int,
@@ -436,7 +476,8 @@ actor MotionArtworkService {
               let attributes = items.first?["attributes"] as? [String: Any],
               let editorial = attributes["editorialVideo"] as? [String: Any]
         else { return nil }
-        for key in ["motionDetailSquare", "motionDetailTall"] {
+        // 全屏背景优先竖版，方形版兜底。
+        for key in ["motionDetailTall", "motionDetailSquare"] {
             if let variant = editorial[key] as? [String: Any],
                let video = variant["video"] as? String,
                let url = URL(string: video), url.scheme == "https" {
@@ -529,12 +570,14 @@ actor MotionArtworkService {
 }
 
 #if canImport(SwiftUI) && os(iOS) && canImport(AVFoundation) && canImport(UIKit)
-/// 播放页动态封面层：盖在静态封面上，视频就绪才淡入，
-/// 无动态版/加载失败就什么都不画，静态封面照常。
+/// 播放页动态封面层：全屏铺满做背景，视频就绪才淡入并回调
+/// onActiveChange(true) 让播放页藏起方形封面；无动态版/加载失败
+/// 就什么都不画，静态封面照常。
 struct MotionCoverOverlay: View {
     let track: Track
     let isPlaying: Bool
     let cornerRadius: CGFloat
+    var onActiveChange: (Bool) -> Void = { _ in }
     @State private var url: URL?
     @State private var ready = false
     @State private var attempt = 0
@@ -543,14 +586,18 @@ struct MotionCoverOverlay: View {
         Group {
             if let url {
                 LoopingVideoView(url: url, isPlaying: isPlaying,
-                                 onReady: { ready = true },
+                                 onReady: {
+                                     ready = true
+                                     onActiveChange(true)
+                                 },
                                  onFailure: {
                                      // 视频层失败：清掉重取，不停在静态图装死。
                                      ready = false
+                                     onActiveChange(false)
                                      self.url = nil
                                      attempt += 1
                                  })
-                .id(attempt)
+                .id("\(attempt)-\(url.absoluteString)")
                 .opacity(ready ? 1 : 0)
                 .animation(.easeInOut(duration: 0.35), value: ready)
             }
@@ -558,6 +605,14 @@ struct MotionCoverOverlay: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius,
                                     style: .continuous))
         .allowsHitTesting(false)
+        .onChange(of: track.id) { _ in
+            // 切歌先撤旧视频，别把上一首动态版盖到新歌上。
+            ready = false
+            url = nil
+            attempt = 0
+            onActiveChange(false)
+        }
+        .onDisappear { onActiveChange(false) }
         .task(id: "\(track.id):\(attempt)") {
             // 取不到动态版地址就退避重试（令牌/网络抖动），
             // 不一首歌只试一次。
@@ -671,6 +726,7 @@ struct MotionCoverOverlay: View {
     let track: Track
     let isPlaying: Bool
     let cornerRadius: CGFloat
+    var onActiveChange: (Bool) -> Void = { _ in }
     var body: some View { EmptyView() }
 }
 #endif
