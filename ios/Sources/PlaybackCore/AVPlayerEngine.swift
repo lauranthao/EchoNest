@@ -42,6 +42,13 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     /// 一次性过渡淡化（智能 AutoMix 算好的秒数），下一次切歌消费。
     public var transitionFadeSeconds: Double = 0
     private var pendingFadeInSeconds: Double = 0
+    /// 睡眠定时渐弱用的输出音量倍率（1=正常）。新播放器创建时套用，
+    /// 恢复播放/新开播前由 AppModel 调 setOutputVolume(1) 还原。
+    private var outputVolume: Float = 1
+    public func setOutputVolume(_ volume: Float) {
+        outputVolume = min(1, max(0, volume))
+        player?.volume = outputVolume
+    }
     private var awaitingTransition = false
     private let eqTap = EQTapController()
     private var fadingPlayers: [AVPlayer] = []
@@ -143,6 +150,7 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         }
         if eqSettings.enabled { _ = eqTap.apply(to: item, settings: eqSettings) }
         let candidate = AVPlayer(playerItem: item)
+        candidate.volume = outputVolume
         candidate.automaticallyWaitsToMinimizeStalling = false
         player = candidate
         teardownBox.player = candidate
@@ -182,11 +190,11 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                         for i in 1...steps {
                             if Task.isCancelled { return }
                             let t = Double(i) / Double(steps)
-                            candidate?.volume = Float(sin(t * .pi / 2))
+                            candidate?.volume = Float(sin(t * .pi / 2)) * (self?.outputVolume ?? 1)
                             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
                         }
                         if !Task.isCancelled, self?.player === candidate {
-                            candidate?.volume = 1
+                            candidate?.volume = self?.outputVolume ?? 1
                         }
                     }
                 } else {
