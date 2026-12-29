@@ -1095,7 +1095,7 @@ actor AppleCatalogService {
 
     /// Apple Music 真实档位（amp-api audioTraits，实测 Blinding
     /// Lights 返回 atmos/lossless/lossy-stereo/spatial）。
-    func audioTraitsText(for track: Track) async -> String? {
+    func audioTraitsText(for track: PlaybackCore.Track) async -> String? {
         guard track.sourceID.hasPrefix("appleMusic:") else { return nil }
         var songIDs: [String] = []
         let parts = track.sourceTrackID.split(separator: ":").map(String.init)
