@@ -306,7 +306,9 @@ final class MelismaLyricsBridge: ObservableObject {
 #if canImport(SwiftUI)
 /// 全屏歌词舞台：流动封面背景铺满整个播放页（含安全区），
 /// 歌词只占 lyricsFrame（面板占位区）内渲染、点按与滚动；
-/// 非歌词页只藏文字（contentOpacity=0），背景继续流。
+/// 非歌词页（封面/队列）歌词层整层离屏，背景继续流——
+/// 只设 contentOpacity=0 藏不住间奏三点（overlay 不乘该
+/// 不透明度），封面左下角会漏出三个点（真机 bug）。
 /// 背景与歌词同画布，中间不插压暗层，压暗靠 backdrop 配置。
 struct EchoFullscreenStageView: View {
     @ObservedObject var bridge: MelismaLyricsBridge
@@ -330,11 +332,22 @@ struct EchoFullscreenStageView: View {
                 backdrop: backdropConfiguration,
                 backdropFrameStride: 2,
                 isPlaying: isPlaying && !reduceMotion,
-                lyricsFrame: lyricsFrame),
+                lyricsFrame: effectiveLyricsFrame),
             artwork: bridge.artwork)
             .onLineTap { event in onLineTap(event.seekTime) }
             .onUserScroll { _ in onUserScroll() }
             .ignoresSafeArea()
+    }
+
+    /// 歌词只在歌词页：非歌词页把歌词框同尺寸移出画布，
+    /// 文字/间奏点/页脚一起出画，流动背景不受影响；回歌词页
+    /// 原框恢复，布局与滚动状态不变。
+    private var effectiveLyricsFrame: CGRect? {
+        guard !showsLyrics else { return lyricsFrame }
+        let frame = lyricsFrame
+            ?? CGRect(x: 0, y: 0, width: 320, height: 480)
+        return CGRect(x: frame.minX, y: frame.minY - 10_000,
+                      width: frame.width, height: frame.height)
     }
 
     private var lyricsConfiguration: LyricsConfiguration {

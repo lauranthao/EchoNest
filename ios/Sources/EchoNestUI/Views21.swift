@@ -421,6 +421,83 @@ struct WiFiTransferView: View {
     }
 }
 
+/// 候选封面小图：行里只拉缩略图（网易云 param=200、iTunes
+/// 200x200），自下载+缩略图解码+失败重试一次。以前 AsyncImage
+/// 直接拉 3000px 原图，整列候选全灰半天出不来（真机 bug）。
+private struct CandidateArtworkView: View {
+    let url: URL
+    @State private var image: Image?
+    @State private var loadedFor: URL?
+
+    private var thumbnailURL: URL {
+        var text = url.absoluteString
+        if text.hasPrefix("http://") {
+            text = "https://" + text.dropFirst(7)
+        }
+        if let host = url.host, host.hasSuffix("music.126.net") {
+            if let range = text.range(
+                of: "param=[0-9]+y[0-9]+", options: .regularExpression) {
+                text.replaceSubrange(range, with: "param=200y200")
+            } else {
+                text += (text.contains("?") ? "&" : "?") + "param=200y200"
+            }
+        } else if let range = text.range(
+            of: "[0-9]+x[0-9]+bb", options: .regularExpression) {
+            text.replaceSubrange(range, with: "200x200bb")
+        }
+        return URL(string: text) ?? url
+    }
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                ZStack {
+                    Color.secondary.opacity(0.2)
+                    if let image, loadedFor == url {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .task(id: url) {
+                image = nil
+                loadedFor = nil
+                let wanted = url
+                for attempt in 0..<2 {
+                    if attempt > 0 {
+                        try? await Task.sleep(
+                            nanoseconds: 1_000_000_000)
+                    }
+                    guard !Task.isCancelled else { return }
+                    if let (data, response) = try? await URLSession.shared
+                        .data(from: thumbnailURL),
+                       (response as? HTTPURLResponse)
+                           .map({ (200..<300).contains($0.statusCode) })
+                           ?? true,
+                       !data.isEmpty {
+                        #if canImport(UIKit)
+                        let decoded = await Task.detached(priority: .utility) {
+                            echoThumbnail(data, maxPixel: 200)
+                        }.value
+                        guard !Task.isCancelled else { return }
+                        if let decoded {
+                            image = Image(uiImage: decoded)
+                            loadedFor = wanted
+                            return
+                        }
+                        #else
+                        _ = data
+                        #endif
+                    }
+                }
+            }
+    }
+}
+
 /// 匹配歌曲页：播放页更多菜单 / 设置共用。歌名歌手可改（云盘歌
 /// 文件名解析不准时手动纠），打开自动搜，点候选即套用封面/歌词/信息。
 struct MatchSongView: View {
@@ -477,17 +554,16 @@ struct MatchSongView: View {
                     } label: {
                         HStack(spacing: 12) {
                             if let url = candidate.artworkURL {
-                                Color.clear
-                                    .overlay {
-                                        AsyncImage(url: url) { image in
-                                            image.resizable().scaledToFill()
-                                        } placeholder: {
-                                            Color.secondary.opacity(0.2)
-                                        }
-                                    }
+                                CandidateArtworkView(url: url)
                                     .frame(width: 48, height: 48)
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            } else {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.secondary.opacity(0.2))
+                                    .frame(width: 48, height: 48)
+                                    .overlay {
+                                        Image(systemName: "music.note")
+                                            .foregroundStyle(.secondary)
+                                    }
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(candidate.title).lineLimit(1)
