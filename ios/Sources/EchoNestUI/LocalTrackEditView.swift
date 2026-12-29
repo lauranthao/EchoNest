@@ -151,7 +151,7 @@ struct LocalTrackEditView: View {
                 lyricsText = await model.localLyricsText(track)
             }
             #if canImport(PhotosUI)
-            .onChange(of: photoItem) { item in
+            .onChange(of: photoItem) { _, item in
                 guard let item else { return }
                 Task {
                     busy = true

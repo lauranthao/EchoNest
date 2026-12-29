@@ -593,7 +593,7 @@ extension View {
     func localImportPicker(isPresented: Binding<Bool>,
                            onPick: @escaping ([URL]) -> Void) -> some View {
         #if canImport(UIKit)
-        onChange(of: isPresented.wrappedValue) { presented in
+        onChange(of: isPresented.wrappedValue) { _, presented in
             guard presented else { return }
             isPresented.wrappedValue = false
             LocalAudioPicker.present(onPick: onPick)
