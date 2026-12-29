@@ -1444,7 +1444,7 @@ struct HomeView: View {
 
     private var hasContent: Bool {
         !model.playlists.isEmpty || !model.favorites.isEmpty || !model.recent.isEmpty
-            || !model.localTracks.isEmpty || !model.albums.isEmpty
+            || !model.localTracks.isEmpty || !model.cloudTracks.isEmpty || !model.albums.isEmpty
             || !model.favoriteAlbums.isEmpty || !model.recentPlayedAlbumShelf.isEmpty
     }
 
@@ -1521,6 +1521,15 @@ struct HomeView: View {
                         }
                     }
                 }
+                if !model.cloudTracks.isEmpty && !model.offlineMode {
+                    EchoShelf(title: "云盘歌曲", itemCount: model.cloudTracks.count,
+                              destination: .cloudTracks, pagePadding: layout.pagePadding) {
+                        ForEach(Array(model.cloudTracks.prefix(10))) { track in
+                            TrackCard(model: model, track: track, list: model.cloudTracks,
+                                      side: layout.albumCardSide)
+                        }
+                    }
+                }
                 if !model.recent.isEmpty {
                     EchoShelf(title: "最近播放歌曲", itemCount: model.recent.count,
                               destination: .recentTracks, pagePadding: layout.pagePadding) {
@@ -1590,10 +1599,12 @@ struct HomeView: View {
             Image(systemName: "wifi.slash").foregroundStyle(.orange)
             Text("离线模式，只显示本地和已下载内容").font(.subheadline)
             Spacer()
-            Button("关闭") { model.offlineMode = false }.font(.subheadline.weight(.semibold))
+            Button("关闭") { model.offlineMode = false }
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
         }
         .padding(EchoSpace.m)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .detailGlass(in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, EchoSpace.l)
     }
 
@@ -1607,7 +1618,7 @@ struct HomeView: View {
                 .frame(minHeight: 44)
         }
         .padding(.horizontal, EchoSpace.m)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        .detailGlass(in: RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, EchoSpace.l)
     }
 
@@ -1682,15 +1693,17 @@ struct DiscoverView: View {
     }
 
     private func discoverScroll(_ layout: EchoAdaptiveLayout) -> some View {
-        ScrollView {
+        let pool = shufflePool
+        let stations = model.offlineMode ? [] : stationArtists
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                if !shufflePool.isEmpty {
-                    smartShuffleCard(layout)
+                if !pool.isEmpty {
+                    smartShuffleCard(layout, pool: pool)
                 }
-                if !stationArtists.isEmpty && !model.offlineMode {
-                    EchoShelf(title: "电台", itemCount: stationArtists.count,
+                if !stations.isEmpty {
+                    EchoShelf(title: "电台", itemCount: stations.count,
                               destination: nil, pagePadding: layout.pagePadding) {
-                        ForEach(stationArtists) { artist in
+                        ForEach(stations) { artist in
                             stationCard(artist, side: layout.albumCardSide)
                         }
                     }
@@ -1703,7 +1716,8 @@ struct DiscoverView: View {
                             NavigationLink(value: EchoDestination.discoverTracks) {
                                 Image(systemName: "chevron.forward")
                                     .font(.body.weight(.semibold)).foregroundStyle(.primary)
-                                    .frame(width: 24, height: 24)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                         }
                         .padding(.horizontal, layout.pagePadding)
@@ -1720,7 +1734,7 @@ struct DiscoverView: View {
                         .padding(.horizontal, layout.pagePadding)
                     }
                 }
-                if shufflePool.isEmpty && stationArtists.isEmpty {
+                if pool.isEmpty && stations.isEmpty {
                     EmptyState(icon: "square.grid.2x2", title: "还没有可发现的",
                                message: model.hasServer
                                    ? "下拉刷新，或往服务器里加些歌"
@@ -1735,12 +1749,12 @@ struct DiscoverView: View {
         .refreshable { await model.refreshLibrary() }
     }
 
-    private func smartShuffleCard(_ layout: EchoAdaptiveLayout) -> some View {
+    private func smartShuffleCard(_ layout: EchoAdaptiveLayout, pool: [Track]) -> some View {
         Button {
             startingShuffle = true
             echoHaptic()
             Task {
-                await model.playShuffled(shufflePool)
+                await model.playShuffled(pool)
                 startingShuffle = false
             }
         } label: {
@@ -1765,7 +1779,7 @@ struct DiscoverView: View {
                     .padding(.top, EchoSpace.xs)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                shuffleArtwork
+                shuffleArtwork(pool)
                     .frame(width: 104, height: 132)
                     .accessibilityHidden(true)
             }
@@ -1776,7 +1790,7 @@ struct DiscoverView: View {
                 colors: [Color(red: 0.48, green: 0.06, blue: 0.18),
                          Color(red: 0.80, green: 0.17, blue: 0.08)],
                 startPoint: .leading, endPoint: .trailing))
-            .clipShape(RoundedRectangle(cornerRadius: EchoRadius.album))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(startingShuffle)
@@ -1785,8 +1799,8 @@ struct DiscoverView: View {
     }
 
     @ViewBuilder
-    private var shuffleArtwork: some View {
-        let covers = Array(shufflePool.prefix(3))
+    private func shuffleArtwork(_ pool: [Track]) -> some View {
+        let covers = Array(pool.prefix(3))
         if covers.isEmpty {
             Image(systemName: "shuffle")
                 .font(.system(size: 60, weight: .bold))
@@ -1846,7 +1860,7 @@ struct DiscoverView: View {
             .frame(width: side, alignment: .leading)
         }
         .buttonStyle(.plain)
-        .disabled(startingStationID == artist.id)
+        .disabled(startingStationID != nil)
         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
     }
 }
