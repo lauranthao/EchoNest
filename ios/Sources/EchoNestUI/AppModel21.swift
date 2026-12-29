@@ -708,7 +708,8 @@ extension AppModel {
                 // 只存匹配记录备查；没可信封面才套网图（标 auto）。
                 coverFile = MatchedMetadataStore.shared.saveCover(
                     coverImageData, trackID: track.id)
-                if !(auto && await localSource.hasTrustedCover(track)) {
+                let trustedCover = auto ? await localSource.hasTrustedCover(track) : false
+                if !trustedCover {
                     if let updated = try? await localSource.setCustomCover(
                         track, imageData: coverImageData, isAuto: auto) {
                         localTracks = updated
