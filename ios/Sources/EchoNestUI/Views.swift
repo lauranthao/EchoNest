@@ -339,7 +339,8 @@ public struct RootView: View {
                 showOnboarding = true
             }
             // 启动自动查一次更新：有新版才提示，无新版/查不到不打扰。
-            if !showOnboarding,
+            // 设置里关了「自动检测更新」就不查（手动检查不受影响）。
+            if UpdateChecker.autoCheckEnabled, !showOnboarding,
                case .updateAvailable(let tag, let notes, let page, let download)
                 = await UpdateChecker.check(currentVersion: AboutView.currentVersion,
                                             currentBuild: AboutView.currentBuild) {
@@ -350,6 +351,10 @@ public struct RootView: View {
             // 回前台自动补拉（空/过期才拉，内部合并并发）。
             if phase == .active {
                 Task { await model.autoRefreshIfNeeded() }
+            }
+            // 退后台立刻落盘断点，被系统杀掉重开也能接着听。
+            if phase == .background || phase == .inactive {
+                model.persistPlaybackState()
             }
         }
         .onChange(of: selectedTab) { _, tab in
@@ -950,12 +955,23 @@ struct DecodedCoverView: View {
             .echoCoverStyle(cornerRadius)
         .task(id: data.map { "\($0.count)-\($0.prefix(32).hashValue)" } ?? "none") {
             #if canImport(UIKit)
+            // 解码结果进内存缓存：列表滚回来直接命中，不重复解码、
+            // 不闪占位。缓存键带数据指纹，换图不会串。
+            guard let data else { decoded = nil; return }
+            let key = "decoded|\(data.count)-\(data.prefix(64).hashValue)"
+            if let hit = echoRowImageCache.value(forKey: key) {
+                decoded = hit
+                return
+            }
             // 数据换了先清旧图再解码，行复用不闪上一张。
             decoded = nil
-            guard let data else { return }
             let image = await Task.detached(priority: .utility) {
                 echoThumbnail(data, maxPixel: 480)
             }.value
+            if let image {
+                let cost = Int(image.size.width * image.size.height * 4)
+                echoRowImageCache.insert(image, cost: cost, forKey: key)
+            }
             if !Task.isCancelled { decoded = image }
             #endif
         }

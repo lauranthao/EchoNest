@@ -25,6 +25,15 @@ enum UpdateCheckResult: Equatable {
 }
 
 enum UpdateChecker {
+    /// 「自动检测更新」开关的持久化键（设置/关于页共用，默认开）。
+    static let autoCheckDefaultsKey = "echonest.autoCheckUpdate"
+
+    /// 启动时是否自动查更新。没设过默认开；关了只影响启动自动查，
+    /// 关于页手动「检查更新」不受影响。
+    static var autoCheckEnabled: Bool {
+        UserDefaults.standard.object(forKey: autoCheckDefaultsKey) as? Bool ?? true
+    }
+
     /// 从标签里抽版本号数字，如 "v0.1.0-build15" -> [0, 1, 0, 14]。
     static func versionNumbers(in text: String) -> [Int] {
         var numbers: [Int] = []
@@ -114,6 +123,8 @@ enum UpdateChecker {
 /// 检查更新段：关于页与设置关于子页共用。手动点才查，结果人话显示，
 /// 有新版给版本号+更新说明+下载/发行页链接。
 struct UpdateCheckSection: View {
+    @AppStorage(UpdateChecker.autoCheckDefaultsKey)
+    private var autoCheckUpdate = true
     @State private var checking = false
     @State private var status: String?
     @State private var notes: String?
@@ -121,6 +132,11 @@ struct UpdateCheckSection: View {
     @State private var downloadURL: URL?
     var body: some View {
         Section("更新") {
+            Toggle(isOn: $autoCheckUpdate) {
+                Label("自动检测更新", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Text("打开后启动时自动查一次，有新版才提示；关了启动不查，手动点「检查更新」照样能查。")
+                .font(.footnote).foregroundStyle(.secondary)
             Button {
                 checking = true
                 status = nil; notes = nil; pageURL = nil; downloadURL = nil

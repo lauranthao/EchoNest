@@ -703,6 +703,9 @@ public struct PlayerView: View {
     @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
     @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
+    /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
+    /// 即恢复普通界面，不会下次打开还停在车载页找不到出口。
+    @State private var carMode = false
     @State private var controlsCollapsed = false
     @State private var controlsGeneration = 0
     @State private var controlsInteractionActive = false
@@ -767,7 +770,8 @@ public struct PlayerView: View {
 
     /// 舞台文字是否可见：歌词页（或全屏歌词）且有可渲染文档。
     private func stageShowsLyrics(twoColumn: Bool) -> Bool {
-        guard lyricsStage.hasDocument else { return false }
+        // 车载模式只留流动背景，歌词文字整层离屏、不吃触摸。
+        guard !carMode, lyricsStage.hasDocument else { return false }
         if lyricsFullscreen { return true }
         return twoColumn ? panelPage == .lyrics : compactPage == .lyrics
     }
@@ -819,6 +823,39 @@ public struct PlayerView: View {
             }
         }
         registerControlsActivity()
+    }
+
+    // MARK: 车载模式
+
+    /// 进入车载：退出全屏歌词（回普通页时不落在全屏歌词里），
+    /// 封面/歌词/队列的原选择不动，退出车载原样恢复；
+    /// 作废待执行的控制自动隐藏，车载期间不藏任何东西。
+    private func enterCarMode() {
+        echoHaptic()
+        controlsGeneration += 1
+        controlsCollapsed = false
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            lyricsFullscreen = false
+            carMode = true
+        }
+        setCarScreenAwake(true)
+    }
+
+    private func exitCarMode() {
+        echoHaptic()
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            carMode = false
+        }
+        setCarScreenAwake(false)
+        // 回到歌词页时控制区是展开的，并重新开始自动隐藏计时。
+        registerControlsActivity()
+    }
+
+    /// 车载时屏幕常亮（开车不方便点屏唤醒）；退出/关播放页恢复。
+    private func setCarScreenAwake(_ awake: Bool) {
+        #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = awake
+        #endif
     }
 
     private func toggleLyricsCompact() {
@@ -976,13 +1013,20 @@ public struct PlayerView: View {
                         .allowsHitTesting(false)
                         .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
-                grabber.padding(.top, topInset)
+                // 车载模式藏抓手：顶部只留「退出车载」大按钮，
+                // 不与抓手重叠、也不误触关闭播放页。
+                if !carMode {
+                    grabber.padding(.top, topInset)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                        value: holdSeekTarget)
             .onDisappear {
+                // 关播放页即退出车载并恢复息屏，下次打开是普通界面。
+                carMode = false
+                setCarScreenAwake(false)
                 skipPressTask?.cancel()
                 skipPressTask = nil
                 toastTask?.cancel()
@@ -994,7 +1038,7 @@ public struct PlayerView: View {
                     radius: 24, y: 8)
             .simultaneousGesture(
                 dismissGesture(enabled: !twoColumn && compactPage == .cover
-                               && !lyricsFullscreen))
+                               && !lyricsFullscreen && !carMode))
         }
         .ignoresSafeArea()
         .foregroundStyle(.white)
@@ -1201,7 +1245,12 @@ public struct PlayerView: View {
     private func content(size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
                          leadingInset: CGFloat, trailingInset: CGFloat) -> some View {
         if let track = model.currentTrack {
-            if lyricsFullscreen {
+            if carMode {
+                carContent(track, size: size, topInset: topInset,
+                           bottomInset: bottomInset,
+                           leadingInset: leadingInset,
+                           trailingInset: trailingInset)
+            } else if lyricsFullscreen {
                 // 全屏歌词：隐藏封面/进度/播放控制/音量/底栏，
                 // 只留歌词与工具栏关闭/退出全屏键。
                 VStack(spacing: 0) {
@@ -1222,12 +1271,272 @@ public struct PlayerView: View {
                                bottomInset: bottomInset)
             }
         } else {
-            VStack {
+            VStack(spacing: 20) {
                 Spacer()
                 Text("没有正在播放的歌曲")
+                // 队列播完曲目变空时若还在车载模式，必须留出口，
+                // 不能只剩一行字无路可退。
+                if carMode {
+                    carExitButton
+                }
                 Spacer()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: 车载模式（大按钮：封面/歌名/超大播控/收藏/退出）
+
+    /// 退出车载大按钮（胶囊，高 56，车载页与空曲目页共用）。
+    private var carExitButton: some View {
+        Button(action: exitCarMode) {
+            HStack(spacing: 8) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 18, weight: .bold))
+                Text("退出车载")
+                    .font(.title3.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 22)
+            .frame(minHeight: 56)
+            .background(.white.opacity(0.16), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .accessibilityLabel("退出车载模式，回到普通播放页")
+    }
+
+    /// 车载界面：竖屏上下排、横屏封面左/控制右；所有触控目标
+    /// ≥52pt，播控直径 72–120pt（按可用宽缩放不溢出），
+    /// 盲操作也能点准。不挂封面横滑/
+    /// 下滑关闭手势，避免开车误触切歌或关页。
+    private func carContent(_ track: Track, size: CGSize,
+                            topInset: CGFloat, bottomInset: CGFloat,
+                            leadingInset: CGFloat,
+                            trailingInset: CGFloat) -> some View {
+        let landscape = size.width > size.height
+        let sidePadding = max(24, leadingInset, trailingInset)
+        // 封面边长：竖屏给标题/进度/播控/收藏留足高度后取剩余，
+        // 矮屏也不把播控挤出屏幕；横屏按高度取。
+        // 竖屏非封面预算：退出占位64+标题歌手~104+进度~40+播控120
+        // +收藏60+间距60+外边距28 ≈ 476，封面取剩余（矮屏保底110，
+        // 播控优先不被挤出）；横屏封面按高度取。
+        let coverSide: CGFloat = landscape
+            ? max(140, min(size.height - topInset - bottomInset - 48,
+                           size.width * 0.38, 360))
+            : max(110, min(size.width - sidePadding * 2,
+                           size.height - topInset - bottomInset - 476,
+                           340))
+        // 播控直径按可用宽算：竖屏整宽、横屏右栏宽，
+        // 375pt 窄屏上 92+120+92+间距会溢出，必须缩放。
+        let transportAvail = landscape
+            ? max(220, size.width - sidePadding * 2 - coverSide - 32)
+            : size.width - sidePadding * 2
+        let playDiameter = min(landscape ? 88 : 120,
+                               transportAvail * 0.36)
+        let skipDiameter = min(landscape ? 72 : 92,
+                               max(56, (transportAvail - 32
+                                        - playDiameter) / 2))
+        return ZStack(alignment: .topTrailing) {
+            Group {
+                if landscape {
+                    HStack(alignment: .center, spacing: 32) {
+                        carCover(track, side: coverSide)
+                        VStack(spacing: 8) {
+                            carMetadata(track, alignment: .leading,
+                                        compact: true)
+                            carProgress
+                            carTransport(playDiameter: playDiameter,
+                                         skipDiameter: skipDiameter)
+                            carFavoriteButton(track, minHeight: 52)
+                        }
+                        .frame(maxWidth: .infinity)
+                        // 右上退出按钮占位，标题不钻到按钮底下。
+                        .padding(.top, 56)
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        carCover(track, side: coverSide)
+                            .padding(.top, 64)
+                        carMetadata(track, alignment: .center,
+                                    compact: false)
+                        carProgress
+                        Spacer(minLength: 4)
+                        carTransport(playDiameter: playDiameter,
+                                     skipDiameter: skipDiameter)
+                        carFavoriteButton(track, minHeight: 60)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.top, topInset + 12)
+            .padding(.bottom, bottomInset + 16)
+            .padding(.horizontal, sidePadding)
+            carExitButton
+                .padding(.top, topInset + 12)
+                .padding(.trailing, sidePadding)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+    }
+
+    private func carCover(_ track: Track, side: CGFloat) -> some View {
+        CoverView(model: model, track: track, cornerRadius: 20)
+            .frame(width: side, height: side)
+            .shadow(color: .black.opacity(model.isPlaying ? 0.38 : 0.2),
+                    radius: 28, y: 14)
+            .accessibilityHidden(true)
+    }
+
+    private func carMetadata(_ track: Track,
+                             alignment: HorizontalAlignment,
+                             compact: Bool) -> some View {
+        VStack(alignment: alignment, spacing: 6) {
+            Text(track.title)
+                .font(.system(size: compact ? 26 : 32, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(alignment == .center
+                                        ? .center : .leading)
+            Text(track.artist)
+                .font(.system(size: compact ? 18 : 20, weight: .medium))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .multilineTextAlignment(alignment == .center
+                                        ? .center : .leading)
+        }
+        .frame(maxWidth: .infinity,
+               alignment: alignment == .center ? .center : .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(track.title)，\(track.artist)")
+    }
+
+    /// 只读进度（车载不拖进度，避免分心）：粗条 + 已播/总时长，
+    /// 时长未知时只显已播、条不画占比。
+    private var carProgress: some View {
+        let shown = EchoPlayerStatus.progressModel(
+            position: model.position, duration: model.duration)
+        return VStack(spacing: 8) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.22))
+                    if shown.canScrub {
+                        Capsule().fill(.white)
+                            .frame(width: geo.size.width
+                                   * CGFloat(min(max(shown.fraction, 0), 1)))
+                    }
+                }
+            }
+            .frame(height: 8)
+            HStack {
+                Text(clock(model.position))
+                Spacer()
+                Text(shown.canScrub ? clock(model.duration) : "--:--")
+            }
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.75))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(EchoPlayerStatus.progressAccessibilityValue(
+            position: model.position, duration: model.duration))
+    }
+
+    /// 超大播控：上一首/播放暂停/下一首整圆可点；无上一首/下一首
+    /// 时对应键禁用变淡（与普通页 hasPrevious/hasNext 同口径）。
+    private func carTransport(playDiameter: CGFloat,
+                              skipDiameter: CGFloat) -> some View {
+        HStack(spacing: 16) {
+            carSkipButton(isNext: false, diameter: skipDiameter)
+            Button {
+                echoHaptic()
+                Task { await model.toggle() }
+            } label: {
+                ZStack {
+                    Circle().fill(.white)
+                    if model.isPreparing || model.isBuffering {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.black)
+                    } else {
+                        Image(systemName: model.isPlaying
+                              ? "pause.fill" : "play.fill")
+                            .font(.system(size: playDiameter * 0.42,
+                                          weight: .bold))
+                            .foregroundStyle(.black)
+                            // play 三角视觉重心偏左，右移一点居中。
+                            .offset(x: model.isPlaying ? 0 : 4)
+                    }
+                }
+                .frame(width: playDiameter, height: playDiameter)
+                .contentShape(Circle())
+            }
+            .buttonStyle(EchoPressableStyle())
+            .disabled(model.isPreparing || model.isBuffering)
+            .accessibilityLabel(model.isPreparing || model.isBuffering
+                                ? "正在加载"
+                                : (model.isPlaying ? "暂停" : "播放"))
+            carSkipButton(isNext: true, diameter: skipDiameter)
+        }
+    }
+
+    private func carSkipButton(isNext: Bool,
+                               diameter: CGFloat) -> some View {
+        let enabled = isNext ? model.hasNext : model.hasPrevious
+        return Button {
+            performSkip(isNext: isNext)
+        } label: {
+            Image(systemName: isNext
+                  ? "forward.fill" : "backward.fill")
+                .font(.system(size: diameter * 0.4, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: diameter, height: diameter)
+                .background(.white.opacity(0.16), in: Circle())
+                .overlay {
+                    Circle().strokeBorder(.white.opacity(0.2),
+                                          lineWidth: 1)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel(isNext ? "下一首" : "上一首")
+    }
+
+    /// 大收藏键：整条胶囊可点，状态与普通页星标同一数据源。
+    private func carFavoriteButton(_ track: Track,
+                                   minHeight: CGFloat) -> some View {
+        let favorite = model.isFavorite(track)
+        return Button {
+            echoHaptic()
+            model.toggleFavorite(track)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: favorite ? "star.fill" : "star")
+                    .font(.system(size: 26, weight: .semibold))
+                Text(favorite ? "已收藏" : "收藏")
+                    .font(.title2.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: minHeight)
+            .background(.white.opacity(favorite ? 0.28 : 0.14),
+                        in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 1)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(EchoPressableStyle())
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: favorite)
+        .accessibilityLabel(favorite ? "取消收藏" : "收藏")
+        .accessibilityAddTraits(favorite ? [.isSelected] : [])
     }
 
     // MARK: 紧凑单栏（手机竖屏）
@@ -1746,6 +2055,10 @@ public struct PlayerView: View {
         Menu {
             lyricsTimingControls
             Divider()
+            Button { enterCarMode() } label: {
+                Label("车载模式", systemImage: "car.fill")
+            }
+            Divider()
             Button {
                 Task {
                     let artist = await model.resolveArtist(for: track)
@@ -1876,7 +2189,8 @@ public struct PlayerView: View {
             Color.clear.frame(height: metrics.utilityGap)
             controlLayer(offset: 128, showDelay: 0.10, hideDelay: 0,
                          collapsed: collapsed) {
-                bottomBar(lyricsSelected: lyricsSelected,
+                bottomBar(width: width,
+                          lyricsSelected: lyricsSelected,
                           queueSelected: queueSelected,
                           onLyrics: onLyrics, onQueue: onQueue)
                     .frame(height: metrics.utilityHeight)
@@ -2254,46 +2568,59 @@ public struct PlayerView: View {
         #endif
     }
 
-    /// 底栏：左 AirPlay，右组 歌词 / 睡眠定时 / 均衡器 / 队列。
-    private func bottomBar(lyricsSelected: Bool, queueSelected: Bool,
+    /// 底栏：左 AirPlay，右组 车载 / 歌词 / 睡眠定时 / 均衡器 / 队列。
+    /// 六个 44pt 键在窄屏（控制宽 <340）收紧间距，不挤出屏幕。
+    private func bottomBar(width: CGFloat,
+                           lyricsSelected: Bool, queueSelected: Bool,
                            onLyrics: @escaping () -> Void,
                            onQueue: @escaping () -> Void) -> some View {
-        HStack(spacing: 0) {
+        // 极窄控制宽（<300，如折叠屏窄栏）键边长收到 40，
+        // 六键+间距仍放得下，不裁掉任何入口。
+        let side: CGFloat = width >= 300 ? 44 : 40
+        return HStack(spacing: 0) {
             #if os(iOS) && canImport(AVKit)
             EchoAirPlayButton()
-                .frame(width: 44, height: 44)
+                .frame(width: side, height: 44)
                 .accessibilityLabel("隔空播放")
             #else
-            bottomButton("airplayaudio", "隔空播放", selected: false) {}
+            bottomButton("airplayaudio", "隔空播放", selected: false,
+                         side: side) {}
             #endif
-            Spacer(minLength: 12)
-            HStack(spacing: 8) {
+            Spacer(minLength: 4)
+            HStack(spacing: width >= 340 ? 8 : 2) {
+                bottomButton("car.fill", "车载模式", selected: false,
+                             side: side) {
+                    enterCarMode()
+                }
                 bottomButton("quote.bubble", "歌词", selected: lyricsSelected,
-                             action: onLyrics)
+                             side: side, action: onLyrics)
                 bottomButton("moon.zzz", "睡眠定时",
                              selected: model.sleepEndDate != nil
-                                 || model.sleepAfterTrack) {
+                                 || model.sleepAfterTrack,
+                             side: side) {
                     echoHaptic()
                     showSleepTimer = true
                 }
                 bottomButton("slider.vertical.3", "均衡器",
-                             selected: model.eqSettings.enabled) {
+                             selected: model.eqSettings.enabled,
+                             side: side) {
                     echoHaptic()
                     showEQ = true
                 }
                 bottomButton("list.bullet", "待播清单", selected: queueSelected,
-                             action: onQueue)
+                             side: side, action: onQueue)
             }
         }
     }
 
     private func bottomButton(_ icon: String, _ label: String, selected: Bool,
+                              side: CGFloat = 44,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
-                .frame(width: 44, height: 44)
+                .frame(width: side, height: 44)
                 .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(.white.opacity(selected ? 0.16 : 0))
@@ -2779,6 +3106,12 @@ struct LyricsPage: View {
         self.onLyricsFrame = onLyricsFrame
     }
     @State private var browsing = false
+    @State private var showDisplaySettings = false
+    /// 字号/行距倍率（持久化；字号静态+流动都生效，行距静态生效）。
+    @AppStorage(EchoLyricsDisplay.fontScaleKey)
+    private var lyricsFontScale = 1.0
+    @AppStorage(EchoLyricsDisplay.lineSpacingScaleKey)
+    private var lyricsLineSpacingScale = 1.0
     @State private var resumeTask: Task<Void, Never>?
     @State private var seekTarget: Int?
     @State private var seekTask: Task<Void, Never>?
@@ -2789,7 +3122,22 @@ struct LyricsPage: View {
 
     private var fontSize: CGFloat {
         let base: CGFloat = isFullscreen ? 40 : 36
-        return min(60, max(26, base * lyricFontScale / 36))
+        // 先按动态字体夹 26–60，再乘用户倍率并放宽夹取到 18–72，
+        // 否则倍率两端被旧夹取吃掉、滑杆看似没反应。
+        let dynamic = min(60, max(26, base * lyricFontScale / 36))
+        let userScale = CGFloat(
+            EchoLyricsDisplay.clampedFontScale(lyricsFontScale))
+        return min(72, max(18, dynamic * userScale))
+    }
+
+    private var lineSpacingScale: CGFloat {
+        CGFloat(EchoLyricsDisplay.clampedLineSpacingScale(
+            lyricsLineSpacingScale))
+    }
+
+    /// 行内换行行距增量（随行距倍率增减，负值收紧）。
+    private var rowLineSpacing: CGFloat {
+        min(20, max(-6, (lineSpacingScale - 1) * fontSize * 0.35))
     }
     private var anchorPoint: UnitPoint { UnitPoint(x: 0.5, y: 0.36) }
     private var followAnimation: Animation? {
@@ -2848,6 +3196,16 @@ struct LyricsPage: View {
                     onControlsInteract?()
                 }
             }
+            toolbarButton("textformat.size", "歌词显示设置",
+                          selected: showDisplaySettings) {
+                showDisplaySettings.toggle()
+                echoHaptic()
+                onControlsInteract?()
+            }
+            .popover(isPresented: $showDisplaySettings,
+                     arrowEdge: .top) {
+                lyricsDisplaySettings
+            }
             if let onToggleFullscreen {
                 toolbarButton(isFullscreen
                               ? "arrow.down.right.and.arrow.up.left"
@@ -2885,6 +3243,58 @@ struct LyricsPage: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
+    /// 歌词显示设置浮层：字号/行距倍率滑杆（即时生效、持久化），
+    /// 可一键恢复默认。行距作用范围如实写明，不做假开关。
+    private var lyricsDisplaySettings: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("歌词显示")
+                .font(.headline)
+            displaySlider(label: "字号", value: $lyricsFontScale,
+                          range: EchoLyricsDisplay.fontScaleRange)
+            displaySlider(label: "行距", value: $lyricsLineSpacingScale,
+                          range: EchoLyricsDisplay.lineSpacingScaleRange)
+            Text("字号对静态与流动歌词都生效；行距对静态歌词生效，流动歌词行距随字号自动排版。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("恢复默认") {
+                lyricsFontScale = 1
+                lyricsLineSpacingScale = 1
+                echoHaptic()
+                onControlsInteract?()
+            }
+            .disabled(lyricsFontScale == 1
+                      && lyricsLineSpacingScale == 1)
+        }
+        .padding(20)
+        .frame(width: 300)
+        // 浮层是系统材质底：用语义色与强调色，不继承播放页白字白 tint，
+        // 否则浅色浮层上滑杆/文字会白底白字看不见。
+        .foregroundStyle(.primary)
+        .tint(.accentColor)
+        .presentationCompactAdaptation(.popover)
+    }
+
+    private func displaySlider(label: String,
+                               value: Binding<Double>,
+                               range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.subheadline.weight(.medium))
+                .frame(width: 36, alignment: .leading)
+            Slider(value: value, in: range, step: 0.05) {
+                Text(label)
+            }
+            .accessibilityLabel("歌词\(label)倍率")
+            .accessibilityValue(
+                "\(Int((value.wrappedValue * 100).rounded()))%")
+            Text("\(Int((value.wrappedValue * 100).rounded()))%")
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .trailing)
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         Group {
@@ -2897,12 +3307,27 @@ struct LyricsPage: View {
                 // 扣掉浮层高度，否则文字与「重新加载」会压到进度条上。
                 Group {
                     if model.isLoadingLyrics && model.lyrics == nil {
-                        VStack(spacing: EchoSpace.l) {
-                            ProgressView().tint(.white)
-                            Text("歌词加载中…")
-                                .foregroundStyle(.white.opacity(0.7))
+                        // 骨架占位：固定行高/行距，歌词到了不跳版。
+                        VStack(alignment: .leading, spacing: 18) {
+                            ForEach([0.72, 0.5, 0.64, 0.42, 0.58],
+                                    id: \.self) { width in
+                                RoundedRectangle(cornerRadius: 6,
+                                                 style: .continuous)
+                                    .fill(.white.opacity(0.14))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 26)
+                                    .scaleEffect(x: width, anchor: .leading)
+                            }
+                            HStack(spacing: EchoSpace.s) {
+                                ProgressView().tint(.white)
+                                Text("歌词加载中…")
+                                    .foregroundStyle(.white.opacity(0.7))
+                            }
+                            .padding(.top, EchoSpace.s)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.horizontal, EchoSpace.xl)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .leading)
                     } else if model.currentTrack?.sourceID
                                 == model.localSource.id {
                         stateView(icon: "doc.text", title: "本地歌曲没有歌词",
@@ -2987,7 +3412,8 @@ struct LyricsPage: View {
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading,
-                               spacing: 25 * fontSize / 36) {
+                               spacing: 25 * fontSize / 36
+                                   * lineSpacingScale) {
                         Color.clear.frame(
                             height: synced ? viewport.size.height * 0.36 : 24)
                         ForEach(lines, id: \.offset) { item in
@@ -3003,6 +3429,7 @@ struct LyricsPage: View {
                                 isBrowsing: browsing || !synced,
                                 isSeekTarget: seekTarget == item.offset,
                                 fontSize: fontSize,
+                                lineSpacing: rowLineSpacing,
                                 synced: synced
                             ) {
                                 echoSelectionHaptic()
@@ -3057,6 +3484,16 @@ struct LyricsPage: View {
                             proxy.scrollTo(active, anchor: anchorPoint)
                         }
                     }
+                }
+                .onChange(of: lyricsFontScale) { _ in
+                    // 字号/行距改动后行高全变，把当前行重新锚回
+                    // 0.36 位置，不让歌词跳到别处（浏览中不打扰）。
+                    guard autoScroll, !browsing, let active else { return }
+                    proxy.scrollTo(active, anchor: anchorPoint)
+                }
+                .onChange(of: lyricsLineSpacingScale) { _ in
+                    guard autoScroll, !browsing, let active else { return }
+                    proxy.scrollTo(active, anchor: anchorPoint)
                 }
                 .onChange(of: autoScroll) { enabled in
                     if enabled, let active {
@@ -3128,6 +3565,7 @@ private struct LyricRowView: View, Equatable {
     let isBrowsing: Bool
     let isSeekTarget: Bool
     let fontSize: CGFloat
+    var lineSpacing: CGFloat = 0
     let synced: Bool
     let seek: () -> Void
 
@@ -3140,7 +3578,9 @@ private struct LyricRowView: View, Equatable {
             && lhs.visualDistance == rhs.visualDistance
             && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget
-            && lhs.fontSize == rhs.fontSize && lhs.synced == rhs.synced
+            && lhs.fontSize == rhs.fontSize
+            && lhs.lineSpacing == rhs.lineSpacing
+            && lhs.synced == rhs.synced
     }
 
     /// 透明与模糊在 6 行外已到极限，远行变化不重绘。
@@ -3177,6 +3617,7 @@ private struct LyricRowView: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             Text(text.isEmpty ? "♪" : text)
             .font(.system(size: fontSize, weight: .bold))
+            .lineSpacing(lineSpacing)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3197,6 +3638,7 @@ private struct LyricRowView: View, Equatable {
             if let translation, !translation.isEmpty {
                 Text(translation)
                     .font(.system(size: fontSize * 0.55, weight: .medium))
+                    .lineSpacing(lineSpacing * 0.55)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

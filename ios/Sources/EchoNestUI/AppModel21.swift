@@ -13,15 +13,31 @@ extension AppModel {
         statsRevision += 1
     }
 
-    // 睡眠定时
+    // 睡眠定时：到点前最后 30 秒渐弱音量，不突然停。
+    // Apple Music 走系统播放器、音量不受控，只能到点暂停。
     public func setSleepTimer(minutes: Int?) {
         sleepTask?.cancel(); sleepTask = nil; sleepAfterTrack = false
+        engine?.setOutputVolume(1)
         guard let minutes, minutes > 0 else { sleepEndDate = nil; return }
-        sleepEndDate = Date().addingTimeInterval(Double(minutes) * 60)
+        let total = Double(minutes) * 60
+        sleepEndDate = Date().addingTimeInterval(total)
         sleepTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+            let fadeSeconds = min(30, total)
+            try? await Task.sleep(
+                nanoseconds: UInt64((total - fadeSeconds) * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
+            // 渐弱：每 0.5 秒降一档，等功率曲线，降到 0 再暂停。
+            let steps = max(1, Int(fadeSeconds * 2))
+            for i in 1...steps {
+                if Task.isCancelled { return }
+                let t = Double(i) / Double(steps)
+                self.engine?.setOutputVolume(Float(cos(t * .pi / 2)))
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard !Task.isCancelled else { return }
             if self.isPlaying { await self.toggle() }
+            // 暂停后还原音量，下次手动播放不静音。
+            self.engine?.setOutputVolume(1)
             self.sleepEndDate = nil
         }
     }

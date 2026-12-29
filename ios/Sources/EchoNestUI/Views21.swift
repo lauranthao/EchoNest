@@ -1,6 +1,8 @@
 import SwiftUI
 import PlaybackCore
 import UniformTypeIdentifiers
+import CoreTransferable
+import ImageIO
 
 struct EQSettingsView: View {
     @ObservedObject var model: AppModel
@@ -85,6 +87,14 @@ struct StatsView: View {
     @State private var selectedBar: Int?
     /// 清空统计前的二次确认（不可撤销的破坏性操作）。
     @State private var confirmReset = false
+    /// 预渲染好的分享报告图及其对应的数据身份：身份与当前周期/数据
+    /// 不一致时绝不拿旧图分享（换周期后先显示生成中，渲染完再给入口）。
+    @State private var shareReport: EchoStatsReportImage?
+    @State private var shareReportIdentity: String?
+    /// 渲染失败对应的数据身份（只对这一份数据显示重试）。
+    @State private var shareReportFailedIdentity: String?
+    /// 重试代次：并入渲染任务 id，点重试能真正重新渲染。
+    @State private var shareAttempt = 0
 
     /// 缓存 formatter：DateFormatter 初始化很贵，逐行新建会拖慢列表滚动。
     private static let monthlyFormatter = makeFormatter("yyyy 年 M 月")
@@ -232,6 +242,9 @@ struct StatsView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 4, leading: 16,
                                       bottom: 4, trailing: 16))
+            // 只有有播放记录才进 statsContent，空数据没有分享入口，
+            // 空状态文案已说明听歌后才统计。
+            shareReportRow(summary, periodName: periodName)
         }
         Section("趋势") {
             Picker("指标", selection: $metric) {
@@ -333,6 +346,207 @@ struct StatsView: View {
 
     private func durationText(_ seconds: Double) -> String {
         echoStatsDurationText(seconds)
+    }
+
+    // MARK: 分享报告图
+
+    /// 分享图的数据身份：周期名 + 卡片上实际显示的全部文案。
+    /// 时长用显示文案不用原始秒数：播放中秒数每秒变、卡面一分钟才变，
+    /// 按秒数作身份会让分享行每秒闪回「生成中」反复重渲染。
+    private func shareIdentity(_ summary: StatsSummary, periodName: String) -> String {
+        "\(periodName)|\(echoStatsDurationText(summary.listenedSeconds))"
+            + "|\(summary.playCount)|\(summary.distinctTracks)"
+            + "|\(summary.distinctArtists)|\(summary.activeDays)"
+    }
+
+    /// 「分享报告图」行：图与当前数据对得上才给 ShareLink；
+    /// 生成中给占位、失败给重试，不出现点了没反应的死入口。
+    private func shareReportRow(_ summary: StatsSummary,
+                                periodName: String) -> some View {
+        let identity = shareIdentity(summary, periodName: periodName)
+        return Group {
+            if shareReportIdentity == identity, let shareReport {
+                ShareLink(item: shareReport,
+                          preview: SharePreview("\(periodName)听歌报告",
+                                                image: shareReport.previewImage)) {
+                    Label("分享报告图", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("把当前周期的听歌报告图分享出去")
+            } else if shareReportFailedIdentity == identity {
+                Button {
+                    shareReportFailedIdentity = nil
+                    shareAttempt += 1
+                } label: {
+                    Label("报告图生成失败，点按重试",
+                          systemImage: "exclamationmark.triangle")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("重新生成当前周期的听歌报告图")
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在生成报告图…").foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("正在生成报告图")
+            }
+        }
+        .frame(minHeight: 44)
+        .task(id: "\(identity)#\(shareAttempt)") {
+            await renderShareReport(summary, periodName: periodName, identity: identity)
+        }
+    }
+
+    /// 用 ImageRenderer 把真实数据卡片渲染成 PNG（最低 iOS 18 / macOS 15，
+    /// ImageRenderer 自 iOS 16 / macOS 13 可用）。同步渲染、主线程执行，
+    /// 换周期时旧任务已取消，不会把旧图写回盖掉新图。
+    @MainActor
+    private func renderShareReport(_ summary: StatsSummary,
+                                   periodName: String, identity: String) {
+        // 调用方保证 playCount > 0；这里再守一道，空数据不生成分享图。
+        guard summary.playCount > 0 else {
+            shareReportFailedIdentity = identity
+            return
+        }
+        let renderer = ImageRenderer(
+            content: EchoStatsReportCard(periodName: periodName, summary: summary))
+        renderer.scale = 3
+        renderer.isOpaque = true
+        guard let cgImage = renderer.cgImage,
+              let pngData = Self.pngData(from: cgImage) else {
+            if !Task.isCancelled { shareReportFailedIdentity = identity }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        shareReport = EchoStatsReportImage(
+            pngData: pngData,
+            previewImage: Image(decorative: cgImage, scale: 3))
+        shareReportIdentity = identity
+        shareReportFailedIdentity = nil
+    }
+
+    /// CGImage 编 PNG（ImageIO，iOS/macOS 通用，不绑 UIKit）。
+    private static func pngData(from cgImage: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data as CFMutableData, UTType.png.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+}
+
+/// 分享出去的报告图：PNG 数据走 Transferable，预览图与实际分享的是同一张。
+private struct EchoStatsReportImage: Transferable {
+    let pngData: Data
+    let previewImage: Image
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { report in
+            report.pngData
+        }
+        .suggestedFileName("EchoNest-听歌报告.png")
+    }
+}
+
+/// 听歌报告分享卡：只画当前 summary 的真实数字。
+/// 固定深色卡面、固定字号档，渲染结果不随系统深浅色/动态字号变化；
+/// 颜色全部写死，不用 accentColor/语义色，避免离屏渲染取到默认色。
+private struct EchoStatsReportCard: View {
+    let periodName: String
+    let summary: StatsSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 12) {
+                EchoGlyphTile(systemName: "music.note",
+                              tint: Color(red: 0.20, green: 0.56, blue: 0.92),
+                              side: 42)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("EchoNest")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Text("听歌报告")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                Spacer(minLength: 0)
+            }
+            Text(periodName)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.14), in: Capsule())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(echoStatsDurationText(summary.listenedSeconds))
+                    .font(.system(size: 44, design: .rounded, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Label("听歌时长", systemImage: "clock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            // 不用 LazyVGrid：懒布局离屏渲染可能缺块，固定两行两列用普通堆栈。
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    tile("play.circle.fill",
+                         Color(red: 0.95, green: 0.36, blue: 0.36),
+                         "\(summary.playCount) 次", "播放次数")
+                    tile("music.note",
+                         Color(red: 0.66, green: 0.36, blue: 0.90),
+                         "\(summary.distinctTracks) 首", "听过的歌")
+                }
+                HStack(spacing: 12) {
+                    tile("person.2.fill",
+                         Color(red: 0.22, green: 0.72, blue: 0.46),
+                         "\(summary.distinctArtists) 位", "听过的歌手")
+                    tile("calendar",
+                         Color(red: 0.97, green: 0.64, blue: 0.16),
+                         "\(summary.activeDays) 天", "听歌天数")
+                }
+            }
+            Text("数据来自本机真实播放记录")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.5))
+        }
+        .padding(28)
+        .frame(width: 360, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.07, green: 0.10, blue: 0.20),
+                         Color(red: 0.04, green: 0.16, blue: 0.18)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+        .environment(\.colorScheme, .dark)
+        .environment(\.dynamicTypeSize, .large)
+    }
+
+    private func tile(_ icon: String, _ tint: Color,
+                      _ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            EchoGlyphTile(systemName: icon, tint: tint, side: 26)
+            Text(value)
+                .font(.system(.title3, design: .rounded, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.7))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(.white.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: EchoTheme.radiusTile,
+                                         style: .continuous))
     }
 }
 

@@ -539,6 +539,9 @@ public final class AppModel: ObservableObject {
     private var appleMusicPollTask: Task<Void, Never>?
     /// 中途失败自动续播只试一次的歌 id，防死循环。
     private var autoRetriedTrackID: String?
+    /// 连续播放失败计数：自动跳下一首最多连跳 3 首，防整队坏歌死循环。
+    /// 成功出声或用户手动点播/切歌即清零。
+    private var consecutiveFailureCount = 0
     /// 搜索/刷新/扫描/恢复代次：旧请求回来时对不上就不回写。
     private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
@@ -3133,12 +3136,14 @@ public final class AppModel: ObservableObject {
             ? [track]
             : (list.contains(where: { $0.id == track.id }) ? list : [track] + list)
         shufflePlayed.removeAll()
+        consecutiveFailureCount = 0
         setQueue(tracks, currentID: track.id)
         await playCurrent(queue[queueIndex])
     }
 
     public func playQueueIndex(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
+        consecutiveFailureCount = 0
         setQueue(queue, currentID: queue[index].id)
         await playCurrent(queue[index])
     }
@@ -3240,7 +3245,8 @@ public final class AppModel: ObservableObject {
         publishNowPlaying()
     }
 
-    public func next(startAt: Double = 0) async {
+    public func next(startAt: Double = 0, manual: Bool = true) async {
+        if manual { consecutiveFailureCount = 0 }
         guard !queue.isEmpty else { return }
         if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
@@ -3273,6 +3279,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func previous() async {
+        consecutiveFailureCount = 0
         if position > 3 { await seek(to: 0); return }
         // 上一首按实际播放历史回退（随机时也对），没有历史退回队列顺序。
         while let lastID = playHistory.popLast() {
@@ -3380,9 +3387,28 @@ public final class AppModel: ObservableObject {
         }
         await coordinator?.markFailed(trackID: trackID, token: token)
         isPlaying = false; isBuffering = false
-        playbackErrorMessage = "播放中断：已自动重取地址续播还是失败，检查网络或云盘登录"
-        publishNowPlaying()
+        await handlePlaybackFailure(
+            reason: "播放中断，已自动重取地址续播还是失败，检查网络或云盘登录")
         _ = message
+    }
+
+    /// 播放失败统一收尾：说明原因并自动跳下一首，不卡死在坏歌上。
+    /// 连续失败最多自动跳 3 首；没下一首或连跳到上限就停下报错，
+    /// 防整队都坏时无限循环。跳歌提示走顶部小条（importNotice），
+    /// 不写 playbackErrorMessage——下一首开播会把它清掉，用户就看不到原因。
+    private func handlePlaybackFailure(reason: String) async {
+        consecutiveFailureCount += 1
+        let title = currentTrack?.title ?? "这首歌"
+        if hasNext, consecutiveFailureCount <= 3 {
+            importNotice = "《\(title)》播放失败：\(reason)，已自动跳到下一首"
+            await next(manual: false)
+        } else {
+            isPlaying = false; isBuffering = false
+            playbackErrorMessage = consecutiveFailureCount > 3
+                ? "连续 \(consecutiveFailureCount) 首播放失败，已停下：\(reason)"
+                : "《\(title)》播放失败：\(reason)"
+            publishNowPlaying()
+        }
     }
 
     private func playCurrent(_ track: Track, startAt: Double = 0) async {
@@ -3447,6 +3473,7 @@ public final class AppModel: ObservableObject {
                 track, token: String(generation), startAt: effectiveStartAt)
             guard generation == playGeneration else { return }
             isPlaying = true
+            consecutiveFailureCount = 0
             if pauseWhenReady {
                 pauseWhenReady = false
                 if await coordinator.pause() { isPlaying = false }
@@ -3495,7 +3522,10 @@ public final class AppModel: ObservableObject {
             let prefix = sourceName(forSourceID: track.sourceID)
                 .map { "来源「\($0)」：" } ?? ""
             if !Self.isCancellation(error) {
-                playbackErrorMessage = prefix + Self.humanError(error)
+                if generation == playGeneration { isPreparing = false }
+                await handlePlaybackFailure(
+                    reason: prefix + Self.humanError(error))
+                return
             }
         }
         if generation == playGeneration { isPreparing = false }
@@ -3511,8 +3541,8 @@ public final class AppModel: ObservableObject {
         guard let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource else {
             isPreparing = false
-            playbackErrorMessage = "Apple Music 未授权，先到设置里授权"
-            publishNowPlaying()
+            await handlePlaybackFailure(
+                reason: "Apple Music 未授权，先到设置里授权")
             return
         }
         do {
@@ -3532,6 +3562,7 @@ public final class AppModel: ObservableObject {
                 }
             }
             isPlaying = true
+            consecutiveFailureCount = 0
             if pauseWhenReady {
                 pauseWhenReady = false
                 AppleMusicSource.pausePlayback()
@@ -3576,8 +3607,11 @@ public final class AppModel: ObservableObject {
             isPlaying = false
             pauseWhenReady = false
             if !Self.isCancellation(error) {
-                playbackErrorMessage = "Apple Music 播放失败：\(error.localizedDescription)。"
-                    + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement"
+                if generation == playGeneration { isPreparing = false }
+                await handlePlaybackFailure(
+                    reason: "Apple Music 播放失败：\(error.localizedDescription)。"
+                        + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement")
+                return
             }
         }
         if generation == playGeneration { isPreparing = false }
@@ -3594,6 +3628,7 @@ public final class AppModel: ObservableObject {
     public func retryCurrent() {
         guard let track = currentTrack else { return }
         autoRetriedTrackID = nil
+        consecutiveFailureCount = 0
         Task { await playCurrent(track) }
     }
 
@@ -3797,6 +3832,16 @@ public final class AppModel: ObservableObject {
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: Self.queueKey)
         }
+    }
+
+    /// 退到后台/被系统挂起前落盘：队列快照+本地断点都强制写，
+    /// 关 App 重开接着上次歌曲位置（启动 restoreQueueSnapshot 恢复）。
+    public func persistPlaybackState() {
+        if let track = currentTrack, track.sourceID == localSource.id {
+            recordResume(id: track.id, position: position,
+                         duration: duration, force: true)
+        }
+        saveQueueSnapshot(force: true)
     }
 
     private func restoreQueueSnapshot() {
