@@ -332,7 +332,7 @@ extension AppModel {
         if track.sourceID.hasPrefix("appleMusic:") {
             // MusicKit audioVariants 自签常为空，amp-api audioTraits
             // 实测有真实档位，优先它。
-            if let text = await MotionArtworkService.shared
+            if let text = await AppleCatalogService.shared
                 .audioTraitsText(for: track) { return text }
             if let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource {

@@ -384,8 +384,6 @@ public final class AppModel: ObservableObject {
     /// 智能 AutoMix：分析节拍/调性/能量选混音点与淡化时长。
     /// 开着时接管队列自动切歌过渡，固定秒数交叉淡化不再叠加。
     @Published public var autoMixEnabled: Bool = true { didSet { UserDefaults.standard.set(autoMixEnabled, forKey: "echonest.autoMix") } }
-    /// 迷你条下滑收起（播放继续，点小封面钮或重新点歌恢复）。
-    @Published public var miniPlayerHidden = false
     /// 当前过渡计划说明（队列页显示，让用户知道这次怎么混）。
     @Published public private(set) var autoMixSummary: String?
     @Published public var themeAccent: ThemeAccent = .teal { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
@@ -2953,7 +2951,6 @@ public final class AppModel: ObservableObject {
             playbackErrorMessage = "离线模式下只能播放本地和已下载的歌曲"
             return
         }
-        miniPlayerHidden = false
         let tracks = list.isEmpty ? [track] : list
         setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
         await playCurrent(queue[queueIndex])
@@ -2961,7 +2958,6 @@ public final class AppModel: ObservableObject {
 
     public func playQueueIndex(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
-        miniPlayerHidden = false
         setQueue(queue, currentID: queue[index].id)
         await playCurrent(queue[index])
     }
@@ -3374,11 +3370,6 @@ public final class AppModel: ObservableObject {
 
     private func loadArtworkAndLyrics(_ track: Track, generation: Int,
                                       allowAutoMatch: Bool = true) async {
-        // Apple Music 动态封面预热：令牌+地址提前取，
-        // 开播放页直接全屏动，不现等网页包下载。
-        if track.sourceID.hasPrefix("appleMusic:") {
-            Task { await MotionArtworkService.shared.prefetch(for: track) }
-        }
         isLoadingLyrics = true
         defer { if generation == playGeneration { isLoadingLyrics = false } }
         if track.sourceID == localSource.id {
@@ -4167,7 +4158,7 @@ extension AppModel {
                 return server
             }
         }
-        return await MotionArtworkService.shared.artistBiography(
+        return await AppleCatalogService.shared.artistBiography(
             name: artist.name, sourceArtistID: artist.sourceArtistID)
     }
 

@@ -231,33 +231,6 @@ public struct RootView: View {
             } else {
                 tabsWithMiniPlayer
             }
-            if model.miniPlayerHidden, let track = model.currentTrack,
-               !showPlayer {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button {
-                            withAnimation(.spring(response: 0.38,
-                                                  dampingFraction: 0.85)) {
-                                model.miniPlayerHidden = false
-                            }
-                        } label: {
-                            CoverView(model: model, track: track,
-                                      cornerRadius: 22)
-                                .frame(width: 44, height: 44)
-                                .shadow(color: .black.opacity(0.25),
-                                        radius: 8, y: 3)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("显示迷你播放器")
-                    }
-                }
-                .padding(.trailing, 16)
-                .padding(.bottom, 84)
-                .transition(.scale.combined(with: .opacity))
-                .zIndex(5)
-            }
             if showPlayer {
                 PlayerView(model: model, namespace: playerNamespace,
                            onClose: { withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { showPlayer = false } },
@@ -442,31 +415,42 @@ public struct RootView: View {
         }
     }
 
-    /// 迷你条：iOS 26.1 系统 tab accessory（inline/expanded 两形态）；
-    /// 旧系统 safeAreaInset 留出底栏高度。播放页 overlay 打开时隐藏。
+    /// 迷你条照 Soda 挂载：有歌才挂（空挂 accessory 会在底栏
+    /// 上方留一块空玻璃）。iOS 26 系统 tabViewBottomAccessory，
+    /// 滚动/搜索时系统自动收成 inline、停下展开；旧系统
+    /// safeAreaInset 留出底栏高度。播放页打开时不挂。
     @ViewBuilder
     private var tabsWithMiniPlayer: some View {
-        // 不走 iOS 26 tabViewBottomAccessory：系统容器吞下滑手势，
-        // 迷你条收不起来（build56 真机）。自有 safeAreaInset 容器，
-        // 下滑手势必达；位置仍在底栏上方。
-        tabs.safeAreaInset(edge: .bottom) {
-            if let track = model.currentTrack, !showPlayer,
-               !model.miniPlayerHidden {
-                MiniPlayerBar(model: model, track: track,
-                              namespace: playerNamespace) {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                        showPlayer = true
+        if let track = model.currentTrack, !showPlayer {
+            if #available(iOS 26.0, *) {
+                tabs.tabViewBottomAccessory {
+                    MiniAccessoryContent(model: model, track: track,
+                                         namespace: playerNamespace) {
+                        withAnimation(.spring(response: 0.42,
+                                              dampingFraction: 0.86)) {
+                            showPlayer = true
+                        }
                     }
                 }
-                .frame(maxWidth: 760)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 56)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                tabs.safeAreaInset(edge: .bottom) {
+                    MiniPlayerBar(model: model, track: track,
+                                  namespace: playerNamespace) {
+                        withAnimation(.spring(response: 0.42,
+                                              dampingFraction: 0.86)) {
+                            showPlayer = true
+                        }
+                    }
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, 52)
+                    .transition(.move(edge: .bottom)
+                        .combined(with: .opacity))
+                }
             }
+        } else {
+            tabs
         }
-        .animation(.spring(response: 0.38, dampingFraction: 0.85),
-                   value: model.miniPlayerHidden)
     }
 }
 
@@ -3704,7 +3688,7 @@ struct ArtistDetailView: View {
     @State private var coverData: Data?
     @State private var heroTitleVisible = true
     @State private var lastLoadedAt: Date?
-    @State private var editorial: MotionArtworkService.ArtistEditorial?
+    @State private var editorial: AppleCatalogService.ArtistEditorial?
     @State private var editorialImage: Data?
     @State private var editorialTint: Color?
     @State private var nameInImage = false
@@ -3812,7 +3796,7 @@ struct ArtistDetailView: View {
         .task(id: artist.id) { coverData = await model.coverData(for: artist) }
         .task(id: "editorial:\(artist.id)") {
             // 歌手写真（amp-api editorial artwork），不是专辑封面。
-            editorial = await MotionArtworkService.shared.artistEditorial(
+            editorial = await AppleCatalogService.shared.artistEditorial(
                 name: artist.name, sourceArtistID: artist.sourceArtistID)
             if let url = editorial?.imageURL,
                let (data, _) = try? await URLSession.shared.data(from: url) {
@@ -4125,7 +4109,7 @@ struct ArtistDetailView: View {
     /// 最新发行：参考图深色大卡（小封面+日期+标题+首数+加号），
     /// 数据优先 amp-api latest-release，本地专辑兜底。
     private func latestReleaseCard(
-        _ latest: MotionArtworkService.ArtistEditorial.LatestRelease
+        _ latest: AppleCatalogService.ArtistEditorial.LatestRelease
     ) -> some View {
         let album = albums.first {
             $0.sourceAlbumID.contains(latest.albumID)
@@ -4190,7 +4174,7 @@ struct ArtistDetailView: View {
     /// 推荐专辑：深色卡，小字「推荐专辑」+ 标题 + 简介 + 加号，
     /// 数据 amp-api featured-albums（简介 editorialNotes）。
     private func featuredAlbumCard(
-        _ featured: MotionArtworkService.ArtistEditorial.LatestRelease
+        _ featured: AppleCatalogService.ArtistEditorial.LatestRelease
     ) -> some View {
         let album = albums.first {
             $0.sourceAlbumID.contains(featured.albumID)
