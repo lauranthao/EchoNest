@@ -3,7 +3,8 @@ import WidgetKit
 
 // EchoNest 桌面小组件（iOS 16，WidgetKit）。
 //
-// 数据来源：App Group `group.com.haostudio.echonest` 的共享 UserDefaults，
+// 数据来源：App Group `group.com.haostudio.echonest`，双通道——
+// 先读共享 UserDefaults，读不到再读共享容器文件 widget-state.json，
 // 由主 App 在切歌 / 播放 / 暂停时写入以下键，并调用
 // `WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")` 刷新：
 //   - echonest.widget.title     String  当前歌曲名
@@ -30,36 +31,73 @@ private enum WidgetSharedData {
     static let durationKey = "echonest.widget.duration"
     static let updatedAtKey = "echonest.widget.updatedAt"
 
-    /// 从共享 UserDefaults 读取当前播放信息；无数据（从未播放，
-    /// 或 App Group 被自签剥掉读不到）时返回 nil，由界面显示占位。
+    static var containerURL: URL? {
+        FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupID)
+    }
+
+    /// 先读共享 UserDefaults，读不到再读共享容器文件 widget-state.json；
+    /// 两条都无数据时返回 nil，由界面按容器是否拿到显示不同占位。
     static func currentEntry() -> EchoNestEntry? {
-        guard let defaults = UserDefaults(suiteName: appGroupID) else {
+        if let defaults = UserDefaults(suiteName: appGroupID) {
+            let title = defaults.string(forKey: titleKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !title.isEmpty {
+                let updatedAtRaw = defaults.double(forKey: updatedAtKey)
+                return EchoNestEntry(
+                    date: Date(),
+                    title: title,
+                    artist: defaults.string(forKey: artistKey)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                    isPlaying: defaults.bool(forKey: isPlayingKey),
+                    hasData: true,
+                    position: max(0, defaults.double(forKey: positionKey)),
+                    duration: max(0, defaults.double(forKey: durationKey)),
+                    updatedAt: updatedAtRaw > 0
+                        ? Date(timeIntervalSince1970: updatedAtRaw) : nil
+                )
+            }
+        }
+        guard let container = containerURL,
+              let data = try? Data(contentsOf: container
+                .appendingPathComponent("widget-state.json")),
+              let json = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else {
             return nil
         }
-        let title = defaults.string(forKey: titleKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !title.isEmpty else {
-            return nil
-        }
-        let artist = defaults.string(forKey: artistKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let isPlaying = defaults.bool(forKey: isPlayingKey)
-        let updatedAtRaw = defaults.double(forKey: updatedAtKey)
+        let title = (json["title"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let updatedAtRaw = (json["updatedAt"] as? NSNumber)?.doubleValue ?? 0
         return EchoNestEntry(
             date: Date(),
             title: title,
-            artist: artist,
-            isPlaying: isPlaying,
+            artist: (json["artist"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            isPlaying: (json["isPlaying"] as? NSNumber)?.boolValue ?? false,
             hasData: true,
-            position: max(0, defaults.double(forKey: positionKey)),
-            duration: max(0, defaults.double(forKey: durationKey)),
+            position: max(0, (json["position"] as? NSNumber)?.doubleValue ?? 0),
+            duration: max(0, (json["duration"] as? NSNumber)?.doubleValue ?? 0),
             updatedAt: updatedAtRaw > 0
                 ? Date(timeIntervalSince1970: updatedAtRaw) : nil
         )
     }
 
+    /// 占位分两种：共享容器都拿不到 = 签名未保留 App Group，
+    /// 主 App 写什么小组件都读不到，如实说清；容器能拿到只是
+    /// 还没播放数据，才显示暂无播放。
     static var placeholderEntry: EchoNestEntry {
-        EchoNestEntry(
+        guard containerURL != nil else {
+            return EchoNestEntry(
+                date: Date(),
+                title: "读不到共享数据",
+                artist: "签名未保留 App Group",
+                isPlaying: false,
+                hasData: false,
+                position: 0, duration: 0, updatedAt: nil
+            )
+        }
+        return EchoNestEntry(
             date: Date(),
             title: "暂无播放",
             artist: "打开 EchoNest 选一首歌",
