@@ -331,7 +331,11 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var appleMusicStatus: String =
         AppleMusicSource.authorizationText()
     @Published public var shuffle: Bool {
-        didSet { UserDefaults.standard.set(shuffle, forKey: Self.shuffleKey) }
+        didSet {
+            UserDefaults.standard.set(shuffle, forKey: Self.shuffleKey)
+            // 开关随机都从新一轮开始，不沿用上一轮的已播记录。
+            if shuffle != oldValue { shufflePlayed.removeAll() }
+        }
     }
     @Published public var repeatMode: RepeatMode {
         didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: Self.repeatKey) }
@@ -480,7 +484,9 @@ public final class AppModel: ObservableObject {
     }
     private var playGeneration = 0
     private var playHistory: [String] = []
-    private var shuffleBag: [String] = []
+    /// 随机播放本轮已经播过的歌 id。不选重复模式时，一轮播完就停，
+    /// 与顺序播放走到队尾的行为一致；只有 repeatMode == .all 才洗牌重来。
+    private var shufflePlayed: Set<String> = []
     private var pauseWhenReady = false
     /// Apple Music 系统播放器进度轮询任务。
     private var appleMusicPollTask: Task<Void, Never>?
@@ -622,7 +628,11 @@ public final class AppModel: ObservableObject {
     }
     public var hasNext: Bool {
         if queue.isEmpty { return false }
-        if shuffle && queue.count > 1 { return true }
+        if shuffle && queue.count > 1 {
+            if repeatMode == .all { return true }
+            let currentID = currentTrack?.id
+            return queue.contains { $0.id != currentID && !shufflePlayed.contains($0.id) }
+        }
         return queue.indices.contains(queueIndex + 1) || repeatMode == .all
     }
     public var hasPrevious: Bool { queue.indices.contains(queueIndex - 1) || position > 3 }
@@ -3074,6 +3084,7 @@ public final class AppModel: ObservableObject {
         let tracks = list.isEmpty
             ? [track]
             : (list.contains(where: { $0.id == track.id }) ? list : [track] + list)
+        shufflePlayed.removeAll()
         setQueue(tracks, currentID: track.id)
         await playCurrent(queue[queueIndex])
     }
@@ -3185,12 +3196,24 @@ public final class AppModel: ObservableObject {
         guard !queue.isEmpty else { return }
         if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
-            // 洗牌袋：一轮内不重复，抽完再洗（不含当前歌）。
-            shuffleBag.removeAll { id in !queue.contains { $0.id == id } }
-            if shuffleBag.isEmpty {
-                shuffleBag = queue.map(\.id).filter { $0 != currentTrack?.id }.shuffled()
+            // 一轮内不重复（不含当前歌）。这一轮都播过了：
+            // 列表循环才清空已播记录重洗，否则和顺序播放一样停在这里。
+            var remaining = queue.map(\.id).filter {
+                $0 != currentTrack?.id && !shufflePlayed.contains($0)
             }
-            let nextID = shuffleBag.removeFirst()
+            if remaining.isEmpty {
+                guard repeatMode == .all else {
+                    playHistory.removeLast()
+                    return
+                }
+                shufflePlayed.removeAll()
+                remaining = queue.map(\.id).filter { $0 != currentTrack?.id }
+            }
+            guard let nextID = remaining.randomElement() else {
+                playHistory.removeLast()
+                return
+            }
+            shufflePlayed.insert(nextID)
             setQueue(queue, currentID: nextID)
         } else if playbackQueue.advance(repeatAll: repeatMode == .all) != nil {
             syncQueue()
@@ -3248,6 +3271,7 @@ public final class AppModel: ObservableObject {
         currentTrack = nil; position = 0; duration = 0
         restoredPosition = nil
         lyrics = nil; coverURL = nil; coverData = nil; isLoadingLyrics = false
+        shufflePlayed.removeAll()
         setQueue([], currentID: nil)
         saveQueueSnapshot(force: true)
         publishNowPlaying()
@@ -3627,6 +3651,7 @@ public final class AppModel: ObservableObject {
             return
         }
         guard snapshot.queue.indices.contains(snapshot.index) else { return }
+        shufflePlayed.removeAll()
         setQueue(snapshot.queue, currentID: snapshot.queue[snapshot.index].id)
         let track = snapshot.queue[snapshot.index]
         currentTrack = track
