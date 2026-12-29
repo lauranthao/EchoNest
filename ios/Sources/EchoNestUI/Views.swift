@@ -2311,9 +2311,17 @@ struct AlbumsListView: View {
             case .recent, .count:
                 sorted = albums
             }
-            let groups = Dictionary(grouping: sorted) { echoInitial($0.title) }
+            let groups: [(letter: String, albums: [Album])]
+            switch sort {
+            case .title, .artist:
+                groups = Dictionary(grouping: sorted) {
+                    echoInitial(sort == .artist ? $0.artist : $0.title)
+                }
                 .map { (letter: $0.key, albums: $0.value) }
                 .sorted { $0.letter < $1.letter }
+            default:
+                groups = [(letter: "", albums: sorted)]
+            }
             return (sorted, groups)
         }
     }
@@ -2324,7 +2332,7 @@ struct AlbumsListView: View {
         Group {
             if isGrid {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: EchoSpace.l)],
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: EchoSpace.l)],
                               spacing: EchoSpace.xl) {
                         ForEach(sorted) { album in
                             NavigationLink(value: EchoDestination.album(album)) {
@@ -2349,12 +2357,12 @@ struct AlbumsListView: View {
                     ZStack(alignment: .trailing) {
                         List {
                             ForEach(groups, id: \.letter) { group in
-                                Section(group.letter) {
+                                Section {
                                     ForEach(group.albums) { album in
                                         NavigationLink(value: EchoDestination.album(album)) {
                                             HStack(spacing: EchoSpace.m) {
                                                 AlbumCoverView(model: model, album: album)
-                                                    .frame(width: 52, height: 52)
+                                                    .frame(width: 56, height: 56)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(album.title).lineLimit(1)
                                                     Text(album.artist).font(.caption)
@@ -2366,12 +2374,14 @@ struct AlbumsListView: View {
                                         }
                                         .contextMenu { AlbumMenuItems(model: model, album: album) }
                                     }
+                                } header: {
+                                    if !group.letter.isEmpty { Text(group.letter) }
                                 }
                                 .id(group.letter)
                             }
                         }
                         .listStyle(.plain)
-                        AlphabetIndexBar(letters: groups.map(\.letter)) { letter in
+                        AlphabetIndexBar(letters: groups.map(\.letter).filter { !$0.isEmpty }) { letter in
                             withAnimation { proxy.scrollTo(letter, anchor: .top) }
                         }
                     }
@@ -2419,9 +2429,11 @@ struct ArtistsListView: View {
                     $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
                 }
             }
-            let groups = Dictionary(grouping: sorted) { echoInitial($0.name) }
-                .map { (letter: $0.key, artists: $0.value) }
-                .sorted { $0.letter < $1.letter }
+            let groups: [(letter: String, artists: [Artist])] = sort == .count
+                ? [(letter: "", artists: sorted)]
+                : Dictionary(grouping: sorted) { echoInitial($0.name) }
+                    .map { (letter: $0.key, artists: $0.value) }
+                    .sorted { $0.letter < $1.letter }
             return (sorted, groups)
         }
     }
@@ -2444,13 +2456,13 @@ struct ArtistsListView: View {
                     ZStack(alignment: .trailing) {
                         List {
                             ForEach(groups, id: \.letter) { group in
-                                Section(group.letter) {
+                                Section {
                                     ForEach(group.artists) { artist in
                                         NavigationLink(value: EchoDestination.artist(artist)) {
                                             HStack(spacing: EchoSpace.m) {
                                                 ArtistCoverView(model: model, artist: artist,
-                                                                cornerRadius: 24)
-                                                    .frame(width: 48, height: 48)
+                                                                cornerRadius: 28)
+                                                    .frame(width: 56, height: 56)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     Text(artist.name).lineLimit(1)
                                                     if let count = artist.albumCount {
@@ -2468,12 +2480,14 @@ struct ArtistsListView: View {
                                         }
                                         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
                                     }
+                                } header: {
+                                    if !group.letter.isEmpty { Text(group.letter) }
                                 }
                                 .id(group.letter)
                             }
                         }
                         .listStyle(.plain)
-                        AlphabetIndexBar(letters: groups.map(\.letter)) { letter in
+                        AlphabetIndexBar(letters: groups.map(\.letter).filter { !$0.isEmpty }) { letter in
                             withAnimation { proxy.scrollTo(letter, anchor: .top) }
                         }
                     }
@@ -2522,7 +2536,7 @@ struct PlaylistsListView: View {
         Group {
             if isGrid {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: EchoSpace.l)],
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 220), spacing: EchoSpace.l)],
                               spacing: EchoSpace.xl) {
                         ForEach(sorted) { playlist in
                             NavigationLink(value: EchoDestination.playlist(playlist)) {
@@ -2547,7 +2561,7 @@ struct PlaylistsListView: View {
                     NavigationLink(value: EchoDestination.playlist(playlist)) {
                         HStack(spacing: EchoSpace.m) {
                             PlaylistCoverView(model: model, playlist: playlist)
-                                .frame(width: 52, height: 52)
+                                .frame(width: 56, height: 56)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(playlist.name).lineLimit(1)
                                 if let count = playlist.songCount {
@@ -3080,7 +3094,7 @@ struct DetailSearchBar: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.body)
                         .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
