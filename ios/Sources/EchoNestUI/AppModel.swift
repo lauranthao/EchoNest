@@ -2980,7 +2980,7 @@ public final class AppModel: ObservableObject {
     /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
     /// 自动匹配批量期：逐首改 cloudTracks 会让所有页面逐首重渲染
     /// （900 首匹配期间整个 app 卡）。批量期只攒，结束一次套用。
-    var lastWidgetState: String?
+    var lastWidgetPublish: WidgetPublishSnapshot?
     private var matchedBatchDepth = 0
     private var pendingCoverRevision = false
     private var pendingMatchedCloud: [String: Track] = [:]
@@ -3263,6 +3263,8 @@ public final class AppModel: ObservableObject {
         }
         saveQueueSnapshot(force: true)
         publishNowPlaying()
+        // seek 后小组件进度立即对齐，不等 tick 去重放行。
+        publishWidgetState(force: true)
     }
 
     public func stop() async {

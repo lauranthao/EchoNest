@@ -7,6 +7,15 @@ import AVFoundation
 import WidgetKit
 #endif
 
+/// 上次写给小组件的快照：去重时按它预测当前进度。
+struct WidgetPublishSnapshot {
+    var key: String
+    var position: Double
+    var duration: Double
+    var at: Date
+    var isPlaying: Bool
+}
+
 extension AppModel {
     /// 结束当前听歌统计事件并落盘（切歌/播完/停止时）。
     func endStatsSession() {
@@ -102,16 +111,35 @@ extension AppModel {
         await prepareNextTrack(track)
     }
     // 小组件数据（App Group；自签剥权限时读不到，只显示占位）
-    public func publishWidgetState() {
-        // tick 每 0.25 秒调一次：内容没变不写 defaults、不刷小组件，
-        // 不然 WidgetCenter 每秒被刷四次，系统和 app 一起卡。
-        let state = "\(currentTrack?.title ?? "")|\(currentTrack?.artist ?? "")|\(isPlaying)"
-        guard state != lastWidgetState else { return }
-        lastWidgetState = state
+    public func publishWidgetState(force: Bool = false) {
+        // tick 每 0.25 秒调一次。进度靠 position+updatedAt 让小组件
+        // 用 ProgressView(timerInterval:) 自己走，不需要每秒 reload
+        // （WidgetKit 刷新预算耗不起）。同曲同状态时先按上次快照
+        // 预测当前位置，误差 <2 秒说明只是正常播放推进，跳过；
+        // seek/切歌/播放暂停/时长刚拿到都会让预测对不上，立即发。
+        let now = Date()
+        let pos = position.isFinite ? max(0, position) : 0
+        let dur = duration.isFinite ? max(0, duration) : 0
+        let key = "\(currentTrack?.id ?? "")|\(currentTrack?.title ?? "")|\(currentTrack?.artist ?? "")|\(isPlaying)"
+        if !force, let last = lastWidgetPublish,
+           last.key == key, last.isPlaying == isPlaying,
+           abs(last.duration - dur) < 1 {
+            let predicted = isPlaying
+                ? last.position + now.timeIntervalSince(last.at)
+                : last.position
+            if abs(predicted - pos) < 2 { return }
+        }
+        lastWidgetPublish = WidgetPublishSnapshot(
+            key: key, position: pos, duration: dur, at: now,
+            isPlaying: isPlaying)
         let defaults = UserDefaults(suiteName: "group.com.haostudio.echonest")
         defaults?.set(currentTrack?.title ?? "", forKey: "echonest.widget.title")
         defaults?.set(currentTrack?.artist ?? "", forKey: "echonest.widget.artist")
         defaults?.set(isPlaying, forKey: "echonest.widget.isPlaying")
+        defaults?.set(pos, forKey: "echonest.widget.position")
+        defaults?.set(dur, forKey: "echonest.widget.duration")
+        defaults?.set(now.timeIntervalSince1970,
+                      forKey: "echonest.widget.updatedAt")
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")
         #endif

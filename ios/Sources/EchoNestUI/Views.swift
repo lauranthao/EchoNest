@@ -5776,15 +5776,22 @@ struct SearchView: View {
                 historySection
             } else {
                 scopeBar
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: EchoSpace.l,
                                               bottom: 4, trailing: EchoSpace.l))
                 if model.isSearching {
                     HStack { ProgressView(); Text("搜索中…") }
                         .frame(minHeight: 44)
+                        .listRowBackground(Color.clear)
                 }
                 if scope == .all, let topResult {
-                    Section("最佳结果") { topResultRow(topResult) }
+                    Section {
+                        topResultRow(topResult)
+                            .listRowBackground(Color.clear)
+                    } header: {
+                        Text("最佳结果").listRowBackground(Color.clear)
+                    }
                 }
                 if scope == .all || scope == .artists {
                     artistSection
@@ -5825,6 +5832,7 @@ struct SearchView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, EchoSpace.xl)
+                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                     }
                 }
@@ -5883,6 +5891,7 @@ struct SearchView: View {
                 EmptyState(icon: "magnifyingglass", title: "搜你的服务器和本地歌曲",
                            message: "输入歌名就搜，本地、服务器和云盘一起搜")
                     .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
         } else {
@@ -5908,6 +5917,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .listRowBackground(Color.clear)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             historyRaw = history.filter { $0 != item }
@@ -5925,6 +5935,7 @@ struct SearchView: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
+                .listRowBackground(Color.clear)
             }
         }
     }
@@ -5988,6 +5999,7 @@ struct SearchView: View {
                             sourceBadge(isLocal: artist.sourceID == model.localSource.id)
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { ArtistMenuItems(model: model, artist: artist) }
                 }
                 if scope == .all && model.searchArtists.count > 5 {
@@ -5996,8 +6008,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌手") }
+            } header: { Text("歌手").listRowBackground(Color.clear) }
         }
     }
 
@@ -6019,6 +6032,7 @@ struct SearchView: View {
                             sourceBadge(isLocal: album.sourceID == model.localSource.id)
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { AlbumMenuItems(model: model, album: album) }
                 }
                 if scope == .all && model.searchAlbums.count > 5 {
@@ -6027,8 +6041,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("专辑") }
+            } header: { Text("专辑").listRowBackground(Color.clear) }
         }
     }
 
@@ -6050,6 +6065,7 @@ struct SearchView: View {
                             }
                         }
                     }
+                    .listRowBackground(Color.clear)
                     .contextMenu { PlaylistMenuItems(model: model, playlist: playlist) }
                 }
                 if scope == .all && model.searchPlaylists.count > 5 {
@@ -6058,8 +6074,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌单") }
+            } header: { Text("歌单").listRowBackground(Color.clear) }
         }
     }
 
@@ -6072,6 +6089,7 @@ struct SearchView: View {
                              isCurrent: track.id == model.currentTrack?.id) {
                         Task { await model.play(track, in: model.searchResults) }
                     }
+                    .listRowBackground(Color.clear)
                     .trackSwipeActions(model: model, track: track) {
                         addTarget = track
                     }
@@ -6094,8 +6112,9 @@ struct SearchView: View {
                         .frame(maxWidth: .infinity, minHeight: 44,
                                alignment: .leading)
                         .contentShape(Rectangle())
+                        .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌曲") }
+            } header: { Text("歌曲").listRowBackground(Color.clear) }
         }
     }
 
