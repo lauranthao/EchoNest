@@ -321,7 +321,7 @@ actor MotionArtworkService {
             let ttl: TimeInterval = hit.url == nil ? 3600 : 30 * 24 * 3600
             if Date().timeIntervalSince(hit.at) < ttl { return hit.url }
         }
-        if let running = inFlight[albumID] { return await running.value }
+        if let running = inFlight[albumID] { return await running.value.url }
         let task = Task<(url: URL?, definitive: Bool), Never> {
             await self.fetchMotionURL(albumID: albumID)
         }
@@ -489,9 +489,24 @@ actor MotionArtworkService {
 
     // MARK: - 网页播放器匿名令牌
 
+    private static var tokenCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory,
+                                 in: .userDomainMask).first?
+            .appendingPathComponent("echonest-web-token.txt")
+    }
+
     private func webToken(forceRefresh: Bool) async -> String? {
         if !forceRefresh, let token, tokenExpiry > Date().addingTimeInterval(3600) {
             return token
+        }
+        if !forceRefresh, let url = Self.tokenCacheURL,
+           let cached = try? String(contentsOf: url, encoding: .utf8),
+           let claims = Self.jwtClaims(cached),
+           claims.kid == "WebPlayKid",
+           claims.expiry > Date().addingTimeInterval(3600) {
+            token = cached
+            tokenExpiry = claims.expiry
+            return cached
         }
         // 1) 打开网页播放器页面，找 JS 包路径。
         guard let pageURL = URL(string: "https://music.apple.com/us/browse"),
