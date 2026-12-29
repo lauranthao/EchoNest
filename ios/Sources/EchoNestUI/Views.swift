@@ -3140,6 +3140,20 @@ extension View {
                 .overlay { shape.stroke(Color.primary.opacity(0.10), lineWidth: 1) }
         }
     }
+
+    /// 工具栏里的胶囊：iOS 26 工具栏项自带一层液态玻璃，
+    /// 再叠 detailGlass 就成双层（歌手页右上分享+更多真机）。
+    /// 新系统只留系统那一层；旧系统工具栏无玻璃，自己补一层。
+    @ViewBuilder
+    func toolbarGlassCapsule() -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self
+        } else {
+            padding(.horizontal, 16)
+                .frame(height: 48)
+                .detailGlass(in: Capsule())
+        }
+    }
 }
 
 /// hero 标题是否还可见（滚过后导航标题才出现）。
@@ -3776,9 +3790,7 @@ struct ArtistDetailView: View {
                             .accessibilityLabel("更多操作")
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 48)
-                        .detailGlass(in: Capsule())
+                        .toolbarGlassCapsule()
                     }
                 }
             }
