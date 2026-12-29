@@ -5589,6 +5589,7 @@ struct AddServerView: View {
     @State private var password = ""
     @State private var kind: ServerKind = .subsonic
     @State private var connecting = false
+    @State private var attempted = false
     private var serverHint: String {
         switch kind {
         case .feiniu:
@@ -5636,6 +5637,7 @@ struct AddServerView: View {
                 Section {
                     Button {
                         connecting = true
+                        attempted = true
                         Task {
                             let ok = await model.addServer(
                                 name: name, urlText: urlText,
@@ -5648,13 +5650,14 @@ struct AddServerView: View {
                         if connecting {
                             HStack { ProgressView(); Text("正在测试连接…") }
                         } else {
-                            Text("保存并测试连接")
+                            Text("保存并测试连接").font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                     }
                     .disabled(connecting || urlText.isEmpty || username.isEmpty)
                     Text(serverHint)
                         .font(.footnote).foregroundStyle(.secondary)
-                    if let error = model.errorMessage {
+                    if attempted, !connecting, let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)
                     }
                 }
@@ -5683,6 +5686,7 @@ struct AddCloudView: View {
     @State private var connecting = false
     @State private var createdAccount: CloudAccount?
     @State private var showingWebLogin = false
+    @State private var attempted = false
 
     var body: some View {
         NavigationStack {
@@ -5756,7 +5760,7 @@ struct AddCloudView: View {
                             .font(.footnote).foregroundStyle(.orange)
                     }
                 }
-                if let error = model.errorMessage {
+                if attempted, !connecting, let error = model.errorMessage {
                     Section { Text(error).foregroundStyle(.red) }
                 }
                 Section {
@@ -5766,7 +5770,8 @@ struct AddCloudView: View {
                         if connecting {
                             HStack { ProgressView(); Text("正在连接…") }
                         } else {
-                            Text("连接并选择目录")
+                            Text("连接并选择目录").font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                     }
                     .disabled(connecting || password.isEmpty
@@ -5804,6 +5809,7 @@ struct AddCloudView: View {
 
     private func connect() {
         connecting = true
+        attempted = true
         Task {
             let account = await model.addCloudAccount(
                 preset: preset, name: name, serverText: serverText,
@@ -5882,7 +5888,8 @@ struct CloudDirectoryListView: View {
                     HStack {
                         Image(systemName: selected.contains(path)
                               ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected.contains(path) ? Color.accentColor : Color.secondary)
+                            .foregroundStyle(selected.contains(path)
+                                                 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         Text(path.isEmpty ? "整个云盘" : "选此目录（\(title)）")
                     }
                 }
@@ -5898,9 +5905,14 @@ struct CloudDirectoryListView: View {
                             Image(systemName: selected.contains(entry.path)
                                   ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(selected.contains(entry.path)
-                                                 ? Color.accentColor : Color.secondary)
+                                                 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                .font(.title3)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("选择 \(entry.name)")
+                        .accessibilityAddTraits(selected.contains(entry.path) ? [.isSelected] : [])
                         NavigationLink {
                             CloudDirectoryListView(model: model, accountID: accountID,
                                                    path: entry.path, title: entry.name,
@@ -5919,21 +5931,32 @@ struct CloudDirectoryListView: View {
         .overlay {
             if loading { ProgressView("正在打开云盘…") }
             else if let errorText {
-                EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+                VStack(spacing: EchoSpace.m) {
+                    EmptyState(icon: "cloud.slash", title: "打不开这个目录", message: errorText)
+                    Button("重试") { Task { await load() } }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                }
             }
         }
         .task {
-            do {
-                entries = try await model.cloudList(accountID: accountID, path: path)
-            } catch is CancellationError {
-                // 切页取消，不报错。
-            } catch {
-                if !AppModel.isCancellation(error) {
-                    errorText = AppModel.humanError(error)
-                }
-            }
-            loading = false
+            if entries.isEmpty { await load() }
         }
+    }
+
+    private func load() async {
+        loading = true
+        errorText = nil
+        do {
+            entries = try await model.cloudList(accountID: accountID, path: path)
+        } catch is CancellationError {
+            // 切页取消，不报错。
+        } catch {
+            if !AppModel.isCancellation(error) {
+                errorText = AppModel.humanError(error)
+            }
+        }
+        loading = false
     }
 
     private func toggle(_ path: String) {
