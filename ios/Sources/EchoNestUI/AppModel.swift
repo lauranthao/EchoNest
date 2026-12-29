@@ -61,10 +61,10 @@ public final class AppModel: ObservableObject {
         }
     }
     /// 当前歌曲真实音质（实际流/文件参数探测，拿不到为 nil 不虚标）。
-    @Published public private(set) var currentQualityText: String?
+    @Published public internal(set) var currentQualityText: String?
     var qualityTask: Task<Void, Never>?
     /// 行音质缓存（所有来源真探测结果，落盘），列表行同步读。
-    @Published public private(set) var rowQualityCache: [String: String] = [:]
+    @Published public internal(set) var rowQualityCache: [String: String] = [:]
     var rowQualityInFlight: Set<String> = []
     var rowQualityQueue: [Track] = []
     var rowQualityQueued: Set<String> = []

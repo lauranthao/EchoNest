@@ -238,7 +238,7 @@ extension AppModel {
         }
     }
 
-    private static var rowQualityCacheURL: URL? {
+    private nonisolated static var rowQualityCacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory,
                                  in: .userDomainMask).first?
             .appendingPathComponent("row-quality-v53.json")
