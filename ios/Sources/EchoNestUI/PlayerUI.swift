@@ -268,7 +268,6 @@ private struct EchoMiniControlButtonStyle: ButtonStyle {
 /// iOS 26 accessory 两形态：inline 收起（只播放键），
 /// expanded 展开（上一首+播放+下一首）；placement 暂时为空时
 /// 沿用上次形态，不闪。
-@available(iOS 26.0, *)
 /// 迷你条底边的播放进度发丝线。只让这一小块观察时钟，
 /// 秒级刷新不会带动整条迷你栏重算。
 @MainActor
@@ -297,6 +296,7 @@ private struct MiniProgressLine: View {
     }
 }
 
+@available(iOS 26.0, *)
 struct MiniAccessoryContent: View {
     @ObservedObject var model: AppModel
     let track: Track
