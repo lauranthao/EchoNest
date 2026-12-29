@@ -2841,6 +2841,8 @@ public final class AppModel: ObservableObject {
         case MusicSourceError.serverUnavailable: return "连不上服务器，检查地址和网络"
         case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
         case MusicSourceError.unsupportedTrack: return "这首歌的来源不可用"
+        case let MusicSourceError.staleStream(message):
+            return "\(message)。已自动刷新登录、重新取直链重试还是不行，检查这个云盘/服务器的登录状态"
         case let MusicSourceError.unsupportedFormat(format):
             return "这首歌的格式（\(format.uppercased())）暂时解不了，已自动尝试转码还是失败。检查一下云盘里这个文件是否完整，或换一首试试"
         case let MusicSourceError.playbackFailed(message):
