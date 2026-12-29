@@ -716,6 +716,18 @@ public struct PlayerView: View {
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
     @State private var coverBounce: CGFloat = 1
+    /// 封面手势方向锁：一旦锁定本手势只做横滑或只做纵向（交给下滑关闭）。
+    @State private var coverAxis: EchoGestureAxis = .undecided
+    /// 横滑过阈值给过触感没有，回弹/切歌后复位。
+    @State private var coverArmed = false
+    /// 背景交叉淡入：旧色留在上层淡出，新色在底层。
+    @State private var previousBackgroundColors: [Color]?
+    @State private var backgroundCrossfade: CGFloat = 1
+    @State private var backgroundFadeTask: Task<Void, Never>?
+    /// 切歌时控制区淡入（0 → 1）。
+    @State private var controlReveal: CGFloat = 1
+    /// 「接下来播放」每次最多几行 / 行高（列表行含编辑手柄）。
+    private static let upNextRowHeight: CGFloat = 44
     @State private var showAddToPlaylist = false
     @State private var showInfo = false
     @State private var showEdit = false
@@ -972,6 +984,8 @@ public struct PlayerView: View {
             .onDisappear {
                 skipPressTask?.cancel()
                 skipPressTask = nil
+                backgroundFadeTask?.cancel()
+                backgroundFadeTask = nil
             }
             .shadow(color: .black.opacity(dismissDrag > 0 ? 0.35 : 0),
                     radius: 24, y: 8)
@@ -994,6 +1008,13 @@ public struct PlayerView: View {
             skipPressActive = false
             skipHoldEngaged = false
             holdSeekTarget = nil
+            coverAxis = .undecided
+            coverArmed = false
+            // 切歌后控制区淡入（减少动态效果时直接显示）。
+            controlReveal = reduceMotion ? 1 : 0
+            withAnimation(.easeOut(duration: reduceMotion ? 0 : 0.36)) {
+                controlReveal = 1
+            }
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
@@ -1093,16 +1114,16 @@ public struct PlayerView: View {
 
     /// 背景：封面四象限取色渐变垫底，压暗保白字可读。
     /// 流动封面背景在歌词舞台里（同画布渲染），封面页不重复跑一层。
+    /// LinearGradient 的 stops 本身不会插值，切歌/取色完成时旧色垫上层淡出，
+    /// 新色在底层显出来，两条渐变叠出交叉淡入。
     private var background: some View {
         ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: backgroundColors[0], location: 0),
-                    .init(color: backgroundColors[1], location: 0.38),
-                    .init(color: backgroundColors[2], location: 0.72),
-                    .init(color: backgroundColors[3], location: 1)
-                ],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
+            backgroundGradient(backgroundColors)
+            if let previous = previousBackgroundColors {
+                backgroundGradient(previous)
+                    .opacity(Double(1 - backgroundCrossfade))
+                    .allowsHitTesting(false)
+            }
             // 封面同色系在顶部中央再打一团柔光，像舞台追光。
             RadialGradient(
                 colors: [.white.opacity(0.10), .clear],
@@ -1117,8 +1138,19 @@ public struct PlayerView: View {
         }
         .ignoresSafeArea()
         .clipped()
-        .animation(.easeInOut(duration: 0.45), value: backgroundColors)
-        .animation(.easeInOut(duration: 0.45), value: colorKey)
+    }
+
+    private func backgroundGradient(_ colors: [Color]) -> some View {
+        let safe = colors.count == 4
+            ? colors : Array(repeating: Color(white: 0.22), count: 4)
+        return LinearGradient(
+            stops: [
+                .init(color: safe[0], location: 0),
+                .init(color: safe[1], location: 0.38),
+                .init(color: safe[2], location: 0.72),
+                .init(color: safe[3], location: 1)
+            ],
+            startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
     /// 抓手：白 0.52，命中 180x44，点按关闭、下拉过阈值关闭。
@@ -1135,6 +1167,8 @@ public struct PlayerView: View {
     }
 
     /// 下拉关闭：跟手，位移过 110 或预测过 190 关闭，否则弹回。
+    /// 纵向判定和阻力来自 EchoCoverSwipeSolver（Linux 可测），
+    /// 跟手位移超过 260pt 后加阻力，不把页面拖出太大空白。
     private func dismissGesture(enabled: Bool,
                                 minimumDistance: CGFloat = 24) -> some Gesture {
         DragGesture(minimumDistance: minimumDistance)
@@ -1142,12 +1176,15 @@ public struct PlayerView: View {
                 guard enabled else { return }
                 let dy = value.translation.height
                 guard dy > 0, dy > abs(value.translation.width) * 1.4 else { return }
-                dismissDrag = dy
+                dismissDrag = CGFloat(EchoCoverSwipeSolver.dismissOffset(dy: Double(dy)))
             }
             .onEnded { value in
                 guard enabled, dismissDrag > 0 else { return }
-                if value.translation.height > 110
-                    || value.predictedEndTranslation.height > 190 {
+                let dy = Double(value.translation.height)
+                let dx = Double(value.translation.width)
+                let predicted = Double(value.predictedEndTranslation.height)
+                if EchoCoverSwipeSolver.axis(dx: dx, dy: dy) == .vertical,
+                   EchoCoverSwipeSolver.shouldDismiss(dy: dy, predictedDy: predicted) {
                     close()
                     return
                 }
@@ -1200,9 +1237,21 @@ public struct PlayerView: View {
         let topPad = topInset + 34
         let bottomPad = bottomInset + 8
         let availableHeight = max(0, size.height - topPad - bottomPad)
-        let coverSide = max(0, min(contentWidth,
-                                   availableHeight - metrics.totalHeight - 56 - 32))
         let page = compactPage
+        // 「接下来播放」条：矮屏最多 2 行、高屏最多 3 行，按剩余高度算行数，
+        // 封面相应让出条高，不把控制区挤出屏幕。
+        let stripRows: Int = {
+            guard availableHeight > 420, !upNext.isEmpty else { return 0 }
+            let cap = availableHeight < 700 ? 2 : 3
+            let spacingBudget = metrics.totalHeight + 56 + 32 + 26 + 240
+            let fit = Int((availableHeight - spacingBudget) / Self.upNextRowHeight)
+            return max(1, min(upNext.count, cap, fit))
+        }()
+        let stripHeight = stripRows > 0
+            ? 26 + CGFloat(stripRows) * Self.upNextRowHeight : 0
+        let coverSide = max(0, min(contentWidth,
+                                   availableHeight - metrics.totalHeight - 56 - 32
+                                       - stripHeight))
         return ZStack(alignment: .bottom) {
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
@@ -1247,7 +1296,11 @@ public struct PlayerView: View {
                 }
                 header(track, width: controlsWidth)
                     .padding(.top, 20)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, stripRows > 0 ? 6 : 12)
+                if stripRows > 0 {
+                    upNextStrip(rowCount: stripRows, width: controlsWidth)
+                        .padding(.bottom, 6)
+                }
                 Color.clear.frame(height: metrics.totalHeight)
             }
             .frame(width: contentWidth, height: availableHeight)
@@ -1266,6 +1319,7 @@ public struct PlayerView: View {
                              queueSelected: page == .queue,
                              onLyrics: toggleLyricsCompact,
                              onQueue: toggleQueueCompact)
+                .opacity(controlReveal)
         }
         .frame(width: contentWidth, height: availableHeight)
         .padding(.top, topPad)
@@ -1360,6 +1414,7 @@ public struct PlayerView: View {
                                          selectPanelWide(panelPage == .queue
                                                          ? .lyrics : .queue)
                                      })
+                        .opacity(controlReveal)
                 }
             }
             .frame(width: leftWidth, height: availableHeight)
@@ -1384,6 +1439,7 @@ public struct PlayerView: View {
                                          selectPanelWide(panelPage == .queue
                                                          ? .lyrics : .queue)
                                      })
+                        .opacity(controlReveal)
                 }
             }
             .frame(width: rightWidth, height: availableHeight)
@@ -1507,29 +1563,59 @@ public struct PlayerView: View {
         }
     }
 
+    /// 封面左右滑切歌：首次移动锁方向轴（横滑才跟手，纵向让给下滑关闭），
+    /// 到队列头/尾继续拉加阻力，过 64pt 轻触提示，松手按位移/快速轻扫判定。
+    /// 判定纯逻辑在 EchoCoverSwipeSolver，Linux 单测覆盖。
     private func coverSwipeGesture(side: CGFloat, spacing: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 18)
             .onChanged { value in
-                guard !coverFlying,
-                      abs(value.translation.width) > abs(value.translation.height)
-                else { return }
-                var x = value.translation.width
-                if (x < 0 && nextTrack == nil) || (x > 0 && previousTrack == nil) {
-                    x *= 0.3
+                guard !coverFlying else { return }
+                let dx = Double(value.translation.width)
+                let dy = Double(value.translation.height)
+                if coverAxis == .undecided {
+                    let axis = EchoCoverSwipeSolver.axis(dx: dx, dy: dy)
+                    guard axis == .horizontal else { return }
+                    coverAxis = .horizontal
                 }
-                coverDrag = x
+                guard coverAxis == .horizontal else { return }
+                let x = EchoCoverSwipeSolver.resistedHorizontal(
+                    dx: dx, canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                coverDrag = CGFloat(x)
+                let armed = EchoCoverSwipeSolver.isArmed(
+                    dx: x, canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                if armed != coverArmed {
+                    coverArmed = armed
+                    if armed { echoSelectionHaptic() }
+                }
             }
             .onEnded { value in
-                let x = value.translation.width
-                let velocity = value.predictedEndTranslation.width - x
-                let goNext = (x < -60 || velocity < -260) && nextTrack != nil
-                let goPrevious = (x > 60 || velocity > 260) && previousTrack != nil
-                guard goNext || goPrevious else {
+                let wasHorizontal = coverAxis == .horizontal
+                let wasDragging = coverDrag != 0
+                coverAxis = .undecided
+                coverArmed = false
+                guard !coverFlying, wasHorizontal else {
+                    if wasDragging {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
+                            coverDrag = 0
+                        }
+                    }
+                    return
+                }
+                let intent = EchoCoverSwipeSolver.horizontalIntent(
+                    dx: Double(value.translation.width),
+                    dy: Double(value.translation.height),
+                    predictedDx: Double(value.predictedEndTranslation.width),
+                    canGoNext: nextTrack != nil,
+                    canGoPrevious: previousTrack != nil)
+                guard let intent else {
                     withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
                         coverDrag = 0
                     }
                     return
                 }
+                let goNext = intent == .next
                 coverFlying = true
                 echoHaptic()
                 withAnimation(.easeInOut(duration: 0.24)) {
@@ -2260,6 +2346,72 @@ public struct PlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    /// 封面页的「接下来播放」：最多 3 首，可拖动重排、编辑态删除，
+    /// 右上角「全部 N 首」进完整待播清单（复用 queuePage 的数据与撤销提示）。
+    private func upNextStrip(rowCount: Int, width: CGFloat) -> some View {
+        let entries = Array(upNextEntries.prefix(rowCount))
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("接下来播放")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.62))
+                Spacer(minLength: 0)
+                Button {
+                    echoHaptic()
+                    openFullQueue()
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("全部 \(upNext.count) 首")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开完整队列，共 \(upNext.count) 首待播")
+            }
+            .frame(height: 26)
+            List {
+                ForEach(entries) { entry in
+                    let track = entry.track
+                    let index = model.queueIndex + 1 + entry.offset
+                    UpNextStripRow(model: model, track: track) {
+                        echoHaptic()
+                        Task { await model.playQueueIndex(index) }
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0,
+                                              bottom: 0, trailing: 0))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                .onMove { source, destination in
+                    let base = model.queueIndex + 1
+                    model.moveQueue(from: IndexSet(source.map { $0 + base }),
+                                    to: destination + base)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .scrollDisabled(true)
+            .environment(\.editMode, .constant(.active))
+            .frame(height: CGFloat(rowCount) * Self.upNextRowHeight)
+        }
+        .frame(width: width)
+    }
+
+    /// 从封面页「接下来播放」进完整队列（紧凑封面页专属，直接切到队列面板）。
+    private func openFullQueue() {
+        echoHaptic()
+        withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
+            panelPage = .queue
+        }
+        registerControlsActivity()
+    }
+
     private var upNext: [Track] {
         guard model.queueIndex >= 0,
               model.queueIndex + 1 < model.queue.count else { return [] }
@@ -2414,6 +2566,37 @@ private struct FavoriteStarButton: View {
 }
 
 /// 队列行：封面48圆角5、拖拽手柄常显（editMode active）、长按菜单。
+/// 封面页「接下来播放」紧凑行：30pt 小封面 + 歌名 + 时长，行高 44。
+private struct UpNextStripRow: View {
+    @ObservedObject var model: AppModel
+    let track: Track
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 8) {
+                CoverView(model: model, track: track, cornerRadius: 4)
+                    .frame(width: 30, height: 30)
+                Text(track.title)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if let duration = echoClock(track.durationSeconds) {
+                    Text(duration)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 44)
+        .accessibilityLabel("\(track.title)，\(track.artist)")
+    }
+}
+
 struct QueueRow: View {
     @ObservedObject var model: AppModel
     let track: Track
