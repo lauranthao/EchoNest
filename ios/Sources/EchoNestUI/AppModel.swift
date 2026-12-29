@@ -1217,21 +1217,24 @@ public final class AppModel: ObservableObject {
             for size in [300, 600] {
                 keys.append(coverCacheKey(
                     sourceID: track.sourceID, artID: track.coverArtID,
-                    fallbackID: track.sourceTrackID, kind: "track", size: size))
+                    fallbackID: track.sourceTrackID, kind: "track", size: size,
+                    identity: trackCoverIdentity(track)))
             }
         }
         for album in albums.filter({ $0.sourceID == sourceID }) {
             for size in [300, 600] {
                 keys.append(coverCacheKey(
                     sourceID: album.sourceID, artID: album.coverArtID,
-                    fallbackID: album.sourceAlbumID, kind: "album", size: size))
+                    fallbackID: album.sourceAlbumID, kind: "album", size: size,
+                    identity: "\(album.title)|\(album.artist)"))
             }
         }
         for playlist in playlists.filter({ $0.sourceID == sourceID }) {
             for size in [300, 600] {
                 keys.append(coverCacheKey(
                     sourceID: playlist.sourceID, artID: playlist.coverArtID,
-                    fallbackID: playlist.sourcePlaylistID, kind: "playlist", size: size))
+                    fallbackID: playlist.sourcePlaylistID, kind: "playlist",
+                    size: size, identity: playlist.name))
             }
         }
         await coverCache.delete(forKeys: keys)
@@ -1810,25 +1813,26 @@ public final class AppModel: ObservableObject {
 
     // MARK: - 封面缓存
 
-    /// 缓存 key：来源（服务器带主机名，换服务器不串图）+ coverArtID/歌曲 id + 尺寸。
-    /// serverURLText 在 init 就从 UserDefaults 读好，服务器还没恢复时
-    /// key 也稳定，启动列表能直接命中磁盘缓存。
+    /// 缓存 key：来源（服务器带主机名）+ 条目身份（歌名/歌手/
+    /// 专辑/时长/id）+ coverArtID + 尺寸。旧 key 只带 coverArtID，
+    /// 元数据纠正后同 id 还命中旧错图；build54 全量升版，
+    /// 旧错图和旧负缓存一起失效重取。
     private func coverCacheKey(sourceID: String, artID: String?, fallbackID: String,
-                               kind: String, size: Int) -> String {
+                               kind: String, size: Int,
+                               identity: String = "") -> String {
         var source = sourceID
         if ServerAccount.isServerSourceID(sourceID) {
-            // 每台服务器带自己的主机名，封面不串；primary 主机名与旧版
-            // serverURLText 相同，旧缓存 key 不变、照样命中。账号还没恢复
-            // 时 primary 回退读 serverURLText，启动列表先命中磁盘。
             let host = serverAccounts.first(where: { $0.sourceID == sourceID })?.host
                 ?? (sourceID == "subsonic"
                     ? Self.validatedServerURL(serverURLText)?.host : nil)
             if let host { source = "\(sourceID)@\(host)" }
         }
         let art = (artID?.isEmpty == false) ? artID! : fallbackID
-        // build51：Apple Music 封面匹配改简繁/别名，旧负缓存作废重取。
-        let version = Self.isAppleMusicSourceID(sourceID) ? "v51" : "v1"
-        return "\(version)|\(kind)|\(source)|\(art)|\(size)"
+        return "v54|\(kind)|\(source)|\(fallbackID)|\(identity)|\(art)|\(size)"
+    }
+
+    private func trackCoverIdentity(_ track: Track) -> String {
+        "\(track.title)|\(track.artist)|\(track.album ?? "")|\(track.durationSeconds ?? -1)"
     }
 
     public func refreshCoverCacheSize() async {
@@ -1854,16 +1858,22 @@ public final class AppModel: ObservableObject {
     /// 不写负缓存，避免启动瞬间把封面毒化半小时。
     public func coverData(for track: Track, size: Int = 300) async -> Data? {
         let key = coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
-                                fallbackID: track.sourceTrackID, kind: "track", size: size)
-        if let cached = await coverCache.data(forKey: key) { return cached }
+                                fallbackID: track.sourceTrackID, kind: "track",
+                                size: size, identity: trackCoverIdentity(track))
         if track.sourceID == localSource.id {
+            // 本地不先读封面缓存：内嵌/手动封面每次现取（来源内
+            // 有缓存），同名文件替换、封面纠正立刻生效，不串旧图。
+            if let data = await localSource.artworkData(for: track) {
+                return data
+            }
+            if let cached = await coverCache.data(forKey: key) { return cached }
             if await coverCache.isNegativeCached(forKey: key) { return nil }
-            let data = await localSource.artworkData(for: track)
-                ?? MatchedMetadataStore.shared.coverData(for: track)
+            let data = MatchedMetadataStore.shared.coverData(for: track)
             if let data { coverCache.store(data, forKey: key) }
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
+        if let cached = await coverCache.data(forKey: key) { return cached }
         if Self.isCloudSourceID(track.sourceID) {
             if let matched = MatchedMetadataStore.shared.coverData(for: track) {
                 // 进两级缓存：不然每行出现都同步读一次匹配封面文件。
@@ -1883,15 +1893,28 @@ public final class AppModel: ObservableObject {
             else { coverCache.storeNegative(forKey: key) }
             return data
         }
-        if Self.isAppleMusicSourceID(track.sourceID),
+        // Apple Music 自带 artwork 优先于匹配网图；没有自带图
+        // 才用严判过的匹配封面。
+        let hasOwnArtwork = track.coverArtID?.hasPrefix("http") == true
+        if Self.isAppleMusicSourceID(track.sourceID), !hasOwnArtwork,
            let matched = MatchedMetadataStore.shared.coverData(for: track) {
             coverCache.store(matched, forKey: key)
             return matched
         }
-        let candidates: [String?] = Self.isAppleMusicSourceID(track.sourceID)
-            ? [track.coverArtID, "am-song:\(track.sourceTrackID)",
-               track.albumID.map { "am-album:\($0)" }]
-            : [track.coverArtID, track.sourceTrackID, track.albumID]
+        // coverArtID 已给时只认它：失效就占位/走严判兜底，
+        // 不拿歌曲 id/专辑 id 猜图（id 命名空间撞了就串图）。
+        // 没给 coverArtID 才用歌曲 id（Subsonic getCoverArt 认歌曲 id）。
+        let candidates: [String?]
+        if Self.isAppleMusicSourceID(track.sourceID) {
+            candidates = hasOwnArtwork
+                ? [track.coverArtID]
+                : [track.coverArtID, "am-song:\(track.sourceTrackID)",
+                   track.albumID.map { "am-album:\($0)" }]
+        } else if track.coverArtID?.isEmpty == false {
+            candidates = [track.coverArtID]
+        } else {
+            candidates = [track.sourceTrackID]
+        }
         if let data = await coverData(sourceID: track.sourceID,
                                       candidates: candidates,
                                       cacheKey: key, size: size) {
@@ -1900,6 +1923,7 @@ public final class AppModel: ObservableObject {
         guard Self.isAppleMusicSourceID(track.sourceID) else { return nil }
         return await appleMusicITunesCover(
             title: track.title, artist: track.artist, album: track.album,
+            duration: track.durationSeconds.map(Double.init),
             cacheKey: key, size: size)
     }
 
@@ -1920,10 +1944,15 @@ public final class AppModel: ObservableObject {
             return await coverData(for: track, size: size)
         }
         let key = coverCacheKey(sourceID: album.sourceID, artID: album.coverArtID,
-                                fallbackID: album.sourceAlbumID, kind: "album", size: size)
+                                fallbackID: album.sourceAlbumID, kind: "album",
+                                size: size,
+                                identity: "\(album.title)|\(album.artist)")
         let candidates: [String?] = Self.isAppleMusicSourceID(album.sourceID)
-            ? [album.coverArtID, "am-album:\(album.sourceAlbumID)"]
-            : [album.coverArtID, album.sourceAlbumID]
+            ? (album.coverArtID?.hasPrefix("http") == true
+                ? [album.coverArtID]
+                : [album.coverArtID, "am-album:\(album.sourceAlbumID)"])
+            : (album.coverArtID?.isEmpty == false
+                ? [album.coverArtID] : [album.sourceAlbumID])
         if let data = await coverData(sourceID: album.sourceID,
                                       candidates: candidates,
                                       cacheKey: key, size: size) {
@@ -1932,15 +1961,20 @@ public final class AppModel: ObservableObject {
         guard Self.isAppleMusicSourceID(album.sourceID) else { return nil }
         return await appleMusicITunesCover(
             title: album.title, artist: album.artist, album: album.title,
-            cacheKey: key, size: size)
+            albumOnly: true, cacheKey: key, size: size)
     }
 
     public func coverData(for playlist: Playlist, size: Int = 300) async -> Data? {
         let key = coverCacheKey(sourceID: playlist.sourceID, artID: playlist.coverArtID,
-                                fallbackID: playlist.sourcePlaylistID, kind: "playlist", size: size)
+                                fallbackID: playlist.sourcePlaylistID,
+                                kind: "playlist", size: size,
+                                identity: playlist.name)
         let candidates: [String?] = Self.isAppleMusicSourceID(playlist.sourceID)
-            ? [playlist.coverArtID, "am-playlist:\(playlist.sourcePlaylistID)"]
-            : [playlist.coverArtID, playlist.sourcePlaylistID]
+            ? (playlist.coverArtID?.hasPrefix("http") == true
+                ? [playlist.coverArtID]
+                : [playlist.coverArtID, "am-playlist:\(playlist.sourcePlaylistID)"])
+            : (playlist.coverArtID?.isEmpty == false
+                ? [playlist.coverArtID] : [playlist.sourcePlaylistID])
         if let data = await coverData(sourceID: playlist.sourceID,
                                       candidates: candidates,
                                       cacheKey: key, size: size) {
@@ -2006,13 +2040,15 @@ public final class AppModel: ObservableObject {
 
     private func appleMusicITunesCover(
         title: String?, artist: String, album: String?,
+        duration: Double? = nil, albumOnly: Bool = false,
         cacheKey: String, size: Int
     ) async -> Data? {
         if let until = appleCoverMissUntil[cacheKey], until > Date() {
             return nil
         }
-        if let title, let data = mediaPlayerArtwork(
-            title: title, artist: artist, album: album, size: size) {
+        if let title, !albumOnly, let data = mediaPlayerArtwork(
+            title: title, artist: artist, album: album,
+            duration: duration, size: size) {
             coverCache.store(data, forKey: cacheKey)
             return data
         }
@@ -2022,6 +2058,7 @@ public final class AppModel: ObservableObject {
             let artistName: String?
             let artistId: Int?
             let artworkUrl100: String?
+            let trackTimeMillis: Int?
         }
         struct Response: Decodable { let results: [Item] }
         func fetch(_ components: URLComponents) async -> [Item] {
@@ -2070,24 +2107,37 @@ public final class AppModel: ObservableObject {
         let wantedTitle = Self.simplifiedNormalized(title ?? album)
         let wantedArtist = Self.simplifiedNormalized(artist)
         let wantedAlbum = Self.simplifiedNormalized(album)
-        func titleMatches(_ item: Item) -> Bool {
-            if title != nil {
-                return Self.simplifiedNormalized(item.trackName) == wantedTitle
-                    || Self.simplifiedNormalized(item.collectionName) == wantedTitle
-            }
-            if album != nil {
-                return Self.simplifiedNormalized(item.collectionName) == wantedAlbum
-            }
-            return true
+        let knownAlbum = OnlineMetadataService.knownAlbum(album) != nil
+        func albumState(_ item: Item) -> Bool? {
+            guard knownAlbum else { return nil }
+            let found = Self.simplifiedNormalized(item.collectionName)
+            return found.isEmpty ? nil : found == wantedAlbum
         }
-        func artistMatches(_ item: Item, artistID: Int?) -> Bool {
-            if let artistID, item.artistId == artistID { return true }
+        func durationOK(_ item: Item) -> Bool? {
+            guard let duration, let millis = item.trackTimeMillis
+            else { return nil }
+            return abs(Double(millis) / 1000 - duration) <= 3
+        }
+        func itemMatches(_ item: Item, artistID: Int?) -> Bool {
+            // 歌名必须全等（繁简规范化后），不再认「专辑名=歌名」；
+            // 专辑封面只认专辑名全等。
+            if albumOnly {
+                guard Self.simplifiedNormalized(item.collectionName)
+                        == wantedAlbum else { return false }
+            } else if title != nil {
+                guard Self.simplifiedNormalized(item.trackName) == wantedTitle
+                else { return false }
+            }
+            // 专辑已知且不一致直接拒（同歌不同专辑图不同）。
+            if albumState(item) == false { return false }
+            if durationOK(item) == false { return false }
             let name = Self.simplifiedNormalized(item.artistName)
             if !name.isEmpty, name == wantedArtist { return true }
-            // 专辑对上时歌手英文名也认（同专辑同歌名串图概率极低）。
-            if !wantedAlbum.isEmpty,
-               Self.simplifiedNormalized(item.collectionName) == wantedAlbum {
-                return true
+            // 歌手英文别名（陈奕迅/Eason Chan）：artistId 对上
+            // 还要专辑对上或时长对上才认，防首条查错人串图。
+            if let artistID, item.artistId == artistID {
+                return albumState(item) == true || durationOK(item) == true
+                    || (title == nil && album == nil)
             }
             return false
         }
@@ -2105,12 +2155,20 @@ public final class AppModel: ObservableObject {
             }
             let term = [artist, title ?? album].compactMap { $0 }
                 .joined(separator: " ")
-            let entity = title == nil && album != nil ? "album" : "song"
+            let entity = albumOnly || (title == nil && album != nil)
+                ? "album" : "song"
             let results = await search(term: term, entity: entity,
                                        country: country)
-            if let match = results.first(where: {
-                titleMatches($0) && artistMatches($0, artistID: artistID)
-            }), let data = await downloadArtwork(match) {
+            // 多个不同专辑都过判且分不清时不套（宁可占位）。
+            let matches = results.filter {
+                itemMatches($0, artistID: artistID)
+            }
+            let matchAlbums = Set(matches.map {
+                Self.simplifiedNormalized($0.collectionName)
+            })
+            if matchAlbums.count <= 1 || knownAlbum,
+               let match = matches.first,
+               let data = await downloadArtwork(match) {
                 return data
             }
             // 歌手页（无歌名专辑）：用 artistId 查其歌曲取首图。
@@ -2139,7 +2197,8 @@ public final class AppModel: ObservableObject {
     /// MediaPlayer 本地资料库 artwork（MusicKit artwork 为空时
     /// 系统媒体库里常有图）。按歌名查、歌手/专辑简体对上才用。
     private func mediaPlayerArtwork(
-        title: String, artist: String, album: String?, size: Int
+        title: String, artist: String, album: String?,
+        duration: Double? = nil, size: Int
     ) -> Data? {
         #if os(iOS) && canImport(MediaPlayer) && canImport(UIKit)
         let query = MPMediaQuery.songs()
@@ -2150,9 +2209,16 @@ public final class AppModel: ObservableObject {
         for item in query.items ?? [] {
             let itemArtist = Self.simplifiedNormalized(item.artist)
             let itemAlbum = Self.simplifiedNormalized(item.albumTitle)
-            guard itemArtist == wantedArtist
-                    || (!wantedAlbum.isEmpty && itemAlbum == wantedAlbum)
+            let albumOK = !wantedAlbum.isEmpty && itemAlbum == wantedAlbum
+            let durationOK = duration.map {
+                abs(item.playbackDuration - $0) <= 3
+            } ?? false
+            // 歌手对上才用；歌手别名时要专辑+时长都对上。
+            guard itemArtist == wantedArtist || (albumOK && durationOK)
             else { continue }
+            if !wantedAlbum.isEmpty, !itemAlbum.isEmpty, !albumOK {
+                continue
+            }
             let px = CGFloat(max(60, size))
             if let image = item.artwork?.image(at: CGSize(width: px, height: px)),
                let data = image.jpegData(compressionQuality: 0.9),
@@ -2166,7 +2232,7 @@ public final class AppModel: ObservableObject {
         #endif
     }
 
-    private static func isImageData(_ data: Data) -> Bool {
+    static func isImageData(_ data: Data) -> Bool {
         #if canImport(UIKit)
         return UIImage(data: data) != nil
         #else
@@ -2537,10 +2603,13 @@ public final class AppModel: ObservableObject {
     func invalidateLocalCoverCache(_ track: Track) async {
         let keys = [300, 600].map {
             coverCacheKey(sourceID: track.sourceID, artID: track.coverArtID,
-                          fallbackID: track.sourceTrackID, kind: "track", size: $0)
+                          fallbackID: track.sourceTrackID, kind: "track",
+                          size: $0, identity: trackCoverIdentity(track))
         }
         await coverCache.delete(forKeys: keys)
-        localCoverRevision += 1
+        // 批量匹配期攒着，结束一次刷新列表，不逐首重渲染。
+        if matchedBatchDepth > 0 { pendingCoverRevision = true }
+        else { localCoverRevision += 1 }
     }
 
     /// 云盘歌匹配后回写：索引/收藏/最近/队列/当前曲一起换，索引落盘。
@@ -2548,11 +2617,17 @@ public final class AppModel: ObservableObject {
     /// （900 首匹配期间整个 app 卡）。批量期只攒，结束一次套用。
     var lastWidgetState: String?
     private var matchedBatchDepth = 0
+    private var pendingCoverRevision = false
     private var pendingMatchedCloud: [String: Track] = [:]
     func beginMatchedBatch() { matchedBatchDepth += 1 }
     func endMatchedBatch() {
         matchedBatchDepth = max(0, matchedBatchDepth - 1)
-        guard matchedBatchDepth == 0, !pendingMatchedCloud.isEmpty else { return }
+        guard matchedBatchDepth == 0 else { return }
+        if pendingCoverRevision {
+            pendingCoverRevision = false
+            localCoverRevision += 1
+        }
+        guard !pendingMatchedCloud.isEmpty else { return }
         let updates = pendingMatchedCloud
         pendingMatchedCloud = [:]
         applyMatchedCloudTracks(updates)
@@ -3669,7 +3744,8 @@ extension AppModel {
     public func coverData(for artist: Artist, size: Int = 600) async -> Data? {
         let key = coverCacheKey(sourceID: artist.sourceID, artID: artist.coverArtID,
                                 fallbackID: artist.sourceArtistID,
-                                kind: "artist", size: size)
+                                kind: "artist", size: size,
+                                identity: artist.name)
         if let cached = await coverCache.data(forKey: key) { return cached }
         let candidates: [String?] = Self.isAppleMusicSourceID(artist.sourceID)
             ? [artist.coverArtID, "am-artist:\(artist.sourceArtistID)"]

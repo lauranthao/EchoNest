@@ -12,10 +12,16 @@ public struct LocalTrackOverride: Codable, Equatable, Sendable {
     public var album: String?
     /// 自定义封面文件名（在 .echonest-covers 目录里）。
     public var coverFile: String?
+    /// 封面来源：true=自动匹配套的，false=用户手动选的，
+    /// nil=旧版记录分不清。手动封面优先于内嵌；自动/旧版
+    /// 封面排在内嵌之后，内嵌封面永远不被自动匹配盖掉。
+    public var coverIsAuto: Bool?
     public init(title: String? = nil, artist: String? = nil,
-                album: String? = nil, coverFile: String? = nil) {
+                album: String? = nil, coverFile: String? = nil,
+                coverIsAuto: Bool? = nil) {
         self.title = title; self.artist = artist
         self.album = album; self.coverFile = coverFile
+        self.coverIsAuto = coverIsAuto
     }
     public var isEmpty: Bool {
         title == nil && artist == nil && album == nil && coverFile == nil
@@ -39,6 +45,7 @@ public actor LocalMusicSource: MusicSource {
     public nonisolated let id = "local"
     private var files: [String: URL] = [:]
     private var artworkCache: [String: Data] = [:]
+    private var customCoverCache: [String: Data] = [:]
     public private(set) var tracks: [Track] = []
 
     public init() {}
@@ -65,6 +72,9 @@ public actor LocalMusicSource: MusicSource {
             }
         }
         audio.sort { $0.path < $1.path }
+        // 同路径文件被替换（重新导入同名歌）时旧内嵌封面不能串。
+        artworkCache = [:]
+        customCoverCache = [:]
         let overrides = Self.loadOverrides()
         var loaded: [Track] = []
         files = [:]
@@ -314,7 +324,8 @@ public actor LocalMusicSource: MusicSource {
 
     /// 自定义封面：图片数据存沙盒，覆盖层记文件名；旧封面文件删掉。
     @discardableResult
-    public func setCustomCover(_ track: Track, imageData: Data) async throws -> [Track] {
+    public func setCustomCover(_ track: Track, imageData: Data,
+                               isAuto: Bool = false) async throws -> [Track] {
         guard !imageData.isEmpty else {
             throw NSError(domain: "EchoNestEdit", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "选的图片读不出来，换一张试试"])
@@ -329,9 +340,10 @@ public actor LocalMusicSource: MusicSource {
         let name = UUID().uuidString + ".img"
         try imageData.write(to: dir.appendingPathComponent(name), options: .atomic)
         entry.coverFile = name
+        entry.coverIsAuto = isAuto
         overrides[track.sourceTrackID] = entry
         try Self.saveOverrides(overrides)
-        artworkCache[track.sourceTrackID] = imageData
+        customCoverCache[name] = imageData
         return await reload()
     }
 
@@ -344,10 +356,11 @@ public actor LocalMusicSource: MusicSource {
         try? FileManager.default.removeItem(
             at: Self.customCoversDirectory.appendingPathComponent(old))
         entry.coverFile = nil
+        entry.coverIsAuto = nil
         if entry.isEmpty { overrides[track.sourceTrackID] = nil }
         else { overrides[track.sourceTrackID] = entry }
         try Self.saveOverrides(overrides)
-        artworkCache[track.sourceTrackID] = nil
+        customCoverCache[old] = nil
         return await reload()
     }
 
@@ -411,20 +424,68 @@ public actor LocalMusicSource: MusicSource {
         }
     }
 
-    /// Embedded cover image data, read once and cached. 自定义封面优先。
+    /// 本地封面优先级：用户手动选的 > 文件内嵌 > 自动匹配/旧版
+    /// 自定义。自动匹配以前直接盖掉内嵌封面，是本地封面
+    /// 对不上的主因；现在内嵌永远赢自动套的图。
     public func artworkData(for track: Track) async -> Data? {
-        if let coverFile = Self.loadOverrides()[track.sourceTrackID]?.coverFile,
-           let data = try? Data(contentsOf:
-                Self.customCoversDirectory.appendingPathComponent(coverFile)),
-           !data.isEmpty {
+        let override = Self.loadOverrides()[track.sourceTrackID]
+        if let override, override.coverIsAuto == false,
+           let data = customCoverData(override) {
             return data
         }
+        if let embedded = await embeddedArtworkData(for: track) {
+            return embedded
+        }
+        if let override, let data = customCoverData(override) {
+            return data
+        }
+        return nil
+    }
+
+    /// 是否已有可信封面（手动或内嵌）：自动匹配据此决定
+    /// 要不要套网图，不覆盖可信封面。
+    public func hasTrustedCover(_ track: Track) async -> Bool {
+        let override = Self.loadOverrides()[track.sourceTrackID]
+        if let override, override.coverIsAuto == false,
+           customCoverData(override) != nil {
+            return true
+        }
+        return await embeddedArtworkData(for: track) != nil
+    }
+
+    private func customCoverData(_ override: LocalTrackOverride) -> Data? {
+        guard let coverFile = override.coverFile else { return nil }
+        if let cached = customCoverCache[coverFile] { return cached }
+        guard let data = try? Data(contentsOf:
+                Self.customCoversDirectory.appendingPathComponent(coverFile)),
+              !data.isEmpty else { return nil }
+        customCoverCache[coverFile] = data
+        return data
+    }
+
+    /// 文件内嵌封面，读一次缓存（reload 时清，防同名替换串图）。
+    public func embeddedArtworkData(for track: Track) async -> Data? {
         if let cached = artworkCache[track.sourceTrackID] { return cached }
         guard let url = files[track.sourceTrackID] else { return nil }
         #if canImport(AVFoundation)
         let asset = AVURLAsset(url: url)
+        // 先 commonMetadata，再扫全部格式的 artwork 键
+        // （FLAC/OGG 的内嵌图常不在 commonMetadata 里，
+        // 以前读不到就被自动匹配的网图盖掉）。
         if let items = try? await asset.load(.commonMetadata) {
             for item in items where item.commonKey == .commonKeyArtwork {
+                if let data = try? await item.load(.dataValue), !data.isEmpty {
+                    artworkCache[track.sourceTrackID] = data
+                    return data
+                }
+            }
+        }
+        if let items = try? await asset.load(.metadata) {
+            for item in items {
+                let key = (item.identifier?.rawValue ?? "").lowercased()
+                guard key.contains("artwork") || key.contains("apic")
+                        || key.contains("covr") || key.contains("picture")
+                else { continue }
                 if let data = try? await item.load(.dataValue), !data.isEmpty {
                     artworkCache[track.sourceTrackID] = data
                     return data
