@@ -899,7 +899,8 @@ struct TrackCard: View {
                 Text(track.title)
                     .font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(isCurrent ? Color.accentColor : .primary)
-                Text(track.artist).font(.caption)
+                Text("\(track.artist) · \(model.rowQualityText(for: track))")
+                    .font(.caption)
                     .foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: side, alignment: .leading)
@@ -1061,15 +1062,12 @@ struct TrackRow: View {
     }
 
     private var secondaryText: String {
-        if let secondaryOverride { return secondaryOverride }
-        var parts = [track.artist]
-        if model.showsSourceNames,
+        var parts = [secondaryOverride ?? track.artist]
+        if secondaryOverride == nil, model.showsSourceNames,
            let source = model.sourceName(forSourceID: track.sourceID) {
             parts.append(source)
         }
-        if let quality = model.rowQualityText(for: track) {
-            parts.append(quality)
-        }
+        parts.append(model.rowQualityText(for: track))
         return parts.joined(separator: " · ")
     }
 }
@@ -4550,7 +4548,8 @@ struct AddSongsToPlaylistSheet: View {
                                 .frame(width: 44, height: 44)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title).foregroundStyle(.primary).lineLimit(1)
-                                Text(track.artist).font(.subheadline)
+                                Text("\(track.artist) · \(model.rowQualityText(for: track))")
+                                    .font(.subheadline)
                                     .foregroundStyle(.secondary).lineLimit(1)
                             }
                         }

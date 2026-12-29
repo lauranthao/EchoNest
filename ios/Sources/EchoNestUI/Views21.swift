@@ -224,7 +224,7 @@ struct FolderBrowseView: View {
                     Image(systemName: "music.note").foregroundStyle(.secondary)
                     VStack(alignment: .leading) {
                         Text(track.title).lineLimit(1)
-                        Text(track.artist).font(.caption).foregroundStyle(.secondary)
+                        Text("\(track.artist) · \(model.rowQualityText(for: track))").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -264,7 +264,7 @@ struct BatchEditView: View {
                                   ? "checkmark.circle.fill" : "circle")
                             VStack(alignment: .leading) {
                                 Text(track.title).lineLimit(1)
-                                Text(track.artist).font(.caption)
+                                Text("\(track.artist) · \(model.rowQualityText(for: track))").font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -289,7 +289,7 @@ struct DownloadsManageView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text(track.title).lineLimit(1)
-                            Text(track.artist).font(.caption).foregroundStyle(.secondary)
+                            Text("\(track.artist) · \(model.rowQualityText(for: track))").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button(role: .destructive) {

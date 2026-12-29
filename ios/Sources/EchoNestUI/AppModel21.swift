@@ -148,28 +148,130 @@ extension AppModel {
         }
     }
 
-    /// 列表行音质徽标：本地/已下载真探测（缓存），其余只标文件名
-    /// 能确认的容器格式，不虚标采样率/无损。
-    public func rowQualityText(for track: Track) -> String? {
-        if let cached = rowQualityCache[track.id] { return cached }
-        if track.sourceID == localSource.id || isDownloaded(track) {
-            if !rowQualityInFlight.contains(track.id) {
-                rowQualityInFlight.insert(track.id)
-                Task { [weak self] in
-                    guard let self else { return }
-                    let text = await self.probeQualityText(for: track)
-                    self.rowQualityInFlight.remove(track.id)
-                    if let text { self.rowQualityCache[track.id] = text }
-                }
-            }
-            return nil
+    /// 所有歌曲行音质：所有来源都标。缓存命中直接出；未命中先出
+    /// 容器/来源占位并入后台队列真探测（限 3 并发，只探已显示行，
+    /// 不卡列表），探到真实参数后原地更新并落盘缓存。
+    public func rowQualityText(for track: Track) -> String {
+        if !rowQualityCacheLoaded {
+            // 行渲染中不能同步改 @Published，异步加载后行自动更新。
+            rowQualityCacheLoaded = true
+            Task { [weak self] in self?.loadRowQualityCache() }
         }
+        let key = Self.rowQualityKey(track)
+        if let until = rowQualityNegativeUntil[key], until <= Date() {
+            rowQualityNegativeUntil[key] = nil
+            rowQualityCache[key] = nil
+        }
+        if let cached = rowQualityCache[key] { return cached }
+        enqueueRowQuality(track, key: key)
+        return Self.rowQualityPlaceholder(track)
+    }
+
+    private static func rowQualityKey(_ track: Track) -> String {
+        track.sourceID + "\u{1f}" + track.sourceTrackID
+    }
+
+    private static func rowQualityPlaceholder(_ track: Track) -> String {
         if track.sourceID.hasPrefix("appleMusic:") { return "Apple Music" }
         let ext = (track.sourceTrackID as NSString).pathExtension
             .lowercased()
         let known = ["flac", "alac", "m4a", "aac", "mp3", "ogg", "opus",
-                     "wav", "aiff", "ape", "wma", "dsf", "dff", "mqa"]
-        return known.contains(ext) ? ext.uppercased() : nil
+                     "wav", "aiff", "aif", "ape", "wma", "dsf", "dff",
+                     "mqa", "webm", "mka", "tta", "wv", "mpc", "amr"]
+        return known.contains(ext) ? ext.uppercased() : "音质探测中"
+    }
+
+    private func enqueueRowQuality(_ track: Track, key: String) {
+        guard rowQualityCache[key] == nil,
+              !rowQualityInFlight.contains(key),
+              !rowQualityQueued.contains(key) else { return }
+        if let until = rowQualityNegativeUntil[key], until > Date() {
+            return
+        }
+        // 队列封顶防快速滑动堆积；滚回去会重新入队。
+        guard rowQualityQueue.count < 240 else { return }
+        rowQualityQueue.append(track)
+        rowQualityQueued.insert(key)
+        pumpRowQualityQueue()
+    }
+
+    private func pumpRowQualityQueue() {
+        while rowQualityActive < 3, !rowQualityQueue.isEmpty {
+            let track = rowQualityQueue.removeFirst()
+            let key = Self.rowQualityKey(track)
+            rowQualityQueued.remove(key)
+            guard rowQualityCache[key] == nil else { continue }
+            rowQualityActive += 1
+            rowQualityInFlight.insert(key)
+            Task { [weak self] in
+                guard let self else { return }
+                let text = await self.probeQualityWithTimeout(track)
+                self.rowQualityInFlight.remove(key)
+                self.rowQualityActive -= 1
+                if let text, !text.isEmpty {
+                    self.rowQualityCache[key] = text
+                    self.scheduleRowQualitySave()
+                } else {
+                    // 探不到也给行一个诚实标签，10 分钟后可重试。
+                    self.rowQualityNegativeUntil[key] =
+                        Date().addingTimeInterval(600)
+                    let fallback = Self.rowQualityPlaceholder(track)
+                    self.rowQualityCache[key] =
+                        fallback == "音质探测中" ? "未知格式" : fallback
+                }
+                self.pumpRowQualityQueue()
+            }
+        }
+    }
+
+    /// 单首探测 12 秒超时，慢服务器不占队列槽。
+    private func probeQualityWithTimeout(_ track: Track) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await self.probeQualityText(for: track) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static var rowQualityCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory,
+                                 in: .userDomainMask).first?
+            .appendingPathComponent("row-quality-v53.json")
+    }
+
+    private func loadRowQualityCache() {
+        guard let url = Self.rowQualityCacheURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder()
+                .decode([String: String].self, from: data)
+        else { return }
+        for (key, value) in decoded where rowQualityCache[key] == nil {
+            rowQualityCache[key] = value
+        }
+    }
+
+    private func scheduleRowQualitySave() {
+        rowQualitySaveTask?.cancel()
+        let negative = Set(rowQualityNegativeUntil.keys)
+        let snapshot = rowQualityCache.filter { !negative.contains($0.key) }
+        rowQualitySaveTask = Task.detached(priority: .background) {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled,
+                  let url = AppModel.rowQualityCacheURL else { return }
+            var trimmed = snapshot
+            if trimmed.count > 6000 {
+                trimmed = Dictionary(
+                    uniqueKeysWithValues: Array(trimmed.prefix(6000)))
+            }
+            if let data = try? JSONEncoder().encode(trimmed) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
     }
 
     private func probeQualityText(for track: Track) async -> String? {

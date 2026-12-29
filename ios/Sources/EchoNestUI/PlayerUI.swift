@@ -2003,7 +2003,7 @@ struct QueueRow: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(1)
-                    Text(track.artist)
+                    Text("\(track.artist) · \(model.rowQualityText(for: track))")
                         .font(.subheadline)
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
