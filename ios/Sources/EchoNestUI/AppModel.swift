@@ -601,7 +601,7 @@ public final class AppModel: ObservableObject {
         cleanupOrphanFavoritesAndRecent()
         // 启动后后台补匹配没封面/歌词的本地+云盘歌（已匹配/试过的
         // 自动跳过），不用等重新扫描，升级后旧歌也能补齐。
-        scheduleAutoMatch(localTracks + cloudTracks)
+        scheduleAutoMatch(localTracks + cloudTracks + discoverSongs.filter { Self.isAppleMusicSourceID($0.sourceID) } + favorites.filter { Self.isAppleMusicSourceID($0.sourceID) } + recent.filter { Self.isAppleMusicSourceID($0.sourceID) })
         // 来源都恢复后再给恢复的当前歌补封面歌词（云盘/服务器都算）。
         if let currentTrack, coverData == nil || lyrics == nil {
             let generation = playGeneration
@@ -1595,6 +1595,10 @@ public final class AppModel: ObservableObject {
         if failures.count < online.count {
             lastLibraryRefreshAt = Date()
         }
+        // Apple Music 刷新出歌曲后后台批量补歌词/封面，不等逐首播放。
+        scheduleAutoMatch(discoverSongs.filter {
+            Self.isAppleMusicSourceID($0.sourceID)
+        })
         return failures.isEmpty
     }
 

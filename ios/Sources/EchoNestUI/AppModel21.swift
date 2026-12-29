@@ -303,7 +303,7 @@ extension AppModel {
         if let matched = matchedMetadata(for: track),
            !(matched.partial == true && matched.auto) { return false }
         let duration = durationOverride ?? track.durationSeconds.map(Double.init)
-        let fingerprint = "v51|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
+        let fingerprint = "v52|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
         if MatchedMetadataStore.shared.recentlyAttempted(
             trackID: track.id, fingerprint: fingerprint) { return false }
         MatchedMetadataStore.shared.recordAttempt(
