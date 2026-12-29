@@ -221,8 +221,11 @@ public actor PlexMusicSource: ServerMusicSource {
         // 上限 2000 防超大库一次拉爆；超过的歌手靠搜索找。
         let items = try await allSectionItems(
             type: 8, sort: "titleSort:asc", limit: 2000)
-        return items.compactMap { artist(from: $0) }
+        // allSectionItems 是按 section 各自限额合并的，多音乐库时会超过 2000；
+        // 排序后再统一截断，保证任何库都只回 2000 个。
+        return Array(items.compactMap { artist(from: $0) }
             .sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+            .prefix(2000))
     }
 
     public func artistAlbums(_ artist: Artist) async throws -> [Album] {

@@ -437,6 +437,9 @@ public actor WebDAVMusicSource: CloudMusicSource {
         xml.delegate = parser
         _ = xml.parse()
         var entries: [WebDAVEntry] = []
+        // 只收 selfPath 这一层的直接子项：有的服务器无视 Depth:1 把整棵子树
+        // 都吐回来，不过滤会把孙目录/深层文件当成本层条目显示甚至重复入队。
+        let dirPrefix = selfPath.isEmpty || selfPath.hasSuffix("/") ? selfPath : selfPath + "/"
         for item in parser.items {
             var href = item.href.removingPercentEncoding ?? item.href
             if let range = href.range(of: "://") {
@@ -445,7 +448,11 @@ public actor WebDAVMusicSource: CloudMusicSource {
             }
             guard href.hasPrefix(basePath) else { continue }
             let relative = String(href.dropFirst(basePath.count))
-            if relative == selfPath || relative.isEmpty { continue }
+            if relative == selfPath || relative == dirPrefix || relative.isEmpty { continue }
+            guard dirPrefix.isEmpty || relative.hasPrefix(dirPrefix) else { continue }
+            var tail = dirPrefix.isEmpty ? relative : String(relative.dropFirst(dirPrefix.count))
+            if tail.hasSuffix("/") { tail.removeLast() }
+            guard !tail.isEmpty, !tail.contains("/") else { continue }
             let name = item.displayName.isEmpty
                 ? ((relative as NSString).lastPathComponent) : item.displayName
             entries.append(WebDAVEntry(
