@@ -2749,26 +2749,24 @@ public final class AppModel: ObservableObject {
         } else {
             results = serverTracks
         }
-        // 简繁归一搜：搜陈奕迅能找到陳奕迅，反之亦然。
-        let needle = Self.simplifiedNormalized(q)
-        func matches(_ text: String) -> Bool {
-            !needle.isEmpty
-                && Self.simplifiedNormalized(text).contains(needle)
-        }
+        // 简繁归一、多词模糊搜：搜陈奕迅能找到陳奕迅，搜“taylor love”也能命中
+        // “Taylor Swift - Love Story”，词序与是否相邻不限。
+        let queryMatch = EchoSearchQuery(q)
+        func matches(_ text: String) -> Bool { queryMatch.matches(text) }
         foundAlbums += localAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundAlbums += cloudAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundAlbums += allAlbums.filter {
-            matches($0.title) || matches($0.artist)
+            queryMatch.matchesAllFields([$0.title, $0.artist])
         }
         foundArtists += allArtists.filter { matches($0.name) }
-        // 歌曲也归一补齐（服务器/本地按原文搜不到简繁另一写法时）。
+        // 歌曲也归一补齐（服务器/本地按原文搜不到简繁另一写法或词序不同时）。
         var resultIDs = Set(results.map(\.id))
-        for track in allSongs where matches(track.title)
-            || matches(track.artist) || matches(track.album ?? "") {
+        for track in allSongs
+        where queryMatch.matchesAllFields([track.title, track.artist, track.album ?? ""]) {
             if resultIDs.insert(track.id).inserted {
                 results.append(track)
             }
@@ -3809,7 +3807,13 @@ public final class AppModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.queueKey)
             return
         }
-        guard snapshot.queue.indices.contains(snapshot.index) else { return }
+        // 坏索引（越界/负值/空队列）与解码失败同样处理：先备份原数据再清掉，
+        // 否则每次启动都会静默失败、反复读同一份坏快照，用户也永远等不到恢复。
+        guard EchoQueueSnapshotCheck.isValid(count: snapshot.queue.count, index: snapshot.index) else {
+            Self.backupCorruptData(data, forKey: Self.queueKey)
+            UserDefaults.standard.removeObject(forKey: Self.queueKey)
+            return
+        }
         // 恢复循环模式与随机已播记录（旧快照没有就保持当前值）。
         if let raw = snapshot.repeatMode, let mode = RepeatMode(rawValue: raw) {
             repeatMode = mode
@@ -3822,8 +3826,7 @@ public final class AppModel: ObservableObject {
         let track = snapshot.queue[snapshot.index]
         currentTrack = track
         duration = Double(track.durationSeconds ?? 0)
-        let savedPosition = snapshot.position.isFinite ? max(0, snapshot.position) : 0
-        position = duration > 0 ? min(savedPosition, duration) : savedPosition
+        position = EchoQueueSnapshotCheck.restoredPosition(snapshot.position, duration: duration)
         restoredPosition = position
         isPlaying = false
         Task { await loadArtworkAndLyrics(track, generation: playGeneration) }

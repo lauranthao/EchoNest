@@ -484,8 +484,10 @@ extension AppModel {
                           settings: settings)
     }
     public func restoreBackup(_ backup: BackupData) {
-        favorites = backup.favorites
-        recent = backup.recent
+        // 去重（同一首只留一次）并限量（最近播放与平时一致，最多 50 首），
+        // 手改过或重复导出合并的备份不会把列表撑爆。
+        favorites = Self.dedupedTracks(backup.favorites)
+        recent = Array(Self.dedupedTracks(backup.recent).prefix(50))
         Self.saveTracks(favorites, "echonest.favorites")
         Self.saveTracks(recent, "echonest.recent")
         if let accent = backup.settings["accent"],
@@ -506,7 +508,13 @@ extension AppModel {
         }
         if let raw = backup.settings["gapless"] { gaplessEnabled = raw == "1" }
         if let raw = backup.settings["autoMix"] { autoMixEnabled = raw == "1" }
-        importNotice = "备份已恢复：收藏 \(backup.favorites.count) 首"
+        importNotice = "备份已恢复：收藏 \(favorites.count) 首、最近播放 \(recent.count) 首"
+    }
+
+    /// 按曲目 id 去重，保留第一次出现的顺序。
+    static func dedupedTracks(_ tracks: [Track]) -> [Track] {
+        var seen = Set<String>()
+        return tracks.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
     }
 
     // 批量编辑本地标签

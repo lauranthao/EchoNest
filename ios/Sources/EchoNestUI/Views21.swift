@@ -176,6 +176,10 @@ struct StatsView: View {
                     Text("旧版本统计口径有误，旧数据已备份并清零，从现在起按真实记录统计。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if store.corruptStatsBackedUp {
+                    Text("统计文件损坏读不出来，原文件已备份为 echonest-stats.corrupt.json，从现在起重新记录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("清空统计", role: .destructive) {
                     confirmReset = true
                 }
@@ -639,6 +643,8 @@ struct BackupM3UView: View {
     @State private var exportingM3U = false
     @State private var exportingBackup = false
     @State private var importing = false
+    /// 已读出、待用户确认的备份：恢复会覆盖现有数据，先确认再动手。
+    @State private var pendingBackup: BackupData?
     var body: some View {
         Form {
             Section("歌单 m3u") {
@@ -656,27 +662,73 @@ struct BackupM3UView: View {
         .navigationTitle("导入导出与备份").navigationBarTitleDisplayMode(.inline)
         .fileExporter(isPresented: $exportingM3U,
                       document: TextDocument(text: model.exportM3U(tracks: model.favorites)),
-                      contentType: .plainText, defaultFilename: "echonest-favorites.m3u") { _ in }
+                      contentType: .plainText, defaultFilename: "echonest-favorites.m3u") { result in
+            if case .failure = result {
+                model.importNotice = "m3u 导出失败，检查可用存储空间后重试"
+            }
+        }
         .fileExporter(isPresented: $exportingBackup,
                       document: TextDocument(text: (try? model.makeBackup().encode())
                           .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"),
-                      contentType: .json, defaultFilename: "echonest-backup.json") { _ in }
+                      contentType: .json, defaultFilename: "echonest-backup.json") { result in
+            if case .failure = result {
+                model.importNotice = "备份导出失败，检查可用存储空间后重试"
+            }
+        }
         .fileImporter(isPresented: $importing,
                       allowedContentTypes: [.plainText, .json, .data]) { result in
-            guard let url = try? result.get() else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { return }
-            if let backup = try? BackupData.decode(from: data) {
-                model.restoreBackup(backup)
-            } else if let text = String(data: data, encoding: .utf8) {
-                let matched = model.importM3U(text: text)
-                if let first = matched.first {
-                    Task { await model.play(first, in: matched) }
-                } else {
-                    model.importNotice = "m3u 里没有匹配到曲库中的歌"
-                }
+            switch result {
+            case .failure:
+                model.importNotice = "读取文件失败，请重试"
+            case .success(let url):
+                importFile(at: url)
             }
+        }
+        .confirmationDialog("恢复备份会覆盖当前的收藏、最近播放和部分设置",
+                            isPresented: Binding(get: { pendingBackup != nil },
+                                                 set: { if !$0 { pendingBackup = nil } }),
+                            titleVisibility: .visible) {
+            Button("恢复", role: .destructive) {
+                if let backup = pendingBackup { model.restoreBackup(backup) }
+                pendingBackup = nil
+            }
+            Button("取消", role: .cancel) { pendingBackup = nil }
+        } message: {
+            if let backup = pendingBackup {
+                Text("备份包含收藏 \(backup.favorites.count) 首、最近播放 \(backup.recent.count) 首和部分设置。")
+            }
+        }
+    }
+
+    /// 导入文件：是备份就先弹确认；否则按 m3u 文本导入并播放匹配到的第一首。
+    private func importFile(at url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            model.importNotice = "读取文件失败，请重试"
+            return
+        }
+        do {
+            pendingBackup = try BackupData.decode(from: data)
+            return
+        } catch let error as BackupDataError {
+            // 版本过新的备份明确拒绝；不是备份的 JSON/文本继续按 m3u 尝试。
+            if case .unsupportedVersion = error {
+                model.importNotice = error.errorDescription ?? "备份版本过新，当前版本无法恢复"
+                return
+            }
+        } catch {
+            // 理论上 decode 只抛 BackupDataError；兜底按 m3u 处理。
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            model.importNotice = "文件读不出来：既不是备份也不是 m3u 文本"
+            return
+        }
+        let matched = model.importM3U(text: text)
+        if let first = matched.first {
+            Task { await model.play(first, in: matched) }
+        } else {
+            model.importNotice = "m3u 里没有匹配到曲库中的歌"
         }
     }
 }

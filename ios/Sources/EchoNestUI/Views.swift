@@ -3792,12 +3792,10 @@ struct DetailSkeletonRows: View {
 }
 
 func detailMatches(_ track: Track, filter: String) -> Bool {
-    let query = filter.trimmingCharacters(in: .whitespaces)
+    // 与全局搜索同一套规则：简繁/大小写/重音/全半角折叠、多词可跨字段、不要求词序。
+    let query = EchoSearchQuery(filter)
     guard !query.isEmpty else { return true }
-    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
-    return track.title.range(of: query, options: options) != nil
-        || track.artist.range(of: query, options: options) != nil
-        || (track.album?.range(of: query, options: options) != nil)
+    return query.matchesAllFields([track.title, track.artist, track.album ?? ""])
 }
 
 func detailDurationText(_ seconds: Int) -> String? {
@@ -5489,12 +5487,10 @@ struct AddSongsToPlaylistSheet: View {
             .filter { seen.insert($0.id).inserted }
     }
     private var pool: [Track] {
-        let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !needle.isEmpty else { return allPool }
+        let query = EchoSearchQuery(self.query)
+        guard !query.isEmpty else { return allPool }
         return allPool.filter {
-            $0.title.lowercased().contains(needle)
-                || $0.artist.lowercased().contains(needle)
-                || ($0.album ?? "").lowercased().contains(needle)
+            query.matchesAllFields([$0.title, $0.artist, $0.album ?? ""])
         }
     }
     private var allFilteredSelected: Bool {
@@ -5525,6 +5521,7 @@ struct AddSongsToPlaylistSheet: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected.contains(track.id) ? .isSelected : [])
                 }
                 if pool.isEmpty {
                     EmptyState(icon: "music.note.list",
@@ -5840,7 +5837,7 @@ struct WebDAVBrowserView: View {
             resolveVisibleTracks()
         } catch {
             guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
-            phase = .failed(EchoRemoteFailure.message(for: error))
+            phase = .failed(EchoRemoteFailure.message(for: error, fallback: AppModel.humanError(error)))
         }
     }
 
@@ -5891,6 +5888,9 @@ struct SearchView: View {
     @AppStorage("echonest.searchHistory") private var historyRaw = ""
     @State private var confirmingClearHistory = false
     @State private var addTarget: Track?
+    /// 最近一次已发起（或正等待防抖）的搜索词：回车提交与防抖到点、点历史都走
+    /// `startSearch`，同一个词只发一次请求，不再重复搜。
+    @State private var lastStartedQuery = ""
 
     private var history: [String] {
         historyRaw.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
@@ -5990,7 +5990,7 @@ struct SearchView: View {
                             Text(model.searchErrorMessage ?? "没搜到「\(trimmed)」")
                                 .font(.echoRoundedHeadline)
                                 .multilineTextAlignment(.center)
-                            Button("重试") { Task { await runSearch() } }
+                            Button("重试") { startSearch(trimmed, force: true) }
                                 .frame(minWidth: 88, minHeight: 44)
                                 .buttonStyle(.borderedProminent)
                                 .buttonBorderShape(.capsule)
@@ -6010,12 +6010,23 @@ struct SearchView: View {
         .scrollContentBackground(.hidden)
         .background(EchoPageBackdrop())
         .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
-        .onSubmit(of: .search) { Task { await runSearch(record: true) } }
+        .onSubmit(of: .search) {
+            // 回车：立即搜并记历史；随后到点的防抖任务看到同一个词会直接跳过。
+            guard !trimmed.isEmpty else { return }
+            recordHistory(trimmed)
+            startSearch(trimmed, force: true)
+        }
         .task(id: query) {
-            if trimmed.isEmpty { await model.search(""); return }
+            if trimmed.isEmpty {
+                lastStartedQuery = ""
+                await model.search("")
+                return
+            }
+            // 同词已在等防抖/已搜过（如刚点完回车）：不重复发请求。
+            if lastStartedQuery == trimmed { return }
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
-            await model.search(trimmed)
+            startSearch(trimmed)
         }
         .sheet(item: $addTarget) { track in
             AddToPlaylistSheet(model: model, tracks: [track])
@@ -6068,6 +6079,7 @@ struct SearchView: View {
                     Button {
                         recordHistory(item)
                         query = item
+                        startSearch(item, force: true)
                     } label: {
                         HStack(spacing: EchoSpace.m) {
                             Image(systemName: "clock.arrow.circlepath")
@@ -6294,10 +6306,12 @@ struct SearchView: View {
         historyRaw = Array(items.prefix(50)).joined(separator: "\n")
     }
 
-    private func runSearch(record: Bool = false) async {
-        guard !trimmed.isEmpty else { return }
-        if record { recordHistory(trimmed) }
-        await model.search(trimmed)
+    /// 发起一次搜索；同一个词已在搜/已搜过时跳过（`force` 用于重试、回车、点历史）。
+    private func startSearch(_ text: String, force: Bool = false) {
+        guard !text.isEmpty else { return }
+        if !force, lastStartedQuery == text { return }
+        lastStartedQuery = text
+        Task { await model.search(text) }
     }
 }
 
@@ -7355,7 +7369,7 @@ struct CloudDirectoryListView: View {
             phase = .loaded
         } catch {
             guard !Task.isCancelled, !AppModel.isCancellation(error) else { return }
-            phase = .failed(EchoRemoteFailure.message(for: error))
+            phase = .failed(EchoRemoteFailure.message(for: error, fallback: AppModel.humanError(error)))
         }
     }
 

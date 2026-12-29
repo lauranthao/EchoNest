@@ -103,7 +103,11 @@ public enum EchoRemoteFailure {
     public static let unreachable = "连不上服务器，检查地址和端口后重试"
     public static let unauthorized = "登录已失效，重新填写账号密码后重试"
 
-    public static func message(for error: Error) -> String {
+    /// - Parameter fallback: 调用方的兜底文案（如 `AppModel.humanError`）。
+    ///   超时 / 取消 / URLError 这些本类认识的错误仍按上面的固定文案；
+    ///   其余错误（如 `MusicSourceError` 这类纯枚举错误）本身没有可读描述，
+    ///   传了 fallback 就优先用它，不再把 “The operation couldn’t be completed…” 甩给用户。
+    public static func message(for error: Error, fallback: String? = nil) -> String {
         if let timeout = error as? EchoRemoteTimeoutError,
            case .timedOut(let seconds) = timeout {
             return "服务器 \(Int(seconds.rounded())) 秒没有响应，可能网络慢或地址不可达，点重试再试一次"
@@ -124,7 +128,11 @@ public enum EchoRemoteFailure {
                 break
             }
         }
+        if let custom = fallback?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
         let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? fallback : text
+        return text.isEmpty ? Self.fallback : text
     }
 }
