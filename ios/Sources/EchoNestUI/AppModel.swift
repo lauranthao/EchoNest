@@ -220,43 +220,74 @@ public final class AppModel: ObservableObject {
     }
     /// 当前歌词译文（原文行 -> 译文），静态歌词列表用。
     @Published public private(set) var translatedLyricLines: [String: String] = [:]
+    /// 当前这首歌有没有可显示的译文（源自带或已译出）。播放页的翻译
+    /// 入口按它显隐：没有译文的歌不摆一个点了没反应的按钮。
+    @Published public private(set) var lyricsTranslationAvailable = false
+    /// 播放页/设置判断翻译入口用。
+    public var hasLyricsTranslation: Bool { lyricsTranslationAvailable }
     private var translationTask: Task<Void, Never>?
     private var translationFingerprint = ""
+    /// 这一份译文的机翻已经跑完（缓存命中才可直接复用，否则中途取消/
+    /// 关开关后重新打开会永远补不上缺的行）。
+    private var translationFinished = false
 
     /// 歌词/开关变化时取译文：失败静默，原文照常显示。
+    /// 关开关时保留数据只停显示——入口按「有没有译文」仍在，能再打开；
+    /// 换歌时旧译文一并作废，不串台。
     private func refreshLyricsTranslation() {
         translationTask?.cancel()
-        guard lyricsTranslationEnabled else {
-            lyricsStage.applyTranslations(
-                translatedLyricLines, enabled: false)
-            return
-        }
         guard let lyrics, !lyrics.lines.isEmpty else {
             translatedLyricLines = [:]
             translationFingerprint = ""
+            translationFinished = false
+            lyricsTranslationAvailable = false
+            lyricsStage.applyTranslations([:], enabled: false)
             return
         }
         let lines = lyrics.lines.map(\.text)
         let fingerprint = lines.joined(separator: "\n")
             + "|" + (lyrics.translatedRawText ?? "")
-        if fingerprint == translationFingerprint,
-           !translatedLyricLines.isEmpty {
-            lyricsStage.applyTranslations(
-                translatedLyricLines, enabled: true)
-            return
-        }
-        translationFingerprint = fingerprint
+        // 同一首歌才沿用内存里的译文（可能已含机翻）。
+        let sameSong = fingerprint == translationFingerprint
+        // 换歌时旧译文/入口状态一并作废，不把上一首的「有译文」留给下一首。
+        var pool: [String: String] = sameSong ? translatedLyricLines : [:]
         // 源自带译文先上（网易云 tlyric / QQ trans），不用等机器翻译。
         let native = LyricsTranslator.nativeMap(for: lyrics)
-        translatedLyricLines = native
+        for (k, v) in native { pool[k] = v }
+        translatedLyricLines = pool
+        translationFingerprint = fingerprint
+        if sameSong {
+            if !native.isEmpty { lyricsTranslationAvailable = true }
+        } else {
+            translationFinished = false
+            lyricsTranslationAvailable = !native.isEmpty
+        }
+        guard lyricsTranslationEnabled else {
+            // 关着：已有译文留着不显示，也不再机翻。
+            lyricsStage.applyTranslations(pool, enabled: false)
+            return
+        }
+        if sameSong, translationFinished {
+            if !pool.isEmpty {
+                lyricsStage.applyTranslations(pool, enabled: true)
+            }
+            return
+        }
+        translationFinished = false
         if !native.isEmpty {
-            lyricsStage.applyTranslations(native, enabled: true)
+            lyricsStage.applyTranslations(pool, enabled: true)
         }
         let missing = lines.filter {
             native[$0.trimmingCharacters(
                 in: .whitespacesAndNewlines)] == nil
         }
         guard LyricsTranslator.needsTranslation(lines: missing) else {
+            // 全部行都有源译文（或都是不需要翻译的行）：算跑完。
+            translationFinished = true
+            if !pool.isEmpty {
+                lyricsTranslationAvailable = true
+                lyricsStage.applyTranslations(pool, enabled: true)
+            }
             return
         }
         // 播放即触发源译文快取（网易云/QQ 并行），不等整首匹配
@@ -287,6 +318,7 @@ public final class AppModel: ObservableObject {
                         var merged = fast
                         for (k, v) in self.translatedLyricLines { merged[k] = v }
                         self.translatedLyricLines = merged
+                        self.lyricsTranslationAvailable = true
                         self.lyricsStage.applyTranslations(merged, enabled: true)
                     }
                 }
@@ -299,8 +331,12 @@ public final class AppModel: ObservableObject {
                               self.translationFingerprint == fingerprint,
                               self.lyricsTranslationEnabled else { return }
                         var merged = native
+                        for (k, v) in self.translatedLyricLines {
+                            merged[k] = v
+                        }
                         for (k, v) in partial { merged[k] = v }
                         self.translatedLyricLines = merged
+                        self.lyricsTranslationAvailable = true
                         self.lyricsStage.applyTranslations(
                             merged, enabled: true)
                     }
@@ -309,9 +345,14 @@ public final class AppModel: ObservableObject {
                   self.translationFingerprint == fingerprint,
                   self.lyricsTranslationEnabled else { return }
             var merged = native
+            for (k, v) in self.translatedLyricLines { merged[k] = v }
             for (k, v) in map { merged[k] = v }
             self.translatedLyricLines = merged
-            self.lyricsStage.applyTranslations(merged, enabled: true)
+            self.translationFinished = true
+            if !merged.isEmpty {
+                self.lyricsTranslationAvailable = true
+                self.lyricsStage.applyTranslations(merged, enabled: true)
+            }
         }
     }
     /// 歌词时间偏移（秒，播放页更多菜单 ±0.2 调节）：高亮按
@@ -3241,8 +3282,7 @@ public final class AppModel: ObservableObject {
     }
 
     public func seek(to seconds: Double, cascade: Bool = false) async {
-        var target = max(0, seconds.isFinite ? seconds : 0)
-        if duration > 0 { target = min(target, duration) }
+        let target = EchoPlayerStatus.clampedSeekTarget(seconds, duration: duration)
         // 歌词先按跳转方式锚定（点行 cascade 波浪滚动），
         // 位置赋值不再重复同步，避免把级联动画压成硬跳。
         suppressLyricsSync = true
@@ -3257,6 +3297,23 @@ public final class AppModel: ObservableObject {
         }
         saveQueueSnapshot(force: true)
         publishNowPlaying()
+    }
+
+    /// 长按快进/快退过程中的轻量落点：只挪进度时钟（歌词高亮不跟，
+    /// 避免每一步都触发级联滚动再被真实播放位置拉回），不落盘、不刷锁屏。
+    /// 播放时钟下一拍可能把位置写回真实播放位置，画面由调用方的目标值钉住，
+    /// 松手时用 finishScrubSeek(_:) 一次真正跳转落定。
+    public func scrubSeek(to seconds: Double) {
+        let target = EchoPlayerStatus.clampedSeekTarget(seconds, duration: duration)
+        suppressLyricsSync = true
+        position = target
+        suppressLyricsSync = false
+        if restoredPosition != nil { restoredPosition = target }
+    }
+
+    /// 长按快进/快退松手：一次真正 seek（引擎/Apple Music）、落盘并刷新锁屏。
+    public func finishScrubSeek(_ seconds: Double) async {
+        await seek(to: seconds)
     }
 
     public func stop() async {

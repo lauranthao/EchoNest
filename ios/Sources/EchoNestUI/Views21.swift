@@ -75,6 +75,18 @@ struct SleepTimerView: View {
 struct StatsView: View {
     @ObservedObject var model: AppModel
     @State private var period: StatsPeriod = .week
+    /// 清空统计前的二次确认（不可撤销的破坏性操作）。
+    @State private var confirmReset = false
+
+    /// 缓存 formatter：DateFormatter 初始化很贵，逐行新建会拖慢列表滚动。
+    private static let monthlyFormatter = makeFormatter("yyyy 年 M 月")
+    private static let dailyFormatter = makeFormatter("M 月 d 日 EEE")
+    private static func makeFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = format
+        return formatter
+    }
 
     /// 总览统计块：彩色图标 + 圆体数字 + 说明文字。
     private func statTile(_ icon: String, _ tint: Color,
@@ -208,19 +220,29 @@ struct StatsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("清空统计", role: .destructive) {
-                    store.reset(); model.statsRevision += 1
+                    confirmReset = true
                 }
+                .frame(minHeight: 44)
+                .accessibilityHint("清空前会先确认")
             }
         }
         .echoFormBackdrop()
         .navigationTitle("听歌报告").navigationBarTitleDisplayMode(.inline)
         .id(model.statsRevision)
+        .confirmationDialog("清空全部听歌统计？", isPresented: $confirmReset,
+                            titleVisibility: .visible) {
+            Button("清空统计", role: .destructive) {
+                store.reset()
+                model.statsRevision += 1
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("所有周期的播放次数与时长记录都会清除，无法恢复。")
+        }
     }
 
     private func bucketLabel(_ date: Date, monthly: Bool) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = monthly ? "yyyy 年 M 月" : "M 月 d 日 EEE"
+        let formatter = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         return formatter.string(from: date)
     }
 

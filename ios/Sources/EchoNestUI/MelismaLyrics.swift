@@ -323,6 +323,8 @@ struct EchoFullscreenStageView: View {
     var onLineTap: (Double) -> Void
     var onUserScroll: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 动态字体：流动歌词字号跟系统文字大小走（默认 34/40pt 基准）。
+    @ScaledMetric(relativeTo: .largeTitle) private var stageFontScale: CGFloat = 36
 
     var body: some View {
         MelismaStage(
@@ -352,7 +354,8 @@ struct EchoFullscreenStageView: View {
 
     private var lyricsConfiguration: LyricsConfiguration {
         var config = LyricsConfiguration()
-        config.typography.fontSize = isFullscreen ? 40 : 34
+        let base: CGFloat = isFullscreen ? 40 : 34
+        config.typography.fontSize = min(64, max(28, base * stageFontScale / 36))
         config.typography.fontWeight = .bold
         config.layout.focusPosition = 0.36
         config.layout.horizontalPadding = 16

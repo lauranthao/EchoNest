@@ -131,6 +131,13 @@ func echoHaptic() {
     #endif
 }
 
+/// 轻量「哒」触感：进度拖动跨秒、长按快进/快退步进用。
+func echoSelectionHaptic() {
+    #if canImport(UIKit)
+    UISelectionFeedbackGenerator().selectionChanged()
+    #endif
+}
+
 func echoClock(_ seconds: Int?) -> String? {
     guard let seconds, seconds > 0 else { return nil }
     return String(format: "%d:%02d", seconds / 60, seconds % 60)

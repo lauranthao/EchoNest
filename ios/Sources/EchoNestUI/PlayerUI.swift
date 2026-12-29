@@ -224,10 +224,10 @@ struct MiniPlayerBar: View {
         .offset(dragOffset)
         .scaleEffect(dragOffset.height < -8 && !reduceMotion
                      ? 1.02 : 1)
-        .accessibilityAction(named: "下一首") {
+        .accessibilityAction(named: Text("下一首")) {
             Task { await model.next() }
         }
-        .accessibilityAction(named: "上一首") {
+        .accessibilityAction(named: Text("上一首")) {
             Task { await model.previous() }
         }
     }
@@ -724,6 +724,15 @@ public struct PlayerView: View {
     @State private var showEQ = false
     @State private var undoToast: (track: Track, index: Int)?
     @State private var toastTask: Task<Void, Never>?
+    /// 长按快进/快退（第七轮）：按住上一首/下一首步进，松手一次落定。
+    @State private var skipPressActive = false
+    @State private var skipPressIsNext = true
+    @State private var skipHoldEngaged = false
+    @State private var skipPressTask: Task<Void, Never>?
+    @State private var holdSeekTarget: Double?
+    @State private var holdSeekIsNext = true
+    /// 进度拖动：每跨 1 秒一次轻触感（-1 表示当前没在拖）。
+    @State private var lastScrubTick = -1
 
     /// ignoresSafeArea 下 GeometryReader 可能报 0，兜底读窗口真实安全区
     /// （状态栏/灵动岛高度），顶部内容不与时间重叠。
@@ -924,6 +933,7 @@ public struct PlayerView: View {
                     isPlaying: model.isPlaying,
                     controlsVisible: !controlsCollapsed,
                     onLineTap: { seekTime in
+                        echoSelectionHaptic()
                         Task {
                             await model.seek(
                                 to: max(0, seekTime - model.lyricsTimeOffset),
@@ -946,10 +956,23 @@ public struct PlayerView: View {
                         autoHidePageActive = eligible
                         syncControlsForPage()
                     }
+                if let target = holdSeekTarget {
+                    holdSeekBanner(target, total: model.duration)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .center)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
                 grabber.padding(.top, topInset)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
+                       value: holdSeekTarget)
+            .onDisappear {
+                skipPressTask?.cancel()
+                skipPressTask = nil
+            }
             .shadow(color: .black.opacity(dismissDrag > 0 ? 0.35 : 0),
                     radius: 24, y: 8)
             .simultaneousGesture(
@@ -965,6 +988,12 @@ public struct PlayerView: View {
         .onChange(of: model.currentTrack?.id) { _ in
             scrubbing = nil
             seekHold = nil
+            // 长按/拖动跨歌一律作废，不把上一首的落点带到下一首。
+            skipPressTask?.cancel()
+            skipPressTask = nil
+            skipPressActive = false
+            skipHoldEngaged = false
+            holdSeekTarget = nil
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
@@ -1464,6 +1493,18 @@ public struct PlayerView: View {
         .accessibilityLabel(isCurrent
                             ? (compact ? "封面，点按打开歌词" : "封面，点按全屏歌词")
                             : "")
+        .accessibilityAction(named: Text("下一首")) {
+            guard isCurrent, nextTrack != nil else { return }
+            performSkip(isNext: true)
+        }
+        .accessibilityAction(named: Text("上一首")) {
+            guard isCurrent, previousTrack != nil else { return }
+            performSkip(isNext: false)
+        }
+        .accessibilityAction(named: Text("关闭播放页")) {
+            guard isCurrent else { return }
+            close()
+        }
     }
 
     private func coverSwipeGesture(side: CGFloat, spacing: CGFloat) -> some Gesture {
@@ -1525,17 +1566,40 @@ public struct PlayerView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("打开歌手页：\(track.artist)")
+            // 播放页状态行：音源 · 音质（压缩） · 混音。
             // 杜比档位改居中显示在进度条下（照参考图），不在这里重复。
             if model.currentTrack?.id == track.id,
-               let quality = model.currentQualityText,
-               !quality.contains("杜比") {
-                Text(quality)
+               let status = playerStatusLine {
+                Text(status)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .accessibilityLabel("播放状态：\(status)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 当前歌曲状态行文案（无内容返回 nil，不留空行）。
+    private var playerStatusLine: String? {
+        guard let track = model.currentTrack else { return nil }
+        let quality = model.currentQualityText
+        let shownQuality = quality?.contains("杜比") == true ? nil : quality
+        let source = EchoPlayerStatus.sourceLabel(
+            sourceID: track.sourceID,
+            localSourceID: model.localSource.id,
+            remoteName: model.sourceName(forSourceID: track.sourceID))
+        let mix = EchoPlayerStatus.mixLabel(
+            autoMixEnabled: model.autoMixEnabled,
+            autoMixSummary: model.autoMixSummary,
+            crossfadeSeconds: model.crossfadeSeconds,
+            gaplessEnabled: model.gaplessEnabled)
+        return EchoPlayerStatus.statusLine([
+            source,
+            EchoPlayerStatus.compactQuality(shownQuality),
+            mix
+        ])
     }
 
     /// 封面页/双栏歌名行：歌名歌手 + 一键收藏星 + 更多菜单。
@@ -1744,15 +1808,26 @@ public struct PlayerView: View {
 
     private func progress(metrics: ControlMetrics) -> some View {
         let total = max(model.duration, 1)
-        let value = scrubbing ?? seekHold ?? model.position
+        let value = scrubbing ?? holdSeekTarget ?? seekHold ?? model.position
         return VStack(spacing: 5) {
             EchoSlider(
                 fraction: value / total,
                 trackHeight: metrics.trackHeight,
-                onScrub: { scrubbing = $0 * total },
+                onScrub: { ratio in
+                    let target = ratio * total
+                    scrubbing = target
+                    // 拖动跨过整秒给一次轻触感（不按像素刷屏）。
+                    let tick = Int(target)
+                    if tick != lastScrubTick {
+                        lastScrubTick = tick
+                        echoSelectionHaptic()
+                    }
+                },
                 onCommit: { ratio in
                     let target = ratio * total
                     scrubbing = nil
+                    lastScrubTick = -1
+                    echoHaptic()
                     // seek 确认不回跳：先钉住目标值，等播放器位置追上再放。
                     seekHold = target
                     Task {
@@ -1761,8 +1836,18 @@ public struct PlayerView: View {
                         if seekHold == target { seekHold = nil }
                     }
                     scheduleControlsHide()
+                },
+                onDragChanged: { active in
+                    if active { lastScrubTick = Int(value) } else { lastScrubTick = -1 }
                 })
                 .frame(height: 24)
+                .overlay(alignment: .topLeading) {
+                    if let scrubbing {
+                        scrubBubble(scrubbing, total: total)
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14),
+                           value: scrubbing != nil)
             HStack {
                 Button {
                     showsRemainingTime.toggle()
@@ -1809,14 +1894,8 @@ public struct PlayerView: View {
                 echoHaptic()
                 model.shuffle.toggle()
             }
-            EchoSkipButton(
-                isNext: false, isEnabled: model.hasPrevious,
-                hitSize: min(buttonWidth, height),
-                symbolSize: 28 * glyphScale, tintWhite: true) {
-                echoHaptic()
-                Task { await model.previous() }
-            }
-            .frame(width: buttonWidth, height: height)
+            skipControl(isNext: false, width: buttonWidth, height: height,
+                        glyphScale: glyphScale)
             ZStack {
                 if model.isPreparing || model.isBuffering {
                     ProgressView().tint(.white)
@@ -1834,14 +1913,8 @@ public struct PlayerView: View {
             .accessibilityLabel(model.isPreparing || model.isBuffering
                                 ? "正在加载"
                                 : (model.isPlaying ? "暂停" : "播放"))
-            EchoSkipButton(
-                isNext: true, isEnabled: model.hasNext,
-                hitSize: min(buttonWidth, height),
-                symbolSize: 28 * glyphScale, tintWhite: true) {
-                echoHaptic()
-                Task { await model.next() }
-            }
-            .frame(width: buttonWidth, height: height)
+            skipControl(isNext: true, width: buttonWidth, height: height,
+                        glyphScale: glyphScale)
             transportButton(icon: model.repeatMode == .one ? "repeat.1" : "repeat",
                             label: model.repeatMode == .off ? "循环关"
                                 : model.repeatMode == .all ? "列表循环" : "单曲循环",
@@ -1852,6 +1925,160 @@ public struct PlayerView: View {
                 model.cycleRepeatMode()
             }
         }
+    }
+
+    /// 进度气泡：拖动时在滑块正上方显示目标秒数（滑块到两端时贴边不裁切）。
+    private func scrubBubble(_ target: Double, total: Double) -> some View {
+        let text = showsRemainingTime
+            ? "−" + clock(max(total - target, 0))
+            : clock(target)
+        return GeometryReader { geo in
+            let raw = geo.size.width * CGFloat(min(max(target / total, 0), 1))
+            let half: CGFloat = 30
+            let x = min(max(raw, half), max(half, geo.size.width - half))
+            Text(text)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+                }
+                .fixedSize()
+                .position(x: x, y: -14)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// 上一首/下一首：点按切歌；长按 0.38 秒后进入快退/快进（每步 5 秒），
+    /// 松手一次真正 seek 落定，不触发切歌。
+    private func skipControl(isNext: Bool, width: CGFloat, height: CGFloat,
+                             glyphScale: CGFloat) -> some View {
+        let enabled = isNext ? model.hasNext : model.hasPrevious
+        let canHold = model.currentTrack != nil && model.duration > 0
+        return ZStack {
+            EchoSkipButton(
+                isNext: isNext, isEnabled: enabled,
+                hitSize: min(width, height),
+                symbolSize: 28 * glyphScale, tintWhite: true) {
+                performSkip(isNext: isNext)
+            }
+            if enabled || canHold {
+                // 透明手势层盖在按键上：点按/长按都走自己的判定，
+                // VoiceOver 仍聚焦下层按键。
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in
+                                if !skipPressActive {
+                                    beginSkipPress(isNext: isNext, canHold: canHold)
+                                }
+                            }
+                            .onEnded { _ in
+                                endSkipPress(isNext: isNext, canTap: enabled)
+                            })
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: width, height: height)
+        .scaleEffect(skipPressActive && skipPressIsNext == isNext && !reduceMotion
+                     ? 0.9 : 1)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12),
+                   value: skipPressActive)
+        .accessibilityAction(named: Text(isNext ? "快进 15 秒" : "快退 15 秒")) {
+            let target = EchoPlayerStatus.clampedSeekTarget(
+                model.position + (isNext ? 15 : -15),
+                duration: model.duration)
+            Task { await model.seek(to: target) }
+        }
+    }
+
+    private func performSkip(isNext: Bool) {
+        echoHaptic()
+        Task { if isNext { await model.next() } else { await model.previous() } }
+    }
+
+    private func beginSkipPress(isNext: Bool, canHold: Bool) {
+        skipPressActive = true
+        skipPressIsNext = isNext
+        skipHoldEngaged = false
+        skipPressTask?.cancel()
+        skipPressTask = nil
+        guard canHold else { return }
+        let trackID = model.currentTrack?.id
+        skipPressTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            guard !Task.isCancelled else { return }
+            skipHoldEngaged = true
+            holdSeekIsNext = isNext
+            var current = EchoPlayerStatus.clampedSeekTarget(
+                model.position, duration: model.duration)
+            holdSeekTarget = current
+            echoHaptic()
+            while !Task.isCancelled {
+                guard model.currentTrack?.id == trackID,
+                      model.duration > 0 else { break }
+                let step = EchoPlayerStatus.holdSeekStep(
+                    from: current, isNext: isNext, duration: model.duration)
+                current = step.target
+                holdSeekTarget = current
+                model.scrubSeek(to: current)
+                if step.atEdge { break }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+        }
+    }
+
+    private func endSkipPress(isNext: Bool, canTap: Bool) {
+        guard skipPressActive else { return }
+        skipPressActive = false
+        skipPressTask?.cancel()
+        skipPressTask = nil
+        guard skipHoldEngaged else {
+            if canTap { performSkip(isNext: isNext) }
+            return
+        }
+        skipHoldEngaged = false
+        let target = holdSeekTarget
+            ?? EchoPlayerStatus.clampedSeekTarget(model.position,
+                                                  duration: model.duration)
+        holdSeekTarget = nil
+        echoHaptic()
+        // 松手钉住目标值，等真实播放位置追上再放，避免进度条回跳。
+        seekHold = target
+        Task {
+            await model.finishScrubSeek(target)
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            if seekHold == target { seekHold = nil }
+        }
+        scheduleControlsHide()
+    }
+
+    /// 长按快进/快退浮层：方向 + 目标时间 / 总时长。
+    private func holdSeekBanner(_ target: Double, total: Double) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: holdSeekIsNext ? "forward.fill" : "backward.fill")
+                .font(.system(size: 20, weight: .semibold))
+            Text(holdSeekIsNext ? "快进" : "快退")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.72))
+            Text("\(clock(target)) / \(clock(max(total, 0)))")
+                .font(.footnote.weight(.semibold).monospacedDigit())
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+        }
+        .environment(\.colorScheme, .dark)
+        .accessibilityHidden(true)
     }
 
     private func transportButton(icon: String, label: String, size: CGFloat,
@@ -1991,6 +2218,7 @@ public struct PlayerView: View {
                         let track = entry.track
                         let index = model.queueIndex + 1 + entry.offset
                         QueueRow(model: model, track: track, onNavigate: onNavigate) {
+                            echoHaptic()
                             Task { await model.playQueueIndex(index) }
                         }
                         .listRowInsets(EdgeInsets(top: 7, leading: 0,
@@ -2287,8 +2515,14 @@ struct LyricsPage: View {
     @State private var seekTarget: Int?
     @State private var seekTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// 动态字体：静态歌词列表字号跟系统文字大小走（默认 36pt 为基准，
+    /// 夹在 26–60pt，避免辅助功能超大字号把一行挤成一列）。
+    @ScaledMetric(relativeTo: .largeTitle) private var lyricFontScale: CGFloat = 36
 
-    private var fontSize: CGFloat { isFullscreen ? 40 : 36 }
+    private var fontSize: CGFloat {
+        let base: CGFloat = isFullscreen ? 40 : 36
+        return min(60, max(26, base * lyricFontScale / 36))
+    }
     private var anchorPoint: UnitPoint { UnitPoint(x: 0.5, y: 0.36) }
     private var followAnimation: Animation? {
         reduceMotion ? nil
@@ -2325,7 +2559,9 @@ struct LyricsPage: View {
                     onControlsInteract?()
                 }
             }
-            if model.lyrics?.lines.isEmpty == false {
+            // 没有译文（源译文与机翻都没有）时不摆翻译键，
+            // 免得点了没反应；译文到达后按钮自动出现。
+            if model.hasLyricsTranslation {
                 toolbarButton("translate",
                               model.lyricsTranslationEnabled
                                   ? "关闭歌词翻译" : "开启歌词翻译",
@@ -2350,6 +2586,7 @@ struct LyricsPage: View {
         }
         .frame(minHeight: 44)
         .animation(.easeInOut(duration: 0.25), value: controlsVisible)
+        .animation(.easeInOut(duration: 0.2), value: model.hasLyricsTranslation)
     }
 
     private func toolbarButton(_ icon: String, _ label: String, selected: Bool,
@@ -2491,6 +2728,7 @@ struct LyricsPage: View {
                                 fontSize: fontSize,
                                 synced: synced
                             ) {
+                                echoSelectionHaptic()
                                 seekTarget = item.offset
                                 scheduleSeekClear()
                                 browsing = false

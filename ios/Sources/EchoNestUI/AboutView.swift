@@ -142,6 +142,10 @@ struct AboutView: View {
                 linkRow("更新日志 Releases", icon: "sparkles",
                         url: "https://github.com/lauranthao/EchoNest/releases")
             }
+            Section("版本说明") {
+                Text("本版本不包含桌面与锁屏小组件（相关源码保留在仓库 ios/Widget/，自签构建未启用 App Group 与小组件扩展），所以设置和桌面都看不到小组件入口。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Section("鸣谢") {
                 Text("感谢开源社区与公开协议：Subsonic / OpenSubsonic、WebDAV，以及 Navidrome、Jellyfin、Nextcloud 等项目提供的服务器与协议文档。EchoNest 与上述项目无隶属关系。")
                     .font(.footnote)
