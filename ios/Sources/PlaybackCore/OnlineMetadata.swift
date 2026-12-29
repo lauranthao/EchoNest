@@ -1111,8 +1111,21 @@ public struct OnlineMetadataService {
             guard !artists.isEmpty else { return nil }
             let albumInfo = (song["al"] as? [String: Any])
                 ?? (song["album"] as? [String: Any])
+            // picUrl 是 http 的 3000x3000 原图（1MB+）：转 https
+            // 并用 param 限到 1000，候选列表/套用封面都不再拉原图
+            // （原图在列表里全灰半天出不来，真机 bug）。
             let pic = (albumInfo?["picUrl"] as? String)
-                .flatMap { URL(string: $0) }
+                .flatMap { text -> URL? in
+                    var upgraded = text
+                    if upgraded.hasPrefix("http://") {
+                        upgraded = "https://" + upgraded.dropFirst(7)
+                    }
+                    if !upgraded.contains("param=") {
+                        upgraded += (upgraded.contains("?") ? "&" : "?")
+                            + "param=1000y1000"
+                    }
+                    return URL(string: upgraded)
+                }
             let dur = ((song["dt"] as? Double)
                 ?? (song["duration"] as? Double)).map { $0 / 1000 }
             return MetadataCandidate(
@@ -1181,8 +1194,11 @@ public struct OnlineMetadataService {
                   let singer = song["singername"] as? String,
                   !singer.isEmpty else { return nil }
             let pic = (song["imgurl"] as? String).flatMap { text -> URL? in
-                let sized = text.replacingOccurrences(
+                var sized = text.replacingOccurrences(
                     of: "{size}", with: "400")
+                if sized.hasPrefix("http://") {
+                    sized = "https://" + sized.dropFirst(7)
+                }
                 return sized.isEmpty ? nil : URL(string: sized)
             }
             return MetadataCandidate(
