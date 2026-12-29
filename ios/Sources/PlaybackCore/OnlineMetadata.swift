@@ -356,14 +356,16 @@ public struct OnlineMetadataService {
             }
             .sorted { lhs, rhs in
                 if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
-                let lhsArt = lhs.0.artworkURL != nil
-                let rhsArt = rhs.0.artworkURL != nil
-                if lhsArt != rhsArt { return lhsArt }
+                // 歌词优先于封面：以前 iTunes 候选靠封面胜出，
+                // LRCLIB 有歌词的候选被挤掉，导致只补封面没歌词。
                 let lhsLyrics = lhs.0.hasSyncedLyrics == true
                     || lhs.0.hasPlainLyrics == true
                 let rhsLyrics = rhs.0.hasSyncedLyrics == true
                     || rhs.0.hasPlainLyrics == true
                 if lhsLyrics != rhsLyrics { return lhsLyrics }
+                let lhsArt = lhs.0.artworkURL != nil
+                let rhsArt = rhs.0.artworkURL != nil
+                if lhsArt != rhsArt { return lhsArt }
                 return durationDifference(lhs.0, duration)
                     < durationDifference(rhs.0, duration)
             }
@@ -565,6 +567,12 @@ public struct OnlineMetadataService {
         }), let result = onlineLyrics(from: record, candidate: candidate) {
             return result
         }
+        // LRCLIB 中文歌覆盖不足：网易云/QQ/酷狗多源竞速。
+        // 按歌名搜（歌手可能是英文名/繁体，如 Eason Chan），
+        // 判定靠歌名核心+时长+专辑，防串版。
+        if let multi = await multiSourceLyrics(candidate: candidate) {
+            return multi
+        }
         // LRCLIB 没有：退 lyrics.ovh 纯文本歌词（无时间轴，静态展示，
         // 不伪造同步）。它按歌手/歌名精确查，查不到就是没有。
         if let plain = try? await lyricsOVH(
@@ -574,6 +582,195 @@ public struct OnlineMetadataService {
             return OnlineLyrics(
                 candidate: candidate, lrclibID: 0,
                 syncedLyrics: nil, plainLyrics: plain, instrumental: false)
+        }
+        return nil
+    }
+
+
+    // MARK: - 多源歌词（网易云 / QQ / 酷狗）
+
+    private struct LyricHit { let title: String; let artist: String
+        let album: String?; let duration: Double?; let text: String }
+
+    private func lyricHitMatches(_ hit: LyricHit,
+                                 candidate: MetadataCandidate) -> Bool {
+        guard Self.versionWords(in: candidate.title)
+                == Self.versionWords(in: hit.title),
+              Self.coreTitle(hit.title) == Self.coreTitle(candidate.title),
+              !Self.coreTitle(candidate.title).isEmpty else { return false }
+        let artistOK = Self.equalNormalized(hit.artist, candidate.artist)
+            || Self.mainArtistNormalized(hit.artist)
+                == Self.mainArtistNormalized(candidate.artist)
+        let albumOK = hit.album != nil && candidate.album != nil
+            && Self.equalNormalized(hit.album!, candidate.album!)
+        if let d = candidate.durationSeconds, let hd = hit.duration {
+            let diff = abs(d - hd)
+            // 歌手对上容差 10 秒；歌手是别名（英文/繁体）时
+            // 靠歌名+时长≤5 秒，或专辑对上+时长≤10 秒。
+            return artistOK ? diff <= 10 : (diff <= 5 || (albumOK && diff <= 10))
+        }
+        return artistOK || albumOK
+    }
+
+    private func multiSourceLyrics(
+        candidate: MetadataCandidate) async -> OnlineLyrics? {
+        let title = Self.cleanedSearchTitle(candidate.title)
+        let artist = Self.mainArtistName(candidate.artist)
+        async let netease = neteaseLyrics(title: title, artist: artist,
+                                          candidate: candidate)
+        async let qq = qqLyrics(title: title, artist: artist,
+                                candidate: candidate)
+        async let kugou = kugouLyrics(title: title, artist: artist,
+                                      candidate: candidate)
+        for hit in await [netease, qq, kugou] {
+            guard let hit, lyricHitMatches(hit, candidate: candidate),
+                  hit.text.contains("[") else { continue }
+            return OnlineLyrics(candidate: candidate, lrclibID: 0,
+                                syncedLyrics: hit.text, plainLyrics: nil,
+                                instrumental: false)
+        }
+        return nil
+    }
+
+    private func fetchJSON(_ url: URL, referer: String? = nil) async -> Any? {
+        var req = URLRequest(url: url); req.timeoutInterval = 10
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        guard let (data, resp) = try? await session.data(for: req),
+              (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false
+        else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    private func neteaseLyrics(title: String, artist: String,
+                               candidate: MetadataCandidate) async -> LyricHit? {
+        for keyword in ["\(artist) \(title)", title] {
+            guard let url = try? makeURL(
+                base: "https://music.163.com/api/search/get/web",
+                queryItems: [URLQueryItem(name: "s", value: keyword),
+                             URLQueryItem(name: "type", value: "1"),
+                             URLQueryItem(name: "limit", value: "10")]),
+                  let root = await fetchJSON(url, referer: "https://music.163.com/")
+                    as? [String: Any],
+                  let songs = (root["result"] as? [String: Any])?["songs"]
+                    as? [[String: Any]] else { continue }
+            for song in songs {
+                guard let id = song["id"] as? Int,
+                      let name = song["name"] as? String else { continue }
+                let artists = (song["artists"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["name"] as? String }.joined(separator: "/")
+                let album = (song["album"] as? [String: Any])?["name"] as? String
+                let dur = (song["duration"] as? Double).map { $0 / 1000 }
+                let probe = LyricHit(title: name, artist: artists, album: album,
+                                     duration: dur, text: "[")
+                guard lyricHitMatches(probe, candidate: candidate),
+                      let lurl = try? makeURL(
+                        base: "https://music.163.com/api/song/lyric",
+                        queryItems: [URLQueryItem(name: "id", value: String(id)),
+                                     URLQueryItem(name: "lv", value: "-1"),
+                                     URLQueryItem(name: "kv", value: "-1")]),
+                      let lroot = await fetchJSON(lurl, referer: "https://music.163.com/")
+                        as? [String: Any],
+                      let text = (lroot["lrc"] as? [String: Any])?["lyric"] as? String,
+                      !text.isEmpty else { continue }
+                return LyricHit(title: name, artist: artists, album: album,
+                                duration: dur, text: text)
+            }
+        }
+        return nil
+    }
+
+    private func qqLyrics(title: String, artist: String,
+                          candidate: MetadataCandidate) async -> LyricHit? {
+        for keyword in ["\(artist) \(title)", title] {
+            guard let url = try? makeURL(
+                base: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
+                queryItems: [URLQueryItem(name: "w", value: keyword),
+                             URLQueryItem(name: "format", value: "json"),
+                             URLQueryItem(name: "n", value: "10"),
+                             URLQueryItem(name: "p", value: "1")]),
+                  let root = await fetchJSON(url, referer: "https://y.qq.com/")
+                    as? [String: Any],
+                  let list = (((root["data"] as? [String: Any])?["song"]
+                    as? [String: Any])?["list"]) as? [[String: Any]]
+            else { continue }
+            for song in list {
+                guard let mid = song["songmid"] as? String,
+                      let name = song["songname"] as? String else { continue }
+                let singers = (song["singer"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["name"] as? String }.joined(separator: "/")
+                let album = song["albumname"] as? String
+                let dur = (song["interval"] as? Double)
+                let probe = LyricHit(title: name, artist: singers, album: album,
+                                     duration: dur, text: "[")
+                guard lyricHitMatches(probe, candidate: candidate),
+                      let lurl = try? makeURL(
+                        base: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+                        queryItems: [URLQueryItem(name: "songmid", value: mid),
+                                     URLQueryItem(name: "format", value: "json"),
+                                     URLQueryItem(name: "nobase64", value: "1")]),
+                      let lroot = await fetchJSON(lurl, referer: "https://y.qq.com/")
+                        as? [String: Any],
+                      let text = lroot["lyric"] as? String, !text.isEmpty
+                else { continue }
+                return LyricHit(title: name, artist: singers, album: album,
+                                duration: dur, text: text)
+            }
+        }
+        return nil
+    }
+
+    private func kugouLyrics(title: String, artist: String,
+                             candidate: MetadataCandidate) async -> LyricHit? {
+        for keyword in ["\(artist) \(title)", title] {
+            guard let url = try? makeURL(
+                base: "https://mobilecdn.kugou.com/api/v3/search/song",
+                queryItems: [URLQueryItem(name: "format", value: "json"),
+                             URLQueryItem(name: "keyword", value: keyword),
+                             URLQueryItem(name: "page", value: "1"),
+                             URLQueryItem(name: "pagesize", value: "10")]),
+                  let root = await fetchJSON(url) as? [String: Any],
+                  let info = (root["data"] as? [String: Any])?["info"]
+                    as? [[String: Any]] else { continue }
+            for song in info {
+                guard let hash = song["hash"] as? String,
+                      let name = song["songname"] as? String else { continue }
+                let singer = song["singername"] as? String ?? ""
+                let album = song["album_name"] as? String
+                let dur = song["duration"] as? Double
+                let probe = LyricHit(title: name, artist: singer, album: album,
+                                     duration: dur, text: "[")
+                guard lyricHitMatches(probe, candidate: candidate),
+                      let surl = try? makeURL(
+                        base: "https://lyrics.kugou.com/search",
+                        queryItems: [URLQueryItem(name: "ver", value: "1"),
+                                     URLQueryItem(name: "man", value: "yes"),
+                                     URLQueryItem(name: "client", value: "mobi"),
+                                     URLQueryItem(name: "keyword", value: "\(singer) \(name)"),
+                                     URLQueryItem(name: "duration",
+                                                  value: String(Int((dur ?? 0) * 1000))),
+                                     URLQueryItem(name: "hash", value: hash)]),
+                      let sroot = await fetchJSON(surl) as? [String: Any],
+                      let first = (sroot["candidates"] as? [[String: Any]])?.first,
+                      let lid = first["id"] as? Int,
+                      let key = first["accesskey"] as? String,
+                      let durl = try? makeURL(
+                        base: "https://lyrics.kugou.com/download",
+                        queryItems: [URLQueryItem(name: "ver", value: "1"),
+                                     URLQueryItem(name: "client", value: "pc"),
+                                     URLQueryItem(name: "id", value: String(lid)),
+                                     URLQueryItem(name: "accesskey", value: key),
+                                     URLQueryItem(name: "fmt", value: "lrc"),
+                                     URLQueryItem(name: "charset", value: "utf8")]),
+                      let droot = await fetchJSON(durl) as? [String: Any],
+                      let b64 = droot["content"] as? String,
+                      let data = Data(base64Encoded: b64),
+                      let text = String(data: data, encoding: .utf8),
+                      !text.isEmpty else { continue }
+                return LyricHit(title: name, artist: singer, album: album,
+                                duration: dur, text: text)
+            }
         }
         return nil
     }
