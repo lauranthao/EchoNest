@@ -167,21 +167,28 @@ struct LocalTrackEditView: View {
 
     @ViewBuilder
     private var coverPreview: some View {
-        ZStack {
-            LinearGradient(colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            #if canImport(UIKit)
-            if let coverData, let ui = UIImage(data: coverData) {
-                Image(uiImage: ui).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").foregroundStyle(.white.opacity(0.85))
+        Color.clear
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    #if canImport(UIKit)
+                    if let coverData, let ui = UIImage(data: coverData) {
+                        Image(uiImage: ui).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note")
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    #else
+                    Image(systemName: "music.note")
+                        .foregroundStyle(.white.opacity(0.85))
+                    #endif
+                }
             }
-            #else
-            Image(systemName: "music.note").foregroundStyle(.white.opacity(0.85))
-            #endif
-        }
-        .frame(width: 72, height: 72)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(width: 72, height: 72)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private var lyricsTypes: [UTType] {

@@ -55,9 +55,37 @@ extension AppModel {
             preloadedFor = next.id
             Task { await preloadNext(next) }
         }
-        // 交叉淡化：到点切下一首，引擎淡出旧/淡入新
-        if crossfadeSeconds > 0, remaining <= crossfadeSeconds, remaining > 0,
-           let track = currentTrack, crossfadeTriggeredFor != track.id {
+        // 智能 AutoMix：剩 75 秒开始分析当前+下一首算计划，
+        // 到混音点切歌（引擎等功率淡出/淡入，下一首跳前奏起播）。
+        // 随机播放下一首未知、单曲循环不切歌，都不混。
+        if autoMixEnabled, !shuffle, repeatMode != .one,
+           let track = currentTrack, let next = nextTrackPreview(),
+           next.id != track.id {
+            if remaining < 75 {
+                prepareAutoMixPlan(current: track, next: next,
+                                   currentDuration: total)
+            }
+            let pair = "\(track.id)->\(next.id)"
+            if autoMixPlanPair == pair, let plan = autoMixPlan,
+               remaining <= plan.triggerRemaining, remaining > 0,
+               autoMixTriggeredFor != track.id {
+                autoMixTriggeredFor = track.id
+                pendingAutoMixFade = plan.fadeSeconds
+                engine?.transitionFadeSeconds = plan.fadeSeconds
+                Task { await self.next(startAt: plan.nextStartAt) }
+            } else if autoMixPlanPair != pair, remaining <= 4,
+                      remaining > 0, autoMixTriggeredFor != track.id {
+                // 分析还没回来歌就要完了：保守短淡化，不硬切。
+                autoMixTriggeredFor = track.id
+                pendingAutoMixFade = 4
+                engine?.transitionFadeSeconds = 4
+                Task { await self.next() }
+            }
+        } else if crossfadeSeconds > 0, remaining <= crossfadeSeconds,
+                  remaining > 0,
+                  let track = currentTrack,
+                  crossfadeTriggeredFor != track.id {
+            // 固定秒数交叉淡化（AutoMix 关时才用，不叠加）。
             crossfadeTriggeredFor = track.id
             Task { await next() }
         }
@@ -577,9 +605,8 @@ extension AppModel {
             }
             self.endMatchedBatch()
             MatchedMetadataStore.shared.flushPersist()
-            if matched > 0, batch.count > 1 {
-                self.importNotice = "自动匹配完成：\(matched) 首已补封面/歌词/信息"
-            }
+            // 后台自动匹配静默完成：封面/歌词补上后列表自己刷新，
+            // 不弹完成提示（以前每批都弹“本地导入”弹窗，很烦）。
             return matched
         }
     }

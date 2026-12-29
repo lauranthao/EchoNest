@@ -228,6 +228,33 @@ public struct RootView: View {
             } else {
                 tabsWithMiniPlayer
             }
+            if model.miniPlayerHidden, let track = model.currentTrack,
+               !showPlayer {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.spring(response: 0.38,
+                                                  dampingFraction: 0.85)) {
+                                model.miniPlayerHidden = false
+                            }
+                        } label: {
+                            CoverView(model: model, track: track,
+                                      cornerRadius: 22)
+                                .frame(width: 44, height: 44)
+                                .shadow(color: .black.opacity(0.25),
+                                        radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("显示迷你播放器")
+                    }
+                }
+                .padding(.trailing, 16)
+                .padding(.bottom, 84)
+                .transition(.scale.combined(with: .opacity))
+                .zIndex(5)
+            }
             if showPlayer {
                 PlayerView(model: model, namespace: playerNamespace,
                            onClose: { withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { showPlayer = false } },
@@ -238,19 +265,54 @@ public struct RootView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(10)
             }
+            // 手动操作结果：顶部小条自动消失，不弹模态弹窗、不挡操作。
+            // 后台完成（自动匹配/下载下完）根本不写 importNotice。
+            if let notice = model.importNotice {
+                VStack {
+                    HStack(spacing: 8) {
+                        Image(systemName: notice.contains("失败")
+                              || notice.contains("没进去")
+                              || notice.contains("没有匹配")
+                              ? "exclamationmark.circle.fill"
+                              : "checkmark.circle.fill")
+                            .foregroundStyle(notice.contains("失败")
+                                             || notice.contains("没进去")
+                                             ? Color.orange : Color.green)
+                        Text(notice)
+                            .font(.footnote)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: 480)
+                    .background(.regularMaterial,
+                                in: RoundedRectangle(cornerRadius: 16,
+                                                     style: .continuous))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+                    .onTapGesture { model.clearImportNotice() }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(11)
+            }
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                   value: model.importNotice)
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
         .tint(Color(red: model.themeAccent.rgb.red, green: model.themeAccent.rgb.green, blue: model.themeAccent.rgb.blue))
         .sheet(isPresented: $showSettings) { SettingsView(model: model, initialPage: Self.screenshotPage) }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
-        .alert("本地导入", isPresented: Binding(
-            get: { model.importNotice != nil },
-            set: { if !$0 { model.clearImportNotice() } })) {
-            Button("好", role: .cancel) { model.clearImportNotice() }
-        } message: {
-            Text(model.importNotice ?? "")
+        .task(id: model.importNotice) {
+            guard let notice = model.importNotice else { return }
+            let seconds: UInt64 = (notice.contains("失败")
+                                   || notice.contains("没进去")) ? 6 : 3
+            try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            if model.importNotice == notice { model.clearImportNotice() }
         }
         .task {
             if let page = Self.screenshotPage {
@@ -382,7 +444,7 @@ public struct RootView: View {
     @ViewBuilder
     private var tabsWithMiniPlayer: some View {
         if #available(iOS 26.1, *) {
-            tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil && !showPlayer) {
+            tabs.tabViewBottomAccessory(isEnabled: model.currentTrack != nil && !showPlayer && !model.miniPlayerHidden) {
                 if let track = model.currentTrack {
                     MiniAccessoryContent(model: model, track: track,
                                          namespace: playerNamespace) {
@@ -394,7 +456,8 @@ public struct RootView: View {
             }
         } else {
             tabs.safeAreaInset(edge: .bottom) {
-                if let track = model.currentTrack, !showPlayer {
+                if let track = model.currentTrack, !showPlayer,
+                   !model.miniPlayerHidden {
                     MiniPlayerBar(model: model, track: track,
                                   namespace: playerNamespace) {
                         withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
@@ -509,7 +572,7 @@ final class LocalAudioPicker: NSObject, UIDocumentPickerDelegate {
                         didPickDocumentsAt urls: [URL]) {
         let callback = onPick
         Self.retained = nil
-        // 等 picker 关完再回调，导入提示弹窗才不会被吞。
+        // 等 picker 关完再回调，导入结果提示条才不会被吞。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { callback(urls) }
     }
 
@@ -562,22 +625,30 @@ struct CoverView: View {
     }
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            #if canImport(UIKit)
-            if let decoded, decodedFor == identity {
-                Image(uiImage: decoded).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").font(.title2)
-                    .foregroundStyle(.white.opacity(0.85))
+        // Color.clear 定尺寸、图片只做 overlay 裁切：原图比例
+        // （宽图/长图）不再把格子撑成不同大小，全 app 封面
+        // 同宽同高、网格对齐（资料库最近添加真机 bug）。
+        Color.clear
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    #if canImport(UIKit)
+                    if let decoded, decodedFor == identity {
+                        Image(uiImage: decoded).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note").font(.title2)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    #else
+                    Image(systemName: "music.note").font(.title2)
+                        .foregroundStyle(.white.opacity(0.85))
+                    #endif
+                }
             }
-            #else
-            Image(systemName: "music.note").font(.title2)
-                .foregroundStyle(.white.opacity(0.85))
-            #endif
-        }
-        .echoCoverStyle(cornerRadius)
+            .clipped()
+            .echoCoverStyle(cornerRadius)
         .task(id: identity) {
             // 行复用/切歌：先清旧图，旧请求回来也不许上屏
             // （以前不查取消，慢请求会把上一首封面盖到这一行）。
@@ -721,20 +792,27 @@ struct DecodedCoverView: View {
     @State private var decoded: UIImage?
     #endif
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            #if canImport(UIKit)
-            if let decoded {
-                Image(uiImage: decoded).resizable().scaledToFill()
-            } else {
-                Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
+        Color.clear
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                    #if canImport(UIKit)
+                    if let decoded {
+                        Image(uiImage: decoded).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: icon)
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    #else
+                    Image(systemName: icon)
+                        .foregroundStyle(.white.opacity(0.85))
+                    #endif
+                }
             }
-            #else
-            Image(systemName: icon).foregroundStyle(.white.opacity(0.85))
-            #endif
-        }
-        .echoCoverStyle(cornerRadius)
+            .clipped()
+            .echoCoverStyle(cornerRadius)
         .task(id: data.map { "\($0.count)-\($0.prefix(32).hashValue)" } ?? "none") {
             #if canImport(UIKit)
             // 数据换了先清旧图再解码，行复用不闪上一张。
@@ -909,16 +987,27 @@ struct ArtistCard: View {
     @ObservedObject var model: AppModel
     let artist: Artist
     var side: CGFloat = 104
+    /// 网格里填满列宽（封面正方形同宽同高），货架里用固定 side。
+    var fillsColumn = false
     var body: some View {
         NavigationLink(value: EchoDestination.artist(artist)) {
             VStack(spacing: EchoSpace.s) {
-                ArtistCoverView(model: model, artist: artist, cornerRadius: side / 2)
-                    .frame(width: side, height: side)
+                if fillsColumn {
+                    ArtistCoverView(model: model, artist: artist,
+                                    cornerRadius: 52)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    ArtistCoverView(model: model, artist: artist,
+                                    cornerRadius: side / 2)
+                        .frame(width: side, height: side)
+                }
                 Text(artist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
             }
-            .frame(width: side)
+            .frame(width: fillsColumn ? nil : side)
+            .frame(maxWidth: fillsColumn ? .infinity : nil)
         }
         .buttonStyle(.plain)
         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
@@ -2086,6 +2175,7 @@ struct LibraryView: View {
             NavigationLink(value: EchoDestination.album(album)) {
                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                     AlbumCoverView(model: model, album: album).aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                     Text(album.title).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -2097,6 +2187,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                     PlaylistCoverView(model: model, playlist: playlist)
                         .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                     Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -2157,6 +2248,7 @@ struct LibraryView: View {
                         VStack(alignment: .leading, spacing: EchoSpace.xs) {
                             AlbumCoverView(model: model, album: album)
                                 .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                             Text(album.title).font(.echoCardTitle).lineLimit(1)
                                 .foregroundStyle(.primary)
                             Text(album.artist).font(.caption)
@@ -2429,6 +2521,7 @@ struct AlbumsListView: View {
                                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                                     AlbumCoverView(model: model, album: album)
                                         .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                                     Text(album.title).font(.echoCardTitle).lineLimit(1)
                                         .foregroundStyle(.primary)
                                     Text(album.artist).font(.caption)
@@ -2536,7 +2629,7 @@ struct ArtistsListView: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: EchoSpace.l)],
                               spacing: EchoSpace.xl) {
-                        ForEach(sorted) { ArtistCard(model: model, artist: $0) }
+                        ForEach(sorted) { ArtistCard(model: model, artist: $0, fillsColumn: true) }
                     }
                     .padding(EchoSpace.l)
                     .padding(.bottom, EchoSpace.miniPlayerBottomMargin)
@@ -2633,10 +2726,12 @@ struct PlaylistsListView: View {
                                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                                     PlaylistCoverView(model: model, playlist: playlist)
                                         .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                                     Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                                         .foregroundStyle(.primary)
                                     Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
                                         .font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                             }
                             .buttonStyle(.plain)
@@ -2862,6 +2957,7 @@ struct FavoritesView: View {
                                     VStack(alignment: .leading, spacing: EchoSpace.xs) {
                                         AlbumCoverView(model: model, album: album)
                                             .aspectRatio(1, contentMode: .fit)
+                                    .frame(maxWidth: .infinity)
                                         Text(album.title).font(.echoCardTitle).lineLimit(1)
                                             .foregroundStyle(.primary)
                                         Text(album.artist).font(.caption)
@@ -5791,6 +5887,9 @@ struct PlaybackSettingsView: View {
                 }
             }
             Section("过渡") {
+                Toggle("智能 AutoMix", isOn: $model.autoMixEnabled)
+                Text("分析节拍、调性和能量，自动选混音点和淡化时长，下一首跳过前奏混入。本地和已下载歌曲完整分析；服务器和云盘歌曲尝试读直链分析，读不了时保守淡化。Apple Music 歌曲音量不受控，与其他来源之间单边淡化，两首都是 Apple Music 时只在尾奏点提前切换。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Picker("交叉淡入淡出", selection: $model.crossfadeSeconds) {
                     Text("关闭").tag(0.0)
                     ForEach([2.0, 4.0, 6.0, 8.0, 12.0], id: \.self) { sec in

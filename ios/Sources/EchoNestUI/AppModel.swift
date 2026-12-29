@@ -121,6 +121,9 @@ public final class AppModel: ObservableObject {
             }
         }
     }
+    /// 手动操作的结果提示（导入/保存/手动匹配等），根视图渲染成
+    /// 顶部小条自动消失，不弹模态弹窗。后台完成（自动匹配、
+    /// 下载队列下完）不写它，静默完成。
     @Published public var importNotice: String? {
         didSet {
             if let importNotice, importNotice.contains("CancellationError") {
@@ -378,6 +381,13 @@ public final class AppModel: ObservableObject {
     @Published public var sleepAfterTrack = false
     @Published public var crossfadeSeconds: Double = 0 { didSet { UserDefaults.standard.set(crossfadeSeconds, forKey: "echonest.crossfade"); engine?.crossfadeSeconds = crossfadeSeconds } }
     @Published public var gaplessEnabled: Bool = true { didSet { UserDefaults.standard.set(gaplessEnabled, forKey: "echonest.gapless") } }
+    /// 智能 AutoMix：分析节拍/调性/能量选混音点与淡化时长。
+    /// 开着时接管队列自动切歌过渡，固定秒数交叉淡化不再叠加。
+    @Published public var autoMixEnabled: Bool = true { didSet { UserDefaults.standard.set(autoMixEnabled, forKey: "echonest.autoMix") } }
+    /// 迷你条下滑收起（播放继续，点小封面钮或重新点歌恢复）。
+    @Published public var miniPlayerHidden = false
+    /// 当前过渡计划说明（队列页显示，让用户知道这次怎么混）。
+    @Published public private(set) var autoMixSummary: String?
     @Published public var themeAccent: ThemeAccent = .teal { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
     @Published public var downloadQueueTracks: [Track] = []
     @Published public var downloadsPaused = false
@@ -385,6 +395,11 @@ public final class AppModel: ObservableObject {
     public let statsStore = PlayStatsStore(fileURL: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("echonest-stats.json"))
     var sleepTask: Task<Void, Never>?
     var crossfadeTriggeredFor: String?
+    var autoMixTriggeredFor: String?
+    var autoMixPlanPair: String?
+    var autoMixPlan: AutoMixPlan?
+    var autoMixPreparingPair: String?
+    var pendingAutoMixFade: Double = 0
     var preloadedFor: String?
     var statsSessionID: UUID?
     var statsLastPosition: Double?
@@ -414,7 +429,7 @@ public final class AppModel: ObservableObject {
 
     private let credentialStore = SubsonicCredentialStore()
     public let localSource = LocalMusicSource()
-    private var engine: AVPlayerEngine?
+    var engine: AVPlayerEngine?
     private var coordinator: PlaybackCoordinator?
     /// 账号 id -> 服务器源，多个同时在线。
     private var serverSources: [String: any ServerMusicSource] = [:]
@@ -543,6 +558,7 @@ public final class AppModel: ObservableObject {
            let saved = try? JSONDecoder().decode(EQSettings.self, from: data) { eqSettings = saved }
         crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
         gaplessEnabled = defaults.object(forKey: "echonest.gapless") as? Bool ?? true
+        autoMixEnabled = defaults.object(forKey: "echonest.autoMix") as? Bool ?? true
         themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .teal
     }
     func saveEQ() {
@@ -1386,6 +1402,62 @@ public final class AppModel: ObservableObject {
 
     func cloudSource(for track: Track) -> (any CloudMusicSource)? {
         cloudSources.values.first { $0.id == track.sourceID }
+    }
+
+    /// AutoMix 分析取音频地址：本地/已下载/已缓存直接读文件；
+    /// 服务器/云盘用直链+headers 读头尾；Apple Music 无 PCM 返回 nil。
+    func autoMixAudioURL(for track: Track) async -> (URL, [String: String])? {
+        if track.sourceID.hasPrefix("appleMusic:") { return nil }
+        if track.sourceID == localSource.id {
+            guard let url = try? await localSource.streamURL(for: track)
+            else { return nil }
+            return (url, [:])
+        }
+        if let cached = await audioCache.cachedURL(for: track) {
+            return (cached, [:])
+        }
+        let source: (any MusicSource)?
+        if Self.isCloudSourceID(track.sourceID) {
+            source = cloudSource(for: track)
+        } else {
+            source = serverSource(forSourceID: track.sourceID)
+        }
+        guard let source,
+              let url = try? await source.streamURL(for: track)
+        else { return nil }
+        return (url, await source.streamHeaders(for: track))
+    }
+
+    /// 提前分析当前+下一首并算好过渡计划（tick 在剩 75 秒时触发）。
+    func prepareAutoMixPlan(current: Track, next: Track,
+                            currentDuration: Double) {
+        let pair = "\(current.id)->\(next.id)"
+        guard autoMixPlanPair != pair, autoMixPreparingPair != pair
+        else { return }
+        autoMixPreparingPair = pair
+        Task { [weak self] in
+            guard let self else { return }
+            async let currentProfile = AutoMixProfileStore.shared.profile(
+                for: current) { [weak self] in
+                    await self?.autoMixAudioURL(for: current)
+                }
+            async let nextProfile = AutoMixProfileStore.shared.profile(
+                for: next) { [weak self] in
+                    await self?.autoMixAudioURL(for: next)
+                }
+            let (currentResult, nextResult) = await (currentProfile, nextProfile)
+            guard self.autoMixPreparingPair == pair else { return }
+            self.autoMixPreparingPair = nil
+            guard self.currentTrack?.id == current.id else { return }
+            let plan = AutoMixPlanner.plan(
+                current: currentResult, next: nextResult,
+                currentDuration: currentDuration,
+                currentIsAppleMusic: current.sourceID.hasPrefix("appleMusic:"),
+                nextIsAppleMusic: next.sourceID.hasPrefix("appleMusic:"))
+            self.autoMixPlanPair = pair
+            self.autoMixPlan = plan
+            self.autoMixSummary = plan.summary
+        }
     }
 
     /// 无缝真预加载：解析下一首直链/缓存，交给引擎提前建 item 缓冲。
@@ -2539,7 +2611,8 @@ public final class AppModel: ObservableObject {
                 temp, suggestedName: "\(track.artist) - \(track.title).\(ext ?? "mp3")")
             downloadMap[track.id] = localID
             UserDefaults.standard.set(downloadMap, forKey: Self.downloadMapKey)
-            importNotice = "《\(track.title)》已下载到本地"
+            // 下载队列后台下完静默完成，状态在下载页/资料库里看，
+            // 不弹完成提示打断正在做的事。
         } catch is CancellationError {
             // 取消不报错。
         } catch {
@@ -2788,6 +2861,7 @@ public final class AppModel: ObservableObject {
             playbackErrorMessage = "离线模式下只能播放本地和已下载的歌曲"
             return
         }
+        miniPlayerHidden = false
         let tracks = list.isEmpty ? [track] : list
         setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
         await playCurrent(queue[queueIndex])
@@ -2795,6 +2869,7 @@ public final class AppModel: ObservableObject {
 
     public func playQueueIndex(_ index: Int) async {
         guard queue.indices.contains(index) else { return }
+        miniPlayerHidden = false
         setQueue(queue, currentID: queue[index].id)
         await playCurrent(queue[index])
     }
@@ -2889,7 +2964,7 @@ public final class AppModel: ObservableObject {
         publishNowPlaying()
     }
 
-    public func next() async {
+    public func next(startAt: Double = 0) async {
         guard !queue.isEmpty else { return }
         if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
@@ -2906,7 +2981,7 @@ public final class AppModel: ObservableObject {
             playHistory.removeLast()
             return
         }
-        await playCurrent(queue[queueIndex])
+        await playCurrent(queue[queueIndex], startAt: startAt)
     }
 
     public func previous() async {
@@ -2944,6 +3019,8 @@ public final class AppModel: ObservableObject {
     }
 
     public func stop() async {
+        engine?.cancelTransitionAndStop()
+        pendingAutoMixFade = 0
         endStatsSession()
         playGeneration += 1
         appleMusicPollTask?.cancel()
@@ -3000,6 +3077,12 @@ public final class AppModel: ObservableObject {
 
     private func playCurrent(_ track: Track, startAt: Double = 0) async {
         guard let coordinator else { playbackErrorMessage = "播放器没初始化好"; return }
+        let previousWasAppleMusic =
+            currentTrack?.sourceID.hasPrefix("appleMusic:") == true
+        let autoMixFade = pendingAutoMixFade
+        pendingAutoMixFade = 0
+        autoMixPlanPair = nil
+        autoMixPlan = nil
         endStatsSession()
         playGeneration += 1
         let generation = playGeneration
@@ -3020,12 +3103,28 @@ public final class AppModel: ObservableObject {
             scheduleAutoMatch([next])
         }
         if track.sourceID.hasPrefix("appleMusic:") {
-            await playAppleMusic(track, startAt: startAt, generation: generation)
+            await playAppleMusic(track, startAt: startAt, generation: generation,
+                                 fadeOutPrevious: previousWasAppleMusic
+                                     ? 0 : autoMixFade)
             return
         }
         appleMusicPollTask?.cancel()
         appleMusicPollTask = nil
-        AppleMusicSource.stopPlayback()
+        if previousWasAppleMusic, autoMixFade > 0 {
+            // Apple Music → 本地/服务器：系统播放器音量不受控，
+            // 这边淡入重叠，淡完再停系统播放器（单边淡化）。
+            engine?.fadeInNext(seconds: autoMixFade)
+            let delay = autoMixFade + 0.3
+            Task { [weak self] in
+                try? await Task.sleep(
+                    nanoseconds: UInt64(delay * 1_000_000_000))
+                // 期间又切了歌就不停（可能已经是新歌的系统播放）。
+                guard self?.playGeneration == generation else { return }
+                AppleMusicSource.stopPlayback()
+            }
+        } else {
+            AppleMusicSource.stopPlayback()
+        }
         do {
             try await coordinator.play(
                 track, token: String(generation), startAt: startAt)
@@ -3071,6 +3170,7 @@ public final class AppModel: ObservableObject {
             // 切歌取消旧请求，不报错。
         } catch {
             guard generation == playGeneration else { return }
+            engine?.cancelTransitionAndStop()
             isPlaying = false
             pauseWhenReady = false
             if startAt > 0 { restoredPosition = startAt }
@@ -3087,9 +3187,10 @@ public final class AppModel: ObservableObject {
 
     /// Apple Music 歌曲走系统播放器：无直链，EQ/淡入淡出/倍速不生效。
     private func playAppleMusic(_ track: Track, startAt: Double,
-                                generation: Int) async {
+                                generation: Int,
+                                fadeOutPrevious: Double = 0) async {
         appleMusicPollTask?.cancel()
-        await coordinator?.stop()
+        if fadeOutPrevious <= 0 { await coordinator?.stop() }
         guard let source = serverSource(forSourceID: track.sourceID)
                 as? AppleMusicSource else {
             isPreparing = false
@@ -3101,6 +3202,18 @@ public final class AppModel: ObservableObject {
             try await source.playSong(
                 sourceTrackID: track.sourceTrackID, startAt: startAt)
             guard generation == playGeneration else { return }
+            if fadeOutPrevious > 0 {
+                // 本地/服务器 → Apple Music：系统播放器全音量进来，
+                // 旧歌等功率淡出重叠（单边淡化）。
+                engine?.fadeOutCurrent(seconds: fadeOutPrevious)
+                let delay = fadeOutPrevious + 0.3
+                Task { [weak self] in
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delay * 1_000_000_000))
+                    guard self?.playGeneration == generation else { return }
+                    await self?.coordinator?.stop()
+                }
+            }
             isPlaying = true
             if pauseWhenReady {
                 pauseWhenReady = false
@@ -3127,6 +3240,8 @@ public final class AppModel: ObservableObject {
                     if self.isPlaying {
                         self.position = snapshot.time
                         self.saveQueueSnapshot()
+                        self.features21TimeTick(time: snapshot.time,
+                                                total: self.duration)
                     }
                     let total = self.duration
                     if sawPlaying, !snapshot.isPlaying, total > 0,

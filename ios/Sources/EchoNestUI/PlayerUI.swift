@@ -31,6 +31,7 @@ struct MiniPlayerBar: View {
     var namespace: Namespace.ID?
     let open: () -> Void
     @State private var drag: CGFloat = 0
+    @State private var dragY: CGFloat = 0
     @State private var flying = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     private var isWideBar: Bool { horizontalSizeClass == .regular && !inline }
@@ -86,8 +87,9 @@ struct MiniPlayerBar: View {
                     .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
             }
         }
-        .offset(x: drag)
-        .opacity(1 - min(abs(drag) / 200, 0.4))
+        .offset(x: drag, y: dragY)
+        .opacity(1 - min(abs(drag) / 200, 0.4)
+                 - min(max(dragY, 0) / 160, 0.5))
         .contentShape(Rectangle())
         // 横滑切歌与按钮并行识别（拖动满 10pt 才触发，不吃点按）。
         .simultaneousGesture(swipeGesture)
@@ -113,12 +115,33 @@ struct MiniPlayerBar: View {
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 10)
             .onChanged { value in
-                guard !flying,
-                      abs(value.translation.width) > abs(value.translation.height)
-                else { return }
-                drag = value.translation.width
+                guard !flying else { return }
+                if abs(value.translation.height)
+                    > abs(value.translation.width),
+                   value.translation.height > 0 {
+                    dragY = value.translation.height
+                    drag = 0
+                } else if abs(value.translation.width)
+                    > abs(value.translation.height) {
+                    drag = value.translation.width
+                    dragY = 0
+                }
             }
             .onEnded { value in
+                // 下滑收起迷你条（播放继续，点右下小封面或重新
+                // 点歌恢复），不触发切歌。
+                if dragY > 36
+                    || value.predictedEndTranslation.height > 120 {
+                    echoHaptic()
+                    withAnimation(.spring(response: 0.38,
+                                          dampingFraction: 0.85)) {
+                        model.miniPlayerHidden = true
+                        dragY = 0
+                        drag = 0
+                    }
+                    return
+                }
+                dragY = 0
                 let x = value.translation.width
                 let velocity = value.predictedEndTranslation.width - x
                 let goNext = (x < -70 || velocity < -220) && model.hasNext
@@ -126,6 +149,7 @@ struct MiniPlayerBar: View {
                 guard goNext || goPrevious else {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                         drag = 0
+                        dragY = 0
                     }
                     return
                 }
@@ -1816,13 +1840,31 @@ public struct PlayerView: View {
 
     private var queuePage: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("待播清单")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.white)
-                Text("\(upNext.count) 首歌曲")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.55))
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("待播清单")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("\(upNext.count) 首歌曲")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                    if model.autoMixEnabled, let summary = model.autoMixSummary {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.45))
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Toggle("", isOn: $model.autoMixEnabled)
+                        .labelsHidden()
+                        .tint(.green)
+                    Text("智能 AutoMix")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .accessibilityLabel("智能 AutoMix")
             }
             if upNext.isEmpty {
                 VStack(spacing: EchoSpace.m) {

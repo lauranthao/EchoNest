@@ -477,11 +477,17 @@ struct MatchSongView: View {
                     } label: {
                         HStack(spacing: 12) {
                             if let url = candidate.artworkURL {
-                                AsyncImage(url: url) { image in
-                                    image.resizable().scaledToFill()
-                                } placeholder: { Color.secondary.opacity(0.2) }
-                                .frame(width: 48, height: 48)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Color.clear
+                                    .overlay {
+                                        AsyncImage(url: url) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: {
+                                            Color.secondary.opacity(0.2)
+                                        }
+                                    }
+                                    .frame(width: 48, height: 48)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(candidate.title).lineLimit(1)
