@@ -3210,12 +3210,95 @@ struct DetailMoreLabel: View {
     }
 }
 
+/// 歌手名艺术字（照参考图海报大字）：高窄粗黑、微斜、全大写、
+/// 银色渐变带闪粉点。英文走 condensed，简繁同走粗黑拉高拉窄，
+/// 短中文名再放大一档撑满版面。写真自带名字排版时不叠，
+/// 由调用处 OCR 判定（nameInImage），这里只管叠的那份样式。
+struct ArtistNameArtText: View {
+    let name: String
+    var size: CGFloat = 56
+
+    private var displayName: String { name.uppercased() }
+    private var hasCJK: Bool {
+        name.unicodeScalars.contains { scalar in
+            let value = Int(scalar.value)
+            return (0x3400...0x9FFF).contains(value)
+                || (0xF900...0xFAFF).contains(value)
+        }
+    }
+    /// 短中文名（陈奕迅/周杰伦）放大撑版面，长名靠缩放适配。
+    private var effectiveSize: CGFloat {
+        hasCJK && displayName.count <= 4 ? size * 1.22 : size
+    }
+    private var artFont: Font {
+        .system(size: effectiveSize, weight: .black, width: .condensed)
+            .italic()
+    }
+
+    private func styledText(_ style: some ShapeStyle) -> some View {
+        Text(displayName)
+            .font(artFont)
+            .tracking(hasCJK ? 1 : -0.5)
+            .foregroundStyle(style)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.42)
+            .allowsTightening(true)
+    }
+
+    /// 确定性伪随机（闪粉点位置固定，滚动重渲染不闪烁）。
+    private static func glitterHash(_ index: Int, _ salt: Double) -> Double {
+        let value = sin(Double(index + 1) * salt) * 43758.5453
+        return value - floor(value)
+    }
+
+    var body: some View {
+        styledText(LinearGradient(
+            colors: [.white,
+                     Color(white: 0.78),
+                     Color(white: 0.94),
+                     Color(white: 0.60)],
+            startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                // 闪粉层：细银点只落在字形内（同款文字做遮罩）。
+                Canvas { context, canvasSize in
+                    for index in 0..<280 {
+                        let x = Self.glitterHash(index, 12.9898)
+                            * canvasSize.width
+                        let y = Self.glitterHash(index, 78.233)
+                            * canvasSize.height
+                        let radius = 0.5
+                            + Self.glitterHash(index, 37.719) * 1.3
+                        let rect = CGRect(x: x - radius, y: y - radius,
+                                          width: radius * 2,
+                                          height: radius * 2)
+                        context.fill(
+                            Path(ellipseIn: rect),
+                            with: .color(.white.opacity(
+                                0.18 + Self.glitterHash(index, 17.171)
+                                    * 0.55)))
+                    }
+                }
+                .mask { styledText(Color.black) }
+                .allowsHitTesting(false)
+            }
+            // 拉高 + 微斜，海报字形；中文再收窄一点。
+            .scaleEffect(x: hasCJK ? 0.94 : 1, y: 1.1, anchor: .center)
+            .transformEffect(CGAffineTransform(
+                a: 1, b: 0, c: -0.05, d: 1, tx: 0, ty: 0))
+            .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+            .accessibilityLabel(name)
+    }
+}
+
 /// 居中 hero：封面/标题/副标题/元数据/操作行，加载时同几何骨架。
 struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
     let title: String
     let metadata: String
     var coverSize: CGFloat
     var isLoading = false
+    /// 歌手页宽屏侧栏标题走艺术字，专辑/歌单标题保持原样。
+    var titleIsArtistName = false
     var topPadding: CGFloat = 20
     var titleTopPadding: CGFloat = 24
     var actionsTopPadding: CGFloat = 16
@@ -3239,6 +3322,16 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
             Group {
                 if isLoading {
                     DetailSkeletonBlock().frame(width: min(coverSize, 220), height: 26)
+                } else if titleIsArtistName {
+                    ArtistNameArtText(name: title, size: 36)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: DetailTitleVisibilityKey.self,
+                                    value: geometry.frame(
+                                        in: .named("echoDetailScroll")).maxY > 8)
+                            }
+                        }
                 } else {
                     Text(title)
                         .font(.title.weight(.bold))
@@ -3912,10 +4005,7 @@ struct ArtistDetailView: View {
                 // 只有 OCR 确认写真自带名字排版才不叠；
                 // 没自带/拿不准必须叠名字。
                 if !nameInImage {
-                    Text(artist.name)
-                        .font(.system(size: 40, weight: .bold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center).lineLimit(2)
+                    ArtistNameArtText(name: artist.name, size: 56)
                 }
                 Color.clear.frame(height: 1)
                     .background {
@@ -4019,6 +4109,7 @@ struct ArtistDetailView: View {
     private func hero(coverSize: CGFloat, sidebar: Bool) -> some View {
         DetailHero(title: artist.name, metadata: "", coverSize: coverSize,
                    isLoading: loading && !hasContent,
+                   titleIsArtistName: true,
                    topPadding: sidebar ? 0 : 20,
                    titleTopPadding: sidebar ? 16 : 24,
                    actionsTopPadding: sidebar ? 24 : 16) {
