@@ -94,6 +94,8 @@ public struct OnlineLyrics: Equatable, Sendable {
     public let lrclibID: Int
     public let syncedLyrics: String?
     public let plainLyrics: String?
+    /// 源自带译文 LRC（网易云 tlyric / QQ trans），优先于机器翻译。
+    public let translatedLyrics: String?
     public let instrumental: Bool
     public let lyrics: Lyrics?
 
@@ -102,20 +104,24 @@ public struct OnlineLyrics: Equatable, Sendable {
         lrclibID: Int,
         syncedLyrics: String?,
         plainLyrics: String?,
-        instrumental: Bool
+        instrumental: Bool,
+        translatedLyrics: String? = nil
     ) {
         self.candidate = candidate
         self.lrclibID = lrclibID
         self.syncedLyrics = syncedLyrics
         self.plainLyrics = plainLyrics
         self.instrumental = instrumental
+        self.translatedLyrics = translatedLyrics
+        let base: Lyrics?
         if let syncedLyrics, let parsed = Lyrics.parseSyncedOrPlain(syncedLyrics) {
-            self.lyrics = parsed
+            base = parsed
         } else if let plainLyrics {
-            self.lyrics = Lyrics.plainText(plainLyrics)
+            base = Lyrics.plainText(plainLyrics)
         } else {
-            self.lyrics = nil
+            base = nil
         }
+        self.lyrics = base?.withTranslatedRawText(translatedLyrics)
     }
 }
 
@@ -550,29 +556,31 @@ public struct OnlineMetadataService {
         }
         // LRCLIB 记录已不存在（404）时落到下面的 get/search 严格查找。
 
+        var lrclibResult: OnlineLyrics?
         if let record = try await lrclibGet(candidate: candidate),
            Self.isAutoMatch(
                record.asCandidate, title: candidate.title,
-               artist: candidate.artist, duration: candidate.durationSeconds),
-           let result = onlineLyrics(from: record, candidate: candidate) {
-            return result
+               artist: candidate.artist, duration: candidate.durationSeconds) {
+            lrclibResult = onlineLyrics(from: record, candidate: candidate)
         }
-
-        let records = try await lrclibSearchRecords(
-            title: candidate.title, artist: candidate.artist)
-        if let record = records.first(where: {
-            Self.isAutoMatch(
-                $0.asCandidate, title: candidate.title,
-                artist: candidate.artist, duration: candidate.durationSeconds)
-        }), let result = onlineLyrics(from: record, candidate: candidate) {
-            return result
+        if lrclibResult == nil {
+            let records = try await lrclibSearchRecords(
+                title: candidate.title, artist: candidate.artist)
+            if let record = records.first(where: {
+                Self.isAutoMatch(
+                    $0.asCandidate, title: candidate.title,
+                    artist: candidate.artist,
+                    duration: candidate.durationSeconds)
+            }) {
+                lrclibResult = onlineLyrics(from: record, candidate: candidate)
+            }
         }
-        // LRCLIB 中文歌覆盖不足：网易云/QQ/酷狗多源竞速。
-        // 按歌名搜（歌手可能是英文名/繁体，如 Eason Chan），
-        // 判定靠歌名核心+时长+专辑，防串版。
-        if let multi = await multiSourceLyrics(candidate: candidate) {
-            return multi
-        }
+        // 网易云/QQ/酷狗多源：外文歌优先带自带译文的源
+        // （tlyric/trans），LRCLIB 无译文不能挡住译文。
+        let multi = await multiSourceLyrics(candidate: candidate)
+        if let multi, multi.translatedLyrics != nil { return multi }
+        if let lrclibResult { return lrclibResult }
+        if let multi { return multi }
         // LRCLIB 没有：退 lyrics.ovh 纯文本歌词（无时间轴，静态展示，
         // 不伪造同步）。它按歌手/歌名精确查，查不到就是没有。
         if let plain = try? await lyricsOVH(
@@ -590,14 +598,27 @@ public struct OnlineMetadataService {
     // MARK: - 多源歌词（网易云 / QQ / 酷狗）
 
     private struct LyricHit { let title: String; let artist: String
-        let album: String?; let duration: Double?; let text: String }
+        let album: String?; let duration: Double?; let text: String
+        var translatedText: String? = nil }
 
     private func lyricHitMatches(_ hit: LyricHit,
                                  candidate: MetadataCandidate) -> Bool {
         guard Self.versionWords(in: candidate.title)
                 == Self.versionWords(in: hit.title),
-              Self.coreTitle(hit.title) == Self.coreTitle(candidate.title),
               !Self.coreTitle(candidate.title).isEmpty else { return false }
+        if Self.coreTitle(hit.title) != Self.coreTitle(candidate.title) {
+            // 译名歌名（如 Growl 在网易云叫「咆哮 (Growl)」）：
+            // 歌手+专辑都对上且时长差 ≤3 秒才认，防串版。
+            let artistExact = Self.equalNormalized(hit.artist, candidate.artist)
+                || Self.mainArtistNormalized(hit.artist)
+                    == Self.mainArtistNormalized(candidate.artist)
+            let albumExact = hit.album != nil && candidate.album != nil
+                && Self.equalNormalized(hit.album!, candidate.album!)
+            guard artistExact, albumExact,
+                  let d = candidate.durationSeconds, let hd = hit.duration,
+                  abs(d - hd) <= 3 else { return false }
+            return true
+        }
         let artistOK = Self.equalNormalized(hit.artist, candidate.artist)
             || Self.mainArtistNormalized(hit.artist)
                 == Self.mainArtistNormalized(candidate.artist)
@@ -622,14 +643,16 @@ public struct OnlineMetadataService {
                                 candidate: candidate)
         async let kugou = kugouLyrics(title: title, artist: artist,
                                       candidate: candidate)
-        for hit in await [netease, qq, kugou] {
-            guard let hit, lyricHitMatches(hit, candidate: candidate),
-                  hit.text.contains("[") else { continue }
-            return OnlineLyrics(candidate: candidate, lrclibID: 0,
-                                syncedLyrics: hit.text, plainLyrics: nil,
-                                instrumental: false)
-        }
-        return nil
+        let hits = await [netease, qq, kugou].compactMap { $0 }
+            .filter { lyricHitMatches($0, candidate: candidate)
+                && $0.text.contains("[") }
+        // 带自带译文的优先，其次按网易云/QQ/酷狗顺序。
+        guard let hit = hits.first(where: { $0.translatedText != nil })
+            ?? hits.first else { return nil }
+        return OnlineLyrics(candidate: candidate, lrclibID: 0,
+                            syncedLyrics: hit.text, plainLyrics: nil,
+                            instrumental: false,
+                            translatedLyrics: hit.translatedText)
     }
 
     private func fetchJSON(_ url: URL, referer: String? = nil) async -> Any? {
@@ -647,10 +670,11 @@ public struct OnlineMetadataService {
                                candidate: MetadataCandidate) async -> LyricHit? {
         for keyword in ["\(artist) \(title)", title] {
             guard let url = try? makeURL(
-                base: "https://music.163.com/api/search/get/web",
+                base: "https://music.163.com/api/cloudsearch/pc",
                 queryItems: [URLQueryItem(name: "s", value: keyword),
                              URLQueryItem(name: "type", value: "1"),
-                             URLQueryItem(name: "limit", value: "10")]),
+                             URLQueryItem(name: "limit", value: "10"),
+                             URLQueryItem(name: "offset", value: "0")]),
                   let root = await fetchJSON(url, referer: "https://music.163.com/")
                     as? [String: Any],
                   let songs = (root["result"] as? [String: Any])?["songs"]
@@ -658,10 +682,13 @@ public struct OnlineMetadataService {
             for song in songs {
                 guard let id = song["id"] as? Int,
                       let name = song["name"] as? String else { continue }
-                let artists = (song["artists"] as? [[String: Any]] ?? [])
+                let artists = ((song["ar"] as? [[String: Any]])
+                    ?? (song["artists"] as? [[String: Any]]) ?? [])
                     .compactMap { $0["name"] as? String }.joined(separator: "/")
-                let album = (song["album"] as? [String: Any])?["name"] as? String
-                let dur = (song["duration"] as? Double).map { $0 / 1000 }
+                let album = ((song["al"] as? [String: Any])
+                    ?? (song["album"] as? [String: Any]))?["name"] as? String
+                let dur = ((song["dt"] as? Double)
+                    ?? (song["duration"] as? Double)).map { $0 / 1000 }
                 let probe = LyricHit(title: name, artist: artists, album: album,
                                      duration: dur, text: "[")
                 guard lyricHitMatches(probe, candidate: candidate),
@@ -669,13 +696,18 @@ public struct OnlineMetadataService {
                         base: "https://music.163.com/api/song/lyric",
                         queryItems: [URLQueryItem(name: "id", value: String(id)),
                                      URLQueryItem(name: "lv", value: "-1"),
-                                     URLQueryItem(name: "kv", value: "-1")]),
+                                     URLQueryItem(name: "kv", value: "-1"),
+                                     URLQueryItem(name: "tv", value: "-1")]),
                       let lroot = await fetchJSON(lurl, referer: "https://music.163.com/")
                         as? [String: Any],
                       let text = (lroot["lrc"] as? [String: Any])?["lyric"] as? String,
                       !text.isEmpty else { continue }
+                let translated = (lroot["tlyric"] as? [String: Any])?["lyric"]
+                    as? String
                 return LyricHit(title: name, artist: artists, album: album,
-                                duration: dur, text: text)
+                                duration: dur, text: text,
+                                translatedText: (translated?.isEmpty == false)
+                                    ? translated : nil)
             }
         }
         return nil
@@ -714,8 +746,11 @@ public struct OnlineMetadataService {
                         as? [String: Any],
                       let text = lroot["lyric"] as? String, !text.isEmpty
                 else { continue }
+                let translated = lroot["trans"] as? String
                 return LyricHit(title: name, artist: singers, album: album,
-                                duration: dur, text: text)
+                                duration: dur, text: text,
+                                translatedText: (translated?.isEmpty == false)
+                                    ? translated : nil)
             }
         }
         return nil

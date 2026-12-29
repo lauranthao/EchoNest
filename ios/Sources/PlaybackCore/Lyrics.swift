@@ -24,6 +24,8 @@ public struct Lyrics: Codable, Equatable, Sendable {
     /// 歌词原文（LRC / YRC / QRC / TTML 等），逐字渲染解析用；
     /// 结构化来源只有行数据时为 nil。旧存档没有这个字段。
     public let rawText: String?
+    /// 歌词源自带译文原文（LRC 时间轴，如网易云 tlyric / QQ trans）。
+    public let translatedRawText: String?
     /// true 才有真实时间轴（可高亮/点行 seek）；无时间戳的纯文本歌词
     /// isSynced=false，只静态展示，不伪造时间。
     public let isSynced: Bool
@@ -35,7 +37,8 @@ public struct Lyrics: Codable, Equatable, Sendable {
         offsetMilliseconds: Int = 0,
         lines: [LyricLine] = [],
         isSynced: Bool = true,
-        rawText: String? = nil
+        rawText: String? = nil,
+        translatedRawText: String? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -43,6 +46,7 @@ public struct Lyrics: Codable, Equatable, Sendable {
         self.offsetMilliseconds = offsetMilliseconds
         self.isSynced = isSynced
         self.rawText = rawText
+        self.translatedRawText = translatedRawText
         self.lines = isSynced ? lines.sorted { $0.time < $1.time } : lines
     }
 
@@ -50,11 +54,19 @@ public struct Lyrics: Codable, Equatable, Sendable {
     public func withRawText(_ text: String) -> Lyrics {
         Lyrics(title: title, artist: artist, album: album,
                offsetMilliseconds: offsetMilliseconds, lines: lines,
-               isSynced: isSynced, rawText: text)
+               isSynced: isSynced, rawText: text,
+               translatedRawText: translatedRawText)
+    }
+
+    public func withTranslatedRawText(_ text: String?) -> Lyrics {
+        Lyrics(title: title, artist: artist, album: album,
+               offsetMilliseconds: offsetMilliseconds, lines: lines,
+               isSynced: isSynced, rawText: rawText,
+               translatedRawText: text)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case title, artist, album, offsetMilliseconds, lines, isSynced, rawText
+        case title, artist, album, offsetMilliseconds, lines, isSynced, rawText, translatedRawText
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +79,8 @@ public struct Lyrics: Codable, Equatable, Sendable {
         // 旧数据没有 isSynced：当时存的都是带时间戳的解析结果，按同步处理。
         isSynced = try c.decodeIfPresent(Bool.self, forKey: .isSynced) ?? true
         rawText = try c.decodeIfPresent(String.self, forKey: .rawText)
+        translatedRawText = try c.decodeIfPresent(
+            String.self, forKey: .translatedRawText)
     }
 
     /// 无时间戳纯文本歌词：静态展示用，行时间一律 0，不伪造时间轴。
