@@ -3069,8 +3069,12 @@ public final class AppModel: ObservableObject {
             playbackErrorMessage = "离线模式下只能播放本地和已下载的歌曲"
             return
         }
-        let tracks = list.isEmpty ? [track] : list
-        setQueue(tracks, currentID: tracks.contains(where: { $0.id == track.id }) ? track.id : tracks[0].id)
+        // 单曲不在传入列表里（如从搜索结果点播但列表是另一批歌）时，
+        // 把这首放在最前面，而不是退回去播列表第一首。
+        let tracks = list.isEmpty
+            ? [track]
+            : (list.contains(where: { $0.id == track.id }) ? list : [track] + list)
+        setQueue(tracks, currentID: track.id)
         await playCurrent(queue[queueIndex])
     }
 
@@ -3122,8 +3126,15 @@ public final class AppModel: ObservableObject {
     public func setRate(_ rate: Double) { playbackRate = rate }
     public func cycleRepeatMode() { repeatMode = repeatMode.next }
 
+    /// 远程命令/外部调用用：幂等的「设为播放/暂停」，不能盲点 toggle。
     public func setPlaying(_ desired: Bool) async {
-        guard desired != isPlaying || restoredPosition != nil else { return }
+        if isPreparing {
+            // 准备阶段还没真正出声，记住用户想要的最终状态即可。
+            pauseWhenReady = !desired
+            return
+        }
+        // 有恢复进度但尚未开播时 isPlaying 为 false，desired=true 仍需 toggle。
+        if desired == isPlaying { return }
         await toggle()
     }
 
@@ -3620,7 +3631,8 @@ public final class AppModel: ObservableObject {
         let track = snapshot.queue[snapshot.index]
         currentTrack = track
         duration = Double(track.durationSeconds ?? 0)
-        position = min(snapshot.position, duration > 0 ? duration : snapshot.position)
+        let savedPosition = snapshot.position.isFinite ? max(0, snapshot.position) : 0
+        position = duration > 0 ? min(savedPosition, duration) : savedPosition
         restoredPosition = position
         isPlaying = false
         Task { await loadArtworkAndLyrics(track, generation: playGeneration) }
@@ -4366,11 +4378,17 @@ extension AppModel {
     public func addToPlaylist(_ playlist: Playlist, tracks: [Track]) async -> Bool {
         guard let account = serverAccounts.first(where: { $0.sourceID == playlist.sourceID })
         else { return false }
+        let trackIDs = tracks.filter { $0.sourceID == playlist.sourceID }
+            .map(\.sourceTrackID)
+        guard !trackIDs.isEmpty else {
+            // 不同来源的歌服务器不认，别发空请求再假装成功。
+            errorMessage = "只能添加与歌单同一来源的歌曲"
+            return false
+        }
         do {
             try await Self.serverAddToPlaylist(
                 account: account, store: credentialStore, playlist: playlist,
-                trackIDs: tracks.filter { $0.sourceID == playlist.sourceID }
-                    .map(\.sourceTrackID))
+                trackIDs: trackIDs)
             await refreshLibrary()
             return true
         } catch {
@@ -4386,6 +4404,7 @@ extension AppModel {
             try await Self.serverRemoveFromPlaylist(
                 account: account, store: credentialStore,
                 playlist: playlist, index: index)
+            await refreshLibrary()
             return true
         } catch {
             reportError(error, prefix: "移出歌单失败：")

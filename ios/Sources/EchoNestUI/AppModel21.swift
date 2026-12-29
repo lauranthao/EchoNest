@@ -473,22 +473,35 @@ extension AppModel {
     public func importM3U(text: String) -> [Track] {
         let entries = M3UPlaylist.parse(text)
         var matched: [Track] = []
+        var seen = Set<String>()
         for entry in entries {
             if let hit = allSongs.first(where: {
                 $0.sourceTrackID == entry.path
                     || ($0.title == entry.title && (entry.artist.isEmpty || $0.artist == entry.artist))
-            }) { matched.append(hit) }
+            }), seen.insert(hit.id).inserted {
+                // 同一首在 m3u 里重复出现只保留一次。
+                matched.append(hit)
+            }
         }
         return matched
     }
 
     // 备份/恢复
     public func makeBackup() -> BackupData {
-        BackupData(favorites: favorites, recent: recent,
-                   playlists: [BackupPlaylist(name: "我喜欢", tracks: favorites)],
-                   settings: ["accent": themeAccent.rawValue,
-                              "crossfade": String(crossfadeSeconds),
-                              "eq": eqSettings.presetName])
+        var settings: [String: String] = [
+            "accent": themeAccent.rawValue,
+            "crossfade": String(crossfadeSeconds),
+            "eq": eqSettings.presetName,
+            "gapless": gaplessEnabled ? "1" : "0",
+            "autoMix": autoMixEnabled ? "1" : "0"
+        ]
+        if let data = try? JSONEncoder().encode(eqSettings),
+           let json = String(data: data, encoding: .utf8) {
+            settings["eqSettings"] = json
+        }
+        return BackupData(favorites: favorites, recent: recent,
+                          playlists: [BackupPlaylist(name: "我喜欢", tracks: favorites)],
+                          settings: settings)
     }
     public func restoreBackup(_ backup: BackupData) {
         favorites = backup.favorites
@@ -497,6 +510,22 @@ extension AppModel {
         Self.saveTracks(recent, "echonest.recent")
         if let accent = backup.settings["accent"],
            let value = ThemeAccent(rawValue: accent) { themeAccent = value }
+        if let raw = backup.settings["crossfade"], let value = Double(raw),
+           value.isFinite {
+            // 与设置页可选范围一致，防止坏文件写入离谱秒数。
+            crossfadeSeconds = min(max(value, 0), 12)
+        }
+        if let json = backup.settings["eqSettings"],
+           let data = json.data(using: .utf8),
+           let restored = try? JSONDecoder().decode(EQSettings.self, from: data) {
+            eqSettings = restored
+        } else if let name = backup.settings["eq"],
+                  // 旧备份只有预设名：按名字还原内置预设。
+                  let preset = EQSettings.preset(named: name) {
+            eqSettings = preset
+        }
+        if let raw = backup.settings["gapless"] { gaplessEnabled = raw == "1" }
+        if let raw = backup.settings["autoMix"] { autoMixEnabled = raw == "1" }
         importNotice = "备份已恢复：收藏 \(backup.favorites.count) 首"
     }
 

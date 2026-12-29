@@ -650,6 +650,8 @@ public struct PlayerView: View {
         repeating: Color(white: 0.22), count: 4)
     @State private var scrubbing: Double?
     @State private var seekHold: Double?
+    /// 进度条时间显示：默认已播放，点一下切「剩余时长」，再点切回。
+    @State private var showsRemainingTime = false
     @State private var coverDrag: CGFloat = 0
     @State private var coverFlying = false
     @State private var coverBounce: CGFloat = 1
@@ -1693,7 +1695,15 @@ public struct PlayerView: View {
                 })
                 .frame(height: 24)
             HStack {
-                Text(clock(value))
+                Button {
+                    showsRemainingTime.toggle()
+                    echoHaptic()
+                } label: {
+                    Text(showsRemainingTime ? "−" + clock(model.duration - value) : clock(value))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showsRemainingTime ? "切换为已播放时间" : "切换为剩余时间")
                 Spacer()
                 if model.currentQualityText?.contains("杜比") == true {
                     Text("Dolby Atmos")

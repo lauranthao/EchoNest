@@ -4899,6 +4899,10 @@ struct PlaylistDetailView: View {
             sorted.filter { detailMatches($0, filter: filter) }
         }
     }
+    /// 重命名/刷新后以模型里的最新歌单为准（playlist 是进页面时的快照）。
+    private var current: Playlist {
+        model.playlists.first { $0.id == playlist.id } ?? playlist
+    }
     private var canEdit: Bool {
         model.account(forSourceID: playlist.sourceID) != nil
     }
@@ -4929,7 +4933,7 @@ struct PlaylistDetailView: View {
                 }
             }
             .coordinateSpace(name: "echoDetailScroll")
-            .navigationTitle(wide || !heroTitleVisible ? playlist.name : "")
+            .navigationTitle(wide || !heroTitleVisible ? current.name : "")
             .detailArtworkBackground(coverData: coverData, enabled: !wide)
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -4950,7 +4954,7 @@ struct PlaylistDetailView: View {
             AddToPlaylistSheet(model: model, tracks: [track])
         }
         .sheet(isPresented: $addingSongs) {
-            AddSongsToPlaylistSheet(model: model, playlist: playlist) {
+            AddSongsToPlaylistSheet(model: model, playlist: current) {
                 Task { await load(force: true) }
             }
         }
@@ -4960,7 +4964,7 @@ struct PlaylistDetailView: View {
             Button("保存") {
                 Task {
                     _ = await model.renamePlaylist(
-                        playlist, name: newName.trimmingCharacters(in: .whitespaces))
+                        current, name: newName.trimmingCharacters(in: .whitespaces))
                 }
             }
             .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -4969,7 +4973,7 @@ struct PlaylistDetailView: View {
                             titleVisibility: .visible) {
             Button("删除歌单", role: .destructive) {
                 Task {
-                    if await model.deletePlaylist(playlist) { dismiss() }
+                    if await model.deletePlaylist(current) { dismiss() }
                 }
             }
             Button("取消", role: .cancel) {}
@@ -4996,12 +5000,12 @@ struct PlaylistDetailView: View {
     }
 
     private func hero(coverSize: CGFloat, sidebar: Bool) -> some View {
-        DetailHero(title: playlist.name, metadata: metadata, coverSize: coverSize,
+        DetailHero(title: current.name, metadata: metadata, coverSize: coverSize,
                    isLoading: loading && tracks.isEmpty,
                    topPadding: sidebar ? 0 : 20,
                    titleTopPadding: sidebar ? 16 : 24,
                    actionsTopPadding: sidebar ? 24 : 16) {
-            PlaylistCoverView(model: model, playlist: playlist, cornerRadius: 12)
+            PlaylistCoverView(model: model, playlist: current, cornerRadius: 12)
         } subtitle: {
             Text(sourceName).font(.title3.weight(.medium)).foregroundStyle(Color.accentColor).lineLimit(1)
         } actions: {
@@ -5046,7 +5050,7 @@ struct PlaylistDetailView: View {
                             Label("添加歌曲", systemImage: "plus")
                         }
                         Button {
-                            newName = playlist.name
+                            newName = current.name
                             renaming = true
                         } label: { Label("重命名", systemImage: "pencil") }
                         Button { editing.toggle() } label: {
@@ -5057,7 +5061,7 @@ struct PlaylistDetailView: View {
                             Label("删除歌单", systemImage: "trash")
                         }
                     }
-                    ShareLink(item: "歌单《\(playlist.name)》\n来自 EchoNest") {
+                    ShareLink(item: "歌单《\(current.name)》\n来自 EchoNest") {
                         Label("分享", systemImage: "square.and.arrow.up")
                     }
                 } label: { DetailMoreLabel() }
@@ -5149,7 +5153,7 @@ struct PlaylistDetailView: View {
                         .swipeActions(edge: .trailing) {
                             if canEdit {
                                 Button(role: .destructive) {
-                                    remove(track: track)
+                                    Task { await remove(track: track) }
                                 } label: {
                                     Label("移出歌单", systemImage: "minus.circle")
                                 }
@@ -5164,8 +5168,13 @@ struct PlaylistDetailView: View {
                         moveTracks(from: source, to: destination)
                     }
                     .onDelete { offsets in
-                        for index in offsets {
-                            remove(track: displayed[index])
+                        // 服务器删除按整表下标逐个生效：必须顺序执行，
+                        // 否则并发删除时后一个下标已经错位，会删错歌。
+                        let targets = offsets.sorted().compactMap { index in
+                            displayed.indices.contains(index) ? displayed[index] : nil
+                        }
+                        Task {
+                            for target in targets { await remove(track: target) }
                         }
                     }
                 }
@@ -5196,13 +5205,12 @@ struct PlaylistDetailView: View {
         tracks.move(fromOffsets: source, toOffset: destination)
     }
 
-    private func remove(track: Track) {
+    private func remove(track: Track) async {
         guard let originalIndex = tracks.firstIndex(where: { $0.id == track.id })
         else { return }
-        Task {
-            if await model.removeFromPlaylist(playlist, at: originalIndex) {
-                tracks.removeAll { $0.id == track.id }
-            }
+        if await model.removeFromPlaylist(current, at: originalIndex) {
+            tracks.removeAll { $0.id == track.id }
+            if coverData == nil { coverData = await model.coverData(for: current) }
         }
     }
 
@@ -5238,18 +5246,28 @@ struct AddSongsToPlaylistSheet: View {
     @State private var query = ""
     @State private var working = false
 
-    private var pool: [Track] {
+    /// 同来源的全部候选歌（不受当前筛选词影响，提交时按它取选中项）。
+    private var allPool: [Track] {
         var seen = Set<String>()
-        let all = (model.discoverSongs + model.favorites + model.recent
-                   + model.searchResults)
+        let server = model.serverAccounts
+            .filter { $0.sourceID == playlist.sourceID }
+            .flatMap { model.serverSongs($0) }
+        return (model.discoverSongs + server + model.favorites
+                + model.recent + model.searchResults)
             .filter { $0.sourceID == playlist.sourceID }
             .filter { seen.insert($0.id).inserted }
+    }
+    private var pool: [Track] {
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !needle.isEmpty else { return all }
-        return all.filter {
+        guard !needle.isEmpty else { return allPool }
+        return allPool.filter {
             $0.title.lowercased().contains(needle)
                 || $0.artist.lowercased().contains(needle)
+                || ($0.album ?? "").lowercased().contains(needle)
         }
+    }
+    private var allFilteredSelected: Bool {
+        !pool.isEmpty && pool.allSatisfy { selected.contains($0.id) }
     }
 
     var body: some View {
@@ -5278,8 +5296,13 @@ struct AddSongsToPlaylistSheet: View {
                     .buttonStyle(.plain)
                 }
                 if pool.isEmpty {
-                    Text("没有可添加的歌曲，先搜索或播放一些这台服务器的歌")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    EmptyState(icon: "music.note.list",
+                               title: allPool.isEmpty ? "没有可添加的歌曲" : "没有匹配的歌曲",
+                               message: allPool.isEmpty
+                                   ? "先在资料库或搜索里浏览这台服务器的歌"
+                                   : "换个关键词试试")
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
                 }
             }
             .listStyle(.plain)
@@ -5290,11 +5313,24 @@ struct AddSongsToPlaylistSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(allFilteredSelected ? "取消全选" : "全选") {
+                        if allFilteredSelected {
+                            for track in pool { selected.remove(track.id) }
+                        } else {
+                            for track in pool { selected.insert(track.id) }
+                        }
+                        echoHaptic()
+                    }
+                    .disabled(pool.isEmpty)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(selected.isEmpty ? "添加" : "添加 \(selected.count) 首") {
                         working = true
                         Task {
-                            let chosen = pool.filter { selected.contains($0.id) }
+                            // 用完整候选池而不是筛选后的 pool：筛选状态下
+                            // 之前勾选的其他歌也要一起加入。
+                            let chosen = allPool.filter { selected.contains($0.id) }
                             let ok = await model.addToPlaylist(playlist, tracks: chosen)
                             working = false
                             if ok { dismiss(); onDone() }
@@ -5304,6 +5340,7 @@ struct AddSongsToPlaylistSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(working)
     }
 }
 
@@ -5633,6 +5670,7 @@ struct SearchView: View {
             Section {
                 ForEach(history, id: \.self) { item in
                     Button {
+                        recordHistory(item)
                         query = item
                     } label: {
                         HStack(spacing: EchoSpace.m) {
@@ -5838,13 +5876,17 @@ struct SearchView: View {
         }
     }
 
+    private func recordHistory(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var items = history.filter { $0 != text }
+        items.insert(text, at: 0)
+        historyRaw = Array(items.prefix(50)).joined(separator: "\n")
+    }
+
     private func runSearch(record: Bool = false) async {
         guard !trimmed.isEmpty else { return }
-        if record {
-            var items = history.filter { $0 != trimmed }
-            items.insert(trimmed, at: 0)
-            historyRaw = Array(items.prefix(50)).joined(separator: "\n")
-        }
+        if record { recordHistory(trimmed) }
         await model.search(trimmed)
     }
 }
