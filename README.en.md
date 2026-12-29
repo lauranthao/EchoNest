@@ -8,7 +8,7 @@
 
 EchoNest is an iOS music player for your own library: your local songs, your own music servers, and your own cloud drives, merged into one library. No account, no subscription, no tracking, and no built-in online catalog — what you can listen to depends on what is in your files, servers, and cloud drives.
 
-- Latest release: **0.1.0 build47** ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build47))
+- Latest release: **0.1.0 build60** ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build60))
 - Requirements: iOS 18 or later (iPhone / iPad, adaptive layout for large screens and foldable form factors)
 - Bundle ID: `com.haostudio.echonest`
 - Publisher: HAo Studio
@@ -46,7 +46,7 @@ EchoNest is an iOS music player for your own library: your local songs, your own
 
 EchoNest is not on the App Store. Releases are unsigned IPAs that you sign yourself:
 
-1. Download `EchoNest-0.1.0-build47.ipa` from the latest Release: https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build47
+1. Download `EchoNest-0.1.0-build60.ipa` from the latest Release: https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build60
 2. Sign and install it with your own Apple ID / developer certificate using any self-signing tool (AltStore, SideStore, Feather, KSign, etc.).
 3. Free Apple ID signing expires after 7 days and limits how many apps you can install at once; a paid developer account lasts longer. Apple's and your signing tool's rules apply.
 
