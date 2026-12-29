@@ -1,9 +1,12 @@
 import SwiftUI
+#if canImport(Darwin)
+import Darwin
+#endif
 import WidgetKit
 
 // EchoNest 桌面小组件（iOS 16，WidgetKit）。
 //
-// 数据来源：App Group `group.com.haostudio.echonest`，双通道——
+// 数据来源：App Group（运行时解析，见 EchoWidgetAppGroup），双通道——
 // 先读共享 UserDefaults，读不到再读共享容器文件 widget-state.json，
 // 由主 App 在切歌 / 播放 / 暂停时写入以下键，并调用
 // `WidgetCenter.shared.reloadTimelines(ofKind: "EchoNestWidget")` 刷新：
@@ -22,8 +25,109 @@ import WidgetKit
 // 小组件只会显示占位内容。这是签名层面的限制，代码层面无法绕过；
 // 用带 App Group 权限的证书签名时即可正常显示当前歌曲。
 
+/// 小组件 App Group 运行时解析：不写死任何人的组名。
+/// 自签/侧载时签名工具常把组名换成证书名下能签的那个
+/// （AltStore/SideStore 写进 Info.plist 的 ALTAppGroups，
+/// 其它签名工具只写进嵌入的 entitlement），代码里写死的
+/// 原组名会被剥掉、容器拿不到。候选顺序：
+/// ALTAppGroups → 自己 entitlement 里的 application-groups
+/// → 写死的原组名；选第一个能拿到共享容器的。
+/// 主 App 与小组件扩展各一份实现（扩展引用不了主模块），
+/// 逻辑保持一致，两边才会解析到同一个组。
+enum EchoWidgetAppGroup {
+    static let fallbackID = "group.com.haostudio.echonest"
+
+    /// 解析出的组名与共享容器；都拿不到时组名回退原组名、
+    /// 容器为 nil（诊断如实显示签名未保留 App Group）。
+    static func resolve() -> (id: String, container: URL?) {
+        for candidate in candidates() {
+            if let container = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: candidate) {
+                return (candidate, container)
+            }
+        }
+        return (fallbackID, nil)
+    }
+
+    private static func candidates() -> [String] {
+        var result: [String] = []
+        func add(_ groups: [String]) {
+            for group in groups {
+                let trimmed = group.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !result.contains(trimmed) {
+                    result.append(trimmed)
+                }
+            }
+        }
+        // 1. AltStore/SideStore 重签时把实际授予的组名写进
+        //    Info.plist 的 ALTAppGroups（数组，个别工具写单个字符串）。
+        //    小组件的 Bundle.main 是 appex，再顺带看主 App 的
+        //    Info.plist，以防签名工具只写了主 App 那份。
+        var bundles = [Bundle.main]
+        let bundleURL = Bundle.main.bundleURL
+        if bundleURL.pathExtension == "appex" {
+            let appURL = bundleURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            if let appBundle = Bundle(url: appURL) {
+                bundles.append(appBundle)
+            }
+        }
+        for bundle in bundles {
+            if let groups = bundle.object(
+                forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+                add(groups)
+            } else if let group = bundle.object(
+                forInfoDictionaryKey: "ALTAppGroups") as? String {
+                add([group])
+            }
+        }
+        // 2. 自己签名里实际嵌入的 entitlement。
+        add(entitlementGroups())
+        // 3. 原组名：正常签名（组名未被换）走这里。
+        add([fallbackID])
+        return result
+    }
+
+    /// SecTaskCopyValueForEntitlement 读自己的
+    /// com.apple.security.application-groups。iOS SDK 头文件里
+    /// 没有 SecTask 声明，但 Security 框架运行时有这个符号，
+    /// 用 dlsym 动态取，取不到就当没有，不影响链接与启动。
+    private static func entitlementGroups() -> [String] {
+        typealias CreateFromSelf = @convention(c) (
+            CFAllocator?) -> UnsafeMutableRawPointer?
+        typealias CopyValue = @convention(c) (
+            UnsafeMutableRawPointer, CFString,
+            UnsafeMutablePointer<Unmanaged<CFError>?>?)
+            -> Unmanaged<CFTypeRef>?
+        typealias Release = @convention(c) (UnsafeMutableRawPointer) -> Void
+        // RTLD_DEFAULT
+        guard let handle = UnsafeMutableRawPointer(bitPattern: -2),
+              let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"),
+              let copySymbol = dlsym(
+                handle, "SecTaskCopyValueForEntitlement"),
+              let releaseSymbol = dlsym(handle, "CFRelease") else {
+            return []
+        }
+        let create = unsafeBitCast(createSymbol, to: CreateFromSelf.self)
+        let copy = unsafeBitCast(copySymbol, to: CopyValue.self)
+        let release = unsafeBitCast(releaseSymbol, to: Release.self)
+        guard let task = create(nil) else { return [] }
+        defer { release(task) }
+        guard let value = copy(
+            task, "com.apple.security.application-groups" as CFString, nil)?
+            .takeRetainedValue() else {
+            return []
+        }
+        if let groups = value as? [String] { return groups }
+        if let group = value as? String { return [group] }
+        return []
+    }
+}
+
 private enum WidgetSharedData {
-    static let appGroupID = "group.com.haostudio.echonest"
+    static var appGroupID: String { EchoWidgetAppGroup.resolve().id }
     static let titleKey = "echonest.widget.title"
     static let artistKey = "echonest.widget.artist"
     static let isPlayingKey = "echonest.widget.isPlaying"
@@ -32,8 +136,7 @@ private enum WidgetSharedData {
     static let updatedAtKey = "echonest.widget.updatedAt"
 
     static var containerURL: URL? {
-        FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroupID)
+        EchoWidgetAppGroup.resolve().container
     }
 
     /// 先读共享 UserDefaults，读不到再读共享容器文件 widget-state.json；
