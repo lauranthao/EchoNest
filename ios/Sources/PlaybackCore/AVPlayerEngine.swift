@@ -36,6 +36,10 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     private let teardownBox = EngineTeardownBox()
     public var eqSettings: EQSettings = .off { didSet { eqTap.update(settings: eqSettings) } }
     public var crossfadeSeconds: Double = 0
+    /// 一次性过渡淡化（智能 AutoMix 算好的秒数），下一次切歌消费。
+    public var transitionFadeSeconds: Double = 0
+    private var pendingFadeInSeconds: Double = 0
+    private var awaitingTransition = false
     private let eqTap = EQTapController()
     private var fadingPlayers: [AVPlayer] = []
     private var fadeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -159,16 +163,24 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
                         toleranceBefore: .zero, toleranceAfter: .zero)
                     guard player === candidate else { throw CancellationError() }
                 }
-                if crossfadeSeconds > 0 && !fadingPlayers.isEmpty {
+                let fadeIn = pendingFadeInSeconds > 0
+                    ? pendingFadeInSeconds
+                    : (crossfadeSeconds > 0 && !fadingPlayers.isEmpty
+                       ? crossfadeSeconds : 0)
+                pendingFadeInSeconds = 0
+                if fadeIn > 0 {
                     candidate.volume = 0
                     candidate.playImmediately(atRate: rate)
-                    let seconds = crossfadeSeconds
+                    let seconds = fadeIn
                     fadeInTask?.cancel()
                     fadeInTask = Task { @MainActor [weak self, weak candidate] in
-                        for i in 1...20 {
+                        // 等功率曲线：淡入 sin、淡出 cos，叠加响度不凹陷。
+                        let steps = 40
+                        for i in 1...steps {
                             if Task.isCancelled { return }
-                            candidate?.volume = Float(Double(i) / 20)
-                            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / 20))
+                            let t = Double(i) / Double(steps)
+                            candidate?.volume = Float(sin(t * .pi / 2))
+                            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
                         }
                         if !Task.isCancelled, self?.player === candidate {
                             candidate?.volume = 1
@@ -305,7 +317,61 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         emitTime()
     }
 
+    /// 下一首淡入（上一首是系统播放器、这边只有淡入能控时用）。
+    public func fadeInNext(seconds: Double) {
+        pendingFadeInSeconds = max(0, seconds)
+    }
+
+    /// 当前歌立刻开始等功率淡出（下一首是系统播放器时用），
+    /// 淡完自己停，不等新歌。
+    public func fadeOutCurrent(seconds: Double) {
+        guard seconds > 0, let old = player,
+              old.timeControlStatus == .playing else { return }
+        awaitingTransition = false
+        transitionFadeSeconds = 0
+        startFadeOut(old, seconds: seconds)
+        teardownBox.player = nil
+        teardownBox.cleanup()
+        player = nil
+        currentToken = nil
+    }
+
+    /// 用户明确停止：取消待过渡，连淡出中的一起停。
+    public func cancelTransitionAndStop() {
+        transitionFadeSeconds = 0
+        pendingFadeInSeconds = 0
+        awaitingTransition = false
+        stop()
+    }
+
+    private func startFadeOut(_ old: AVPlayer, seconds: Double) {
+        fadingPlayers.append(old)
+        let key = ObjectIdentifier(old)
+        fadeTasks[key]?.cancel()
+        fadeTasks[key] = Task { @MainActor [weak self, weak old] in
+            let steps = 40
+            for i in 1...steps {
+                if Task.isCancelled { return }
+                let t = Double(i) / Double(steps)
+                old?.volume = Float(cos(t * .pi / 2))
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
+            }
+            if Task.isCancelled { return }
+            old?.pause(); old?.replaceCurrentItem(with: nil)
+            self?.fadingPlayers.removeAll { $0 === old }
+            self?.fadeTasks[key] = nil
+        }
+    }
+
     public func stop() {
+        // 过渡切歌时协调器会先 stop 再取下一首直链：这时不能掐掉
+        // 正在播的旧歌（以前交叉淡化就是这么被掐没的），先留着
+        // 全音量播，等新歌真正出声那一刻再等功率淡出。
+        if (transitionFadeSeconds > 0 || crossfadeSeconds > 0),
+           let player, player.timeControlStatus == .playing {
+            awaitingTransition = true
+            return
+        }
         fadeInTask?.cancel(); fadeInTask = nil
         for task in fadeTasks.values { task.cancel() }
         fadeTasks.removeAll()
@@ -320,24 +386,12 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     }
 
     private func stopInternal() {
-        if crossfadeSeconds > 0, let old = player,
+        let fade = transitionFadeSeconds > 0
+            ? transitionFadeSeconds : crossfadeSeconds
+        if fade > 0, let old = player,
            old.timeControlStatus == .playing {
-            fadingPlayers.append(old)
-            let seconds = crossfadeSeconds
-            let key = ObjectIdentifier(old)
-            fadeTasks[key]?.cancel()
-            fadeTasks[key] = Task { @MainActor [weak self, weak old] in
-                let steps = 20
-                for i in 1...steps {
-                    if Task.isCancelled { return }
-                    old?.volume = Float(1 - Double(i) / Double(steps))
-                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000 / Double(steps)))
-                }
-                if Task.isCancelled { return }
-                old?.pause(); old?.replaceCurrentItem(with: nil)
-                self?.fadingPlayers.removeAll { $0 === old }
-                self?.fadeTasks[key] = nil
-            }
+            startFadeOut(old, seconds: fade)
+            pendingFadeInSeconds = fade
             // 新播放器音量渐入在 play 里处理；旧观察者随 teardown 清理，
             // 但 player 本体保留淡出（teardownBox.cleanup 会 pause 它，
             // 所以先把 teardownBox.player 置空再清理观察者）。
@@ -346,6 +400,8 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         } else {
             teardownBox.cleanup()
         }
+        transitionFadeSeconds = 0
+        awaitingTransition = false
         player = nil
         currentToken = nil
     }
