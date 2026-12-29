@@ -9,6 +9,11 @@ import WidgetKit
 //   - echonest.widget.title     String  当前歌曲名
 //   - echonest.widget.artist    String  当前歌手名
 //   - echonest.widget.isPlaying Bool    是否正在播放
+//   - echonest.widget.position  Double  updatedAt 时刻的播放位置（秒）
+//   - echonest.widget.duration  Double  总时长（秒，0=未知）
+//   - echonest.widget.updatedAt Double  写入时刻（timeIntervalSince1970）
+// 进度条播放中靠 ProgressView(timerInterval:) 按 position/updatedAt
+// 自己走，主 App 只在切歌/播放暂停/seek 时 reload，不吃刷新预算。
 //
 // 注意（自签限制）：App Group 属于需要签名的 entitlement。自签 / 侧载时
 // 若签名工具剥掉了主 App 与小组件扩展的 App Group 权限，
@@ -21,6 +26,9 @@ private enum WidgetSharedData {
     static let titleKey = "echonest.widget.title"
     static let artistKey = "echonest.widget.artist"
     static let isPlayingKey = "echonest.widget.isPlaying"
+    static let positionKey = "echonest.widget.position"
+    static let durationKey = "echonest.widget.duration"
+    static let updatedAtKey = "echonest.widget.updatedAt"
 
     /// 从共享 UserDefaults 读取当前播放信息；无数据（从未播放，
     /// 或 App Group 被自签剥掉读不到）时返回 nil，由界面显示占位。
@@ -36,12 +44,17 @@ private enum WidgetSharedData {
         let artist = defaults.string(forKey: artistKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isPlaying = defaults.bool(forKey: isPlayingKey)
+        let updatedAtRaw = defaults.double(forKey: updatedAtKey)
         return EchoNestEntry(
             date: Date(),
             title: title,
             artist: artist,
             isPlaying: isPlaying,
-            hasData: true
+            hasData: true,
+            position: max(0, defaults.double(forKey: positionKey)),
+            duration: max(0, defaults.double(forKey: durationKey)),
+            updatedAt: updatedAtRaw > 0
+                ? Date(timeIntervalSince1970: updatedAtRaw) : nil
         )
     }
 
@@ -51,7 +64,8 @@ private enum WidgetSharedData {
             title: "暂无播放",
             artist: "打开 EchoNest 选一首歌",
             isPlaying: false,
-            hasData: false
+            hasData: false,
+            position: 0, duration: 0, updatedAt: nil
         )
     }
 
@@ -62,7 +76,8 @@ private enum WidgetSharedData {
             title: "歌曲名",
             artist: "歌手名",
             isPlaying: true,
-            hasData: true
+            hasData: true,
+            position: 65, duration: 215, updatedAt: Date()
         )
     }
 }
@@ -74,6 +89,23 @@ struct EchoNestEntry: TimelineEntry {
     let isPlaying: Bool
     /// false 表示占位（无数据），界面弱化显示。
     let hasData: Bool
+    /// updatedAt 时刻的播放位置（秒）。
+    let position: Double
+    /// 总时长（秒），0 表示未知，不显示进度。
+    let duration: Double
+    let updatedAt: Date?
+
+    /// 按写入时刻推算的当前进度区间（播放中自走用）。
+    var progressRange: ClosedRange<Date>? {
+        guard hasData, duration > 0, let updatedAt else { return nil }
+        let start = updatedAt.addingTimeInterval(-position)
+        return start...start.addingTimeInterval(duration)
+    }
+    /// 暂停/静态显示用的当前位置（播放中也只作兜底）。
+    var staticPosition: Double {
+        guard duration > 0 else { return position }
+        return min(position, duration)
+    }
 }
 
 struct EchoNestProvider: TimelineProvider {
@@ -95,11 +127,14 @@ struct EchoNestProvider: TimelineProvider {
                      completion: @escaping (Timeline<EchoNestEntry>) -> Void) {
         let entry = WidgetSharedData.currentEntry()
             ?? WidgetSharedData.placeholderEntry
-        // 正常刷新靠主 App 切歌时 reloadTimelines；这里给一个
-        // 15 分钟后的兜底刷新，避免漏刷时长时间停在旧歌上。
-        let nextRefresh = Calendar.current.date(
-            byAdding: .minute, value: 15, to: Date()
-        ) ?? Date().addingTimeInterval(15 * 60)
+        // 正常刷新靠主 App 切歌/播放暂停/seek 时 reloadTimelines，
+        // 进度条自己走；这里只给兜底：播放中到歌尾（最长 15 分钟），
+        // 其余 15 分钟后，避免漏刷时长时间停在旧状态。
+        var nextRefresh = Date().addingTimeInterval(15 * 60)
+        if entry.isPlaying, let end = entry.progressRange?.upperBound,
+           end > Date() {
+            nextRefresh = min(nextRefresh, end)
+        }
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 }
@@ -144,6 +179,7 @@ struct EchoNestWidgetEntryView: View {
                     .font(.caption2).foregroundStyle(.secondary)
                 Text(entry.title).font(.headline).lineLimit(1)
                 Text(entry.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                progressBlock(compact: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -205,10 +241,13 @@ struct EchoNestWidgetEntryView: View {
     @ViewBuilder
     private var content: some View {
         if family == .systemMedium {
-            HStack(spacing: 14) {
-                statusBadge(size: 52)
-                songText(titleSize: 17, artistSize: 14)
-                Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 14) {
+                    statusBadge(size: 52)
+                    songText(titleSize: 17, artistSize: 14)
+                    Spacer(minLength: 0)
+                }
+                progressBlock(compact: false)
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -233,8 +272,56 @@ struct EchoNestWidgetEntryView: View {
 
                 Spacer(minLength: 0)
                 songText(titleSize: 16, artistSize: 13)
+                progressBlock(compact: false)
             }
         }
+    }
+
+    /// 进度条+时间：播放中 ProgressView(timerInterval:) 自走、
+    /// 时间用 .timer 样式跟着走；暂停静态显示写入时的位置。
+    @ViewBuilder
+    private func progressBlock(compact: Bool) -> some View {
+        if entry.hasData, entry.duration > 0 {
+            VStack(spacing: 3) {
+                if entry.isPlaying, let range = entry.progressRange,
+                   range.upperBound > Date() {
+                    ProgressView(timerInterval: range, countsDown: false) {
+                        EmptyView()
+                    } currentValueLabel: {
+                        EmptyView()
+                    }
+                    .progressViewStyle(.linear)
+                        .tint(compact ? Color.primary : Color.white)
+                    HStack {
+                        Text(range.lowerBound, style: .timer)
+                        Spacer()
+                        Text(Self.timeText(entry.duration))
+                    }
+                    .font(.system(size: compact ? 10 : 11).monospacedDigit())
+                    .foregroundColor(compact ? .secondary
+                                     : .white.opacity(0.8))
+                } else {
+                    ProgressView(value: entry.staticPosition,
+                                 total: entry.duration)
+                        .progressViewStyle(.linear)
+                        .tint(compact ? Color.primary : Color.white)
+                    HStack {
+                        Text(Self.timeText(entry.staticPosition))
+                        Spacer()
+                        Text(Self.timeText(entry.duration))
+                    }
+                    .font(.system(size: compact ? 10 : 11).monospacedDigit())
+                    .foregroundColor(compact ? .secondary
+                                     : .white.opacity(0.8))
+                }
+            }
+            .accessibilityHidden(true)
+        }
+    }
+
+    private static func timeText(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     private func statusBadge(size: CGFloat) -> some View {
