@@ -154,22 +154,52 @@ struct EchoNestWidgetEntryView: View {
         }
     }
 
+    /// 桌面小组件底色：播放（青绿→靛蓝→深海蓝）/ 暂停（冷灰蓝）/ 无数据（深炭灰）
+    /// 三套渐变，左上角再打一层柔光、底部压暗，文字对比始终足够。
+    private var backgroundColors: [Color] {
+        guard entry.hasData else {
+            return [Color(red: 0.17, green: 0.18, blue: 0.23),
+                    Color(red: 0.09, green: 0.10, blue: 0.14)]
+        }
+        return entry.isPlaying
+            ? [Color(red: 0.06, green: 0.52, blue: 0.56),
+               Color(red: 0.21, green: 0.17, blue: 0.54),
+               Color(red: 0.09, green: 0.10, blue: 0.30)]
+            : [Color(red: 0.26, green: 0.30, blue: 0.38),
+               Color(red: 0.15, green: 0.16, blue: 0.25)]
+    }
+
     @ViewBuilder
     private var widgetBackground: some View {
         if family == .accessoryCircular {
             AccessoryWidgetBackground()
         } else if family == .systemSmall || family == .systemMedium {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.05, green: 0.45, blue: 0.50),
-                    Color(red: 0.10, green: 0.20, blue: 0.45)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            ZStack {
+                LinearGradient(colors: backgroundColors,
+                               startPoint: .topLeading,
+                               endPoint: .bottomTrailing)
+                RadialGradient(colors: [Color.white.opacity(0.20), Color.clear],
+                               center: .topLeading,
+                               startRadius: 0, endRadius: 260)
+                LinearGradient(colors: [Color.clear, Color.black.opacity(0.22)],
+                               startPoint: .center, endPoint: .bottom)
+            }
         } else {
             Color.clear
         }
+    }
+
+    /// 三根静态均衡柱（小组件不能跑动画，只作「正在播放」的装饰标记）。
+    private var equalizerBars: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<3, id: \.self) { index in
+                Capsule()
+                    .fill(Color.white.opacity(entry.isPlaying ? 0.92 : 0.38))
+                    .frame(width: 2.5, height: [4.0, 8.0, 6.0][index])
+            }
+        }
+        .frame(height: 9, alignment: .bottom)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -182,14 +212,24 @@ struct EchoNestWidgetEntryView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: statusIcon)
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                     Text(statusText)
                         .font(.system(size: 12, weight: .semibold))
-                    Spacer(minLength: 0)
+                        .lineLimit(1)
+                    if entry.hasData && entry.isPlaying {
+                        equalizerBars().padding(.leading, 1)
+                    }
                 }
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(.white.opacity(0.92))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.16), in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                }
+                .fixedSize()
 
                 Spacer(minLength: 0)
                 songText(titleSize: 16, artistSize: 13)
@@ -199,21 +239,33 @@ struct EchoNestWidgetEntryView: View {
 
     private func statusBadge(size: CGFloat) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                .fill(Color.white.opacity(0.18))
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .fill(LinearGradient(colors: [Color.white.opacity(0.30),
+                                              Color.white.opacity(0.12)],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
             Image(systemName: statusIcon)
-                .font(.system(size: size * 0.42, weight: .semibold))
+                .font(.system(size: size * 0.40, weight: .semibold))
                 .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
         }
         .frame(width: size, height: size)
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
     }
 
     private func songText(titleSize: CGFloat, artistSize: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if family == .systemMedium {
-                Text(statusText)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.85))
+                HStack(spacing: 6) {
+                    Text(statusText)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.88))
+                    if entry.hasData && entry.isPlaying {
+                        equalizerBars()
+                    }
+                }
             }
             Text(entry.title)
                 .font(.system(size: titleSize, weight: .bold))
