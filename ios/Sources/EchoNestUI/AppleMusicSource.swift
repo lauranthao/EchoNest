@@ -1,5 +1,8 @@
 import Foundation
 import PlaybackCore
+#if os(iOS) && canImport(MediaPlayer)
+import MediaPlayer
+#endif
 #if canImport(MusicKit) && os(iOS)
 import MusicKit
 private typealias MKSong = MusicKit.Song
@@ -180,13 +183,9 @@ public actor AppleMusicSource: ServerMusicSource {
             }
             detailed = try await found.with([.tracks])
         } else {
-            var request = MusicCatalogResourceRequest<MKAlbum>(
-                matching: \.id, equalTo: MusicItemID(raw))
-            request.properties = [.tracks]
-            guard let found = try await request.response().items.first else {
-                return []
-            }
-            detailed = found
+            // 曲库专辑不走 MusicCatalog（自签开发者令牌必失败）：
+            // iTunes lookup 按 collectionId 取曲目。
+            return await iTunesAlbumTracks(collectionID: raw)
         }
         return (detailed.tracks ?? []).compactMap { item in
             if case .song(let song) = item {
@@ -224,13 +223,7 @@ public actor AppleMusicSource: ServerMusicSource {
             }
             detailed = try await found.with([.tracks])
         } else {
-            var request = MusicCatalogResourceRequest<MKPlaylist>(
-                matching: \.id, equalTo: MusicItemID(raw))
-            request.properties = [.tracks]
-            guard let found = try await request.response().items.first else {
-                return []
-            }
-            detailed = found
+            return []
         }
         return (detailed.tracks ?? []).compactMap { item in
             if case .song(let song) = item {
@@ -256,33 +249,35 @@ public actor AppleMusicSource: ServerMusicSource {
 
     public func artistAlbums(_ artist: PlaybackCore.Artist) async throws
         -> [PlaybackCore.Album] {
+        // 不走 MusicCatalog（自签开发者令牌必失败）：资料库专辑
+        // 按歌手名简体过滤 + iTunes 专辑兜底（美区优先）。
+        var result: [PlaybackCore.Album] = []
+        var seen = Set<String>()
+        func append(_ album: PlaybackCore.Album) {
+            let key = Self.simplified(album.title)
+            if seen.insert(key).inserted { result.append(album) }
+        }
         #if canImport(MusicKit) && os(iOS)
-        let (origin, raw) = Self.splitID(artist.sourceArtistID)
-        if origin == "library" {
-            // 资料库歌手专辑：从资料库专辑按歌手名过滤。
-            var request = MusicLibraryRequest<MKAlbum>()
-            request.limit = 200
-            let response = try await request.response()
-            return response.items
-                .filter { $0.artistName == artist.name }
-                .map { mapAlbum($0, origin: "library") }
-        }
-        let detailed: MKArtist
-        if let cached = artistsByID[artist.sourceArtistID] {
-            detailed = try await cached.with([.albums])
-        } else {
-            var request = MusicCatalogResourceRequest<MKArtist>(
-                matching: \.id, equalTo: MusicItemID(raw))
-            request.properties = [.albums]
-            guard let found = try await request.response().items.first else {
-                return []
+        var request = MusicLibraryRequest<MKAlbum>()
+        request.limit = 200
+        if let response = try? await request.response() {
+            for album in response.items
+            where Self.simplified(album.artistName) == Self.simplified(artist.name) {
+                append(mapAlbum(album, origin: "library"))
             }
-            detailed = found
         }
-        return (detailed.albums ?? []).map { mapAlbum($0, origin: "catalog") }
-        #else
-        return []
         #endif
+        let (origin, raw) = Self.splitID(artist.sourceArtistID)
+        if origin == "catalog", raw.allSatisfy(\.isNumber) {
+            for album in await iTunesLookupAlbums(artistID: raw) {
+                append(album)
+            }
+        } else {
+            for album in await iTunesSearchAlbums(artist: artist.name) {
+                append(album)
+            }
+        }
+        return result
     }
 
     public func randomSongs(limit: Int) async throws -> [PlaybackCore.Track] {
@@ -301,20 +296,209 @@ public actor AppleMusicSource: ServerMusicSource {
     }
 
     public func searchCatalog(_ query: String) async throws -> SearchCatalog {
-        #if canImport(MusicKit) && os(iOS)
+        // 不走 MusicCatalogSearch（自签开发者令牌必失败）：
+        // 本地资料库过滤 + iTunes Search（美区优先）合并。
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty else { return SearchCatalog() }
-        var request = MusicCatalogSearchRequest(
-            term: term, types: [MKSong.self, MKAlbum.self, MKArtist.self])
-        request.limit = 25
-        let response = try await request.response()
-        return SearchCatalog(
-            tracks: response.songs.map { mapSong($0, origin: "catalog") },
-            albums: response.albums.map { mapAlbum($0, origin: "catalog") },
-            artists: response.artists.map { mapArtist($0, origin: "catalog") })
-        #else
-        return SearchCatalog()
+        var tracks: [PlaybackCore.Track] = []
+        var albums: [PlaybackCore.Album] = []
+        var artists: [PlaybackCore.Artist] = []
+        #if canImport(MusicKit) && os(iOS)
+        let needle = Self.simplified(term)
+        var songRequest = MusicLibraryRequest<MKSong>()
+        songRequest.limit = 100
+        if let response = try? await songRequest.response() {
+            tracks += response.items.filter {
+                Self.simplified($0.title).contains(needle)
+                    || Self.simplified($0.artistName).contains(needle)
+                    || Self.simplified($0.albumTitle ?? "").contains(needle)
+            }.map { mapSong($0, origin: "library") }
+        }
+        var albumRequest = MusicLibraryRequest<MKAlbum>()
+        albumRequest.limit = 100
+        if let response = try? await albumRequest.response() {
+            albums += response.items.filter {
+                Self.simplified($0.title).contains(needle)
+                    || Self.simplified($0.artistName).contains(needle)
+            }.map { mapAlbum($0, origin: "library") }
+        }
+        var artistRequest = MusicLibraryRequest<MKArtist>()
+        artistRequest.limit = 200
+        if let response = try? await artistRequest.response() {
+            artists += response.items.filter {
+                Self.simplified($0.name).contains(needle)
+            }.map { mapArtist($0, origin: "library") }
+        }
         #endif
+        let remote = await iTunesSearchCatalog(term: term)
+        var seenTracks = Set(tracks.map(\.id))
+        tracks += remote.tracks.filter { seenTracks.insert($0.id).inserted }
+        var seenAlbums = Set(albums.map { Self.simplified($0.title) })
+        albums += remote.albums.filter {
+            seenAlbums.insert(Self.simplified($0.title)).inserted
+        }
+        var seenArtists = Set(artists.map { Self.simplified($0.name) })
+        artists += remote.artists.filter {
+            seenArtists.insert(Self.simplified($0.name)).inserted
+        }
+        return SearchCatalog(tracks: tracks, albums: albums, artists: artists)
+    }
+
+    // MARK: - iTunes Search 兜底（无开发者令牌，美区优先）
+
+    private static func simplified(_ text: String) -> String {
+        OnlineMetadataService.normalizedForMatching(text)
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    private struct ITunesItem: Decodable {
+        let wrapperType: String?
+        let kind: String?
+        let trackId: Int?
+        let collectionId: Int?
+        let artistId: Int?
+        let trackName: String?
+        let collectionName: String?
+        let artistName: String?
+        let artworkUrl100: String?
+        let trackTimeMillis: Int?
+        let trackNumber: Int?
+        let releaseDate: String?
+        let primaryGenreName: String?
+        let trackCount: Int?
+    }
+
+    private func iTunesFetch(_ components: URLComponents) async -> [ITunesItem] {
+        struct Response: Decodable { let results: [ITunesItem] }
+        guard let url = components.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(Response.self, from: data)
+        else { return [] }
+        return decoded.results
+    }
+
+    private func iTunesSearch(term: String, entity: String,
+                              country: String, limit: Int = 25) async -> [ITunesItem] {
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: entity),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "country", value: country),
+        ]
+        guard let components else { return [] }
+        return await iTunesFetch(components)
+    }
+
+    private func mapITunesTrack(_ item: ITunesItem) -> PlaybackCore.Track? {
+        guard let trackId = item.trackId, let title = item.trackName,
+              let artist = item.artistName else { return nil }
+        return PlaybackCore.Track(
+            sourceID: id, sourceTrackID: "catalog:\(trackId)",
+            title: title, artist: artist, album: item.collectionName,
+            durationSeconds: item.trackTimeMillis.map { $0 / 1000 },
+            coverArtID: item.artworkUrl100.flatMap { URL(string: $0) }.map {
+                Self.resizedArtworkURL($0, size: 600).absoluteString
+            },
+            albumID: item.collectionId.map { "catalog:\($0)" },
+            artistID: item.artistId.map { "catalog:\($0)" },
+            trackNumber: item.trackNumber,
+            year: item.releaseDate.flatMap { Int($0.prefix(4)) },
+            genre: item.primaryGenreName)
+    }
+
+    private func mapITunesAlbum(_ item: ITunesItem) -> PlaybackCore.Album? {
+        guard let collectionId = item.collectionId,
+              let title = item.collectionName,
+              let artist = item.artistName else { return nil }
+        return PlaybackCore.Album(
+            sourceID: id, sourceAlbumID: "catalog:\(collectionId)",
+            title: title, artist: artist,
+            year: item.releaseDate.flatMap { Int($0.prefix(4)) },
+            coverArtID: item.artworkUrl100.flatMap { URL(string: $0) }.map {
+                Self.resizedArtworkURL($0, size: 600).absoluteString
+            },
+            songCount: item.trackCount)
+    }
+
+    private func iTunesSearchCatalog(term: String) async -> SearchCatalog {
+        for country in ["US", "TW", "HK"] {
+            async let songs = iTunesSearch(term: term, entity: "song",
+                                           country: country)
+            async let albums = iTunesSearch(term: term, entity: "album",
+                                            country: country)
+            async let artists = iTunesSearch(term: term, entity: "musicArtist",
+                                             country: country, limit: 10)
+            let (songItems, albumItems, artistItems) =
+                await (songs, albums, artists)
+            let tracks = songItems.compactMap(mapITunesTrack)
+            if !tracks.isEmpty || !albumItems.isEmpty {
+                return SearchCatalog(
+                    tracks: tracks,
+                    albums: albumItems.compactMap(mapITunesAlbum),
+                    artists: artistItems.compactMap { item in
+                        guard let artistId = item.artistId,
+                              let name = item.artistName else { return nil }
+                        return PlaybackCore.Artist(
+                            sourceID: id,
+                            sourceArtistID: "catalog:\(artistId)",
+                            name: name)
+                    })
+            }
+        }
+        return SearchCatalog()
+    }
+
+    private func iTunesSearchAlbums(artist: String) async -> [PlaybackCore.Album] {
+        for country in ["US", "TW", "HK"] {
+            let items = await iTunesSearch(term: artist, entity: "album",
+                                           country: country, limit: 50)
+            let albums = items.compactMap(mapITunesAlbum)
+            if !albums.isEmpty { return albums }
+        }
+        return []
+    }
+
+    private func iTunesLookupAlbums(artistID: String) async -> [PlaybackCore.Album] {
+        for country in ["US", "TW", "HK"] {
+            var components = URLComponents(
+                string: "https://itunes.apple.com/lookup")
+            components?.queryItems = [
+                URLQueryItem(name: "id", value: artistID),
+                URLQueryItem(name: "entity", value: "album"),
+                URLQueryItem(name: "limit", value: "100"),
+                URLQueryItem(name: "country", value: country),
+            ]
+            guard let components else { continue }
+            let albums = await iTunesFetch(components)
+                .filter { $0.wrapperType == "collection" }
+                .compactMap(mapITunesAlbum)
+            if !albums.isEmpty { return albums }
+        }
+        return []
+    }
+
+    private func iTunesAlbumTracks(collectionID: String) async -> [PlaybackCore.Track] {
+        for country in ["US", "TW", "HK"] {
+            var components = URLComponents(
+                string: "https://itunes.apple.com/lookup")
+            components?.queryItems = [
+                URLQueryItem(name: "id", value: collectionID),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "country", value: country),
+            ]
+            guard let components else { continue }
+            let tracks = await iTunesFetch(components)
+                .filter { $0.wrapperType == "track" }
+                .compactMap(mapITunesTrack)
+                .sorted { ($0.trackNumber ?? 0) < ($1.trackNumber ?? 0) }
+            if !tracks.isEmpty { return tracks }
+        }
+        return []
     }
 
     // 封面兜底缓存：成功 URL 长缓存，失败只记 10 分钟后重试，
@@ -382,17 +566,7 @@ public actor AppleMusicSource: ServerMusicSource {
                 if let artist, let detailed = try? await artist.with([.albums]),
                    let url = detailed.albums?.first?.artwork?
                     .url(width: px, height: px) { return url }
-                // 资料库歌手常无 artwork：按名字搜曲库歌手。
-                if let name = artist?.name {
-                    var request = MusicCatalogSearchRequest(
-                        term: name, types: [MKArtist.self])
-                    request.limit = 5
-                    if let found = try? await request.response().artists
-                        .first(where: { $0.name == name }),
-                       let url = found.artwork?.url(width: px, height: px) {
-                        return url
-                    }
-                }
+                // 资料库歌手常无 artwork：落到 AppModel 的 iTunes 兜底。
             case "am-playlist":
                 let playlist = try await fetchPlaylist(origin: origin, raw: raw)
                 if let url = playlist?.artwork?.url(width: px, height: px) {
@@ -431,9 +605,8 @@ public actor AppleMusicSource: ServerMusicSource {
             request.filter(matching: \.id, equalTo: MusicItemID(raw))
             return try await request.response().items.first
         }
-        var request = MusicCatalogResourceRequest<MKSong>(
-            matching: \.id, equalTo: MusicItemID(raw))
-        return try await request.response().items.first
+        // 曲库对象不走 MusicCatalog（开发者令牌必失败）。
+        return nil
     }
 
     private func fetchAlbum(origin: String, raw: String) async throws -> MKAlbum? {
@@ -443,9 +616,8 @@ public actor AppleMusicSource: ServerMusicSource {
             request.filter(matching: \.id, equalTo: MusicItemID(raw))
             return try await request.response().items.first
         }
-        var request = MusicCatalogResourceRequest<MKAlbum>(
-            matching: \.id, equalTo: MusicItemID(raw))
-        return try await request.response().items.first
+        // 曲库对象不走 MusicCatalog（开发者令牌必失败）。
+        return nil
     }
 
     private func fetchArtist(origin: String, raw: String) async throws -> MKArtist? {
@@ -455,9 +627,8 @@ public actor AppleMusicSource: ServerMusicSource {
             request.filter(matching: \.id, equalTo: MusicItemID(raw))
             return try await request.response().items.first
         }
-        var request = MusicCatalogResourceRequest<MKArtist>(
-            matching: \.id, equalTo: MusicItemID(raw))
-        return try await request.response().items.first
+        // 曲库对象不走 MusicCatalog（开发者令牌必失败）。
+        return nil
     }
 
     private func fetchPlaylist(origin: String, raw: String) async throws -> MKPlaylist? {
@@ -467,9 +638,8 @@ public actor AppleMusicSource: ServerMusicSource {
             request.filter(matching: \.id, equalTo: MusicItemID(raw))
             return try await request.response().items.first
         }
-        var request = MusicCatalogResourceRequest<MKPlaylist>(
-            matching: \.id, equalTo: MusicItemID(raw))
-        return try await request.response().items.first
+        // 曲库对象不走 MusicCatalog（开发者令牌必失败）。
+        return nil
     }
     #endif
 
@@ -498,10 +668,30 @@ public actor AppleMusicSource: ServerMusicSource {
         return nil
     }
 
-    /// 播放一首 Apple Music 歌（系统播放器）。返回是否真正开始播。
+    /// 当前是否在用 MediaPlayer 播曲库歌（iTunes 兜底的 catalog
+    /// 歌没有 MusicKit 对象，用 storeID 队列播，不走开发者令牌）。
+    private static var usingMediaPlayer = false
+
+    /// 播放一首 Apple Music 歌（系统播放器）。资料库歌走
+    /// ApplicationMusicPlayer；曲库歌（iTunes 兜底）走
+    /// MPMusicPlayerController storeID 队列。
     public func playSong(sourceTrackID: String, startAt: Double) async throws {
         #if canImport(MusicKit) && os(iOS)
         let (origin, raw) = Self.splitID(sourceTrackID)
+        if origin == "catalog", songsByID[sourceTrackID] == nil {
+            #if canImport(MediaPlayer)
+            Self.usingMediaPlayer = true
+            ApplicationMusicPlayer.shared.stop()
+            let player = MPMusicPlayerController.applicationQueuePlayer
+            player.setQueue(with: [raw])
+            if startAt > 0 { player.currentPlaybackTime = startAt }
+            player.play()
+            return
+            #else
+            throw MusicSourceError.unsupportedTrack
+            #endif
+        }
+        Self.usingMediaPlayer = false
         let song: MKSong
         if let cached = songsByID[sourceTrackID] {
             song = cached
@@ -513,12 +703,7 @@ public actor AppleMusicSource: ServerMusicSource {
             }
             song = found
         } else {
-            var request = MusicCatalogResourceRequest<MKSong>(
-                matching: \.id, equalTo: MusicItemID(raw))
-            guard let found = try await request.response().items.first else {
-                throw MusicSourceError.notFound
-            }
-            song = found
+            throw MusicSourceError.notFound
         }
         let player = ApplicationMusicPlayer.shared
         player.queue = ApplicationMusicPlayer.Queue(for: [song])
@@ -532,24 +717,50 @@ public actor AppleMusicSource: ServerMusicSource {
     }
 
     public static func pausePlayback() {
+        #if os(iOS) && canImport(MediaPlayer)
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer.pause()
+            return
+        }
+        #endif
         #if canImport(MusicKit) && os(iOS)
         ApplicationMusicPlayer.shared.pause()
         #endif
     }
 
     public static func resumePlayback() async throws {
+        #if os(iOS) && canImport(MediaPlayer)
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer.play()
+            return
+        }
+        #endif
         #if canImport(MusicKit) && os(iOS)
         try await ApplicationMusicPlayer.shared.play()
         #endif
     }
 
     public static func stopPlayback() {
+        #if os(iOS) && canImport(MediaPlayer)
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer.stop()
+            usingMediaPlayer = false
+            return
+        }
+        #endif
         #if canImport(MusicKit) && os(iOS)
         ApplicationMusicPlayer.shared.stop()
         #endif
     }
 
     public static func seekPlayback(to seconds: Double) {
+        #if os(iOS) && canImport(MediaPlayer)
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer
+                .currentPlaybackTime = seconds
+            return
+        }
+        #endif
         #if canImport(MusicKit) && os(iOS)
         ApplicationMusicPlayer.shared.playbackTime = seconds
         #endif
@@ -557,6 +768,13 @@ public actor AppleMusicSource: ServerMusicSource {
 
     /// 系统播放器当前进度/状态（AppModel 轮询同步界面）。
     public static func playbackSnapshot() -> (time: Double, isPlaying: Bool) {
+        #if os(iOS) && canImport(MediaPlayer)
+        if usingMediaPlayer {
+            let player = MPMusicPlayerController.applicationQueuePlayer
+            return (player.currentPlaybackTime,
+                    player.playbackState == .playing)
+        }
+        #endif
         #if canImport(MusicKit) && os(iOS)
         let player = ApplicationMusicPlayer.shared
         return (player.playbackTime,
@@ -565,4 +783,5 @@ public actor AppleMusicSource: ServerMusicSource {
         return (0, false)
         #endif
     }
+
 }

@@ -264,7 +264,8 @@ extension AppModel {
     public func scheduleAutoMatch(_ tracks: [Track]) {
         let eligible = tracks.filter { track in
             guard track.sourceID == localSource.id
-                    || Self.isCloudSourceID(track.sourceID),
+                    || Self.isCloudSourceID(track.sourceID)
+                    || Self.isAppleMusicSourceID(track.sourceID),
                   Self.matchQuery(for: track) != nil else { return false }
             guard let matched = matchedMetadata(for: track) else { return true }
             return matched.partial == true && matched.auto
@@ -295,12 +296,14 @@ extension AppModel {
     @discardableResult
     public func autoMatch(_ track: Track,
                           durationOverride: Double? = nil) async -> Bool {
-        guard track.sourceID == localSource.id || Self.isCloudSourceID(track.sourceID),
+        guard track.sourceID == localSource.id
+                || Self.isCloudSourceID(track.sourceID)
+                || Self.isAppleMusicSourceID(track.sourceID),
               let query = Self.matchQuery(for: track) else { return false }
         if let matched = matchedMetadata(for: track),
            !(matched.partial == true && matched.auto) { return false }
         let duration = durationOverride ?? track.durationSeconds.map(Double.init)
-        let fingerprint = "v42|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
+        let fingerprint = "v51|\(query.artist)|\(query.title)|\(duration.map { Int($0.rounded()) } ?? -1)"
         if MatchedMetadataStore.shared.recentlyAttempted(
             trackID: track.id, fingerprint: fingerprint) { return false }
         MatchedMetadataStore.shared.recordAttempt(
@@ -406,6 +409,14 @@ extension AppModel {
                 year: candidate.releaseYear ?? track.year,
                 genre: candidate.genre ?? track.genre)
             applyMatchedCloudTrack(updated)
+        } else if Self.isAppleMusicSourceID(track.sourceID) {
+            // Apple Music 不改曲目信息，歌词/封面存本机匹配记录，
+            // 下次播放/列表直接用（落到下面统一 save）。
+            if let coverImageData {
+                coverFile = MatchedMetadataStore.shared.saveCover(
+                    coverImageData, trackID: track.id)
+            }
+            coverFile = coverFile ?? existing?.coverFile
         } else {
             // 服务器歌不改信息，只在正播时补歌词。
             if currentTrack?.id == track.id, let online {

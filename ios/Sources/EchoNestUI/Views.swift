@@ -4496,6 +4496,12 @@ struct PlaylistDetailView: View {
         loadFailed = failed
         if !failed { lastLoadedAt = Date() }
         loading = false
+        // Apple Music 歌单：后台补封面/歌词匹配，大图没出来再取一次
+        // （首曲封面兜底要等曲目加载完）。
+        model.scheduleAutoMatch(tracks)
+        if coverData == nil {
+            coverData = await model.coverData(for: playlist)
+        }
     }
 }
 
