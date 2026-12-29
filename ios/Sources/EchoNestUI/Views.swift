@@ -2189,7 +2189,12 @@ struct LibraryView: View {
             }
             .frame(minHeight: 52)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) { Divider().padding(.leading, 44) }
+            // 横线从文字左边缘起（图标32+间距12）。不用 Divider：
+            // overlay 里没有栈方向，Divider 会被画成竖线。
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.primary.opacity(0.14))
+                    .frame(height: 0.5).padding(.leading, 44)
+            }
         }
         .buttonStyle(.plain)
     }
@@ -2254,6 +2259,10 @@ struct LibraryView: View {
                         }
                         .frame(minHeight: 48)
                         .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(Color.primary.opacity(0.14))
+                                .frame(height: 0.5).padding(.leading, 42)
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2272,6 +2281,10 @@ struct LibraryView: View {
                         }
                         .frame(minHeight: 48)
                         .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(Color.primary.opacity(0.14))
+                                .frame(height: 0.5).padding(.leading, 42)
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -3231,13 +3244,14 @@ struct ArtistNameArtText: View {
         hasCJK && displayName.count <= 4 ? size * 1.22 : size
     }
     private var artFont: Font {
-        .system(size: effectiveSize, weight: .black, width: .condensed)
+        .system(size: effectiveSize, weight: .black)
             .italic()
     }
 
     private func styledText(_ style: some ShapeStyle) -> some View {
         Text(displayName)
             .font(artFont)
+            .fontWidth(.condensed)
             .tracking(hasCJK ? 1 : -0.5)
             .foregroundStyle(style)
             .multilineTextAlignment(.center)
