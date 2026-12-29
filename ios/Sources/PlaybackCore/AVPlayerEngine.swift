@@ -10,7 +10,8 @@ private final class EngineTeardownBox: @unchecked Sendable {
     var observers: [NSObjectProtocol] = []
     var observations: [NSKeyValueObservation] = []
 
-    func cleanup() {
+    /// preservePlayer: 只拆观察者，保留播放器继续出声（交给淡出任务收尾）。
+    func cleanup(preservePlayer: Bool = false) {
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
         }
@@ -21,8 +22,10 @@ private final class EngineTeardownBox: @unchecked Sendable {
         observers = []
         for observation in observations { observation.invalidate() }
         observations = []
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
+        if !preservePlayer {
+            player?.pause()
+            player?.replaceCurrentItem(with: nil)
+        }
         player = nil
     }
 }
@@ -330,18 +333,16 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
         awaitingTransition = false
         transitionFadeSeconds = 0
         startFadeOut(old, seconds: seconds)
-        teardownBox.player = nil
-        teardownBox.cleanup()
+        // 只拆观察者，不 pause/清 item：旧歌还要淡出。
+        teardownBox.cleanup(preservePlayer: true)
         player = nil
         currentToken = nil
     }
 
     /// 用户明确停止：取消待过渡，连淡出中的一起停。
+    /// 注意不能走 stop()：交叉淡化开启时它会保留正在播的旧歌。
     public func cancelTransitionAndStop() {
-        transitionFadeSeconds = 0
-        pendingFadeInSeconds = 0
-        awaitingTransition = false
-        stop()
+        stopImmediately()
     }
 
     private func startFadeOut(_ old: AVPlayer, seconds: Double) {
@@ -372,12 +373,26 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
             awaitingTransition = true
             return
         }
+        stopImmediately()
+    }
+
+    /// 硬停：取消所有淡化任务、停掉（含正在淡出的）全部播放器，
+    /// 清空过渡状态并释放音频会话。
+    public func stopImmediately() {
         fadeInTask?.cancel(); fadeInTask = nil
         for task in fadeTasks.values { task.cancel() }
         fadeTasks.removeAll()
-        for old in fadingPlayers { old.pause(); old.replaceCurrentItem(with: nil) }
+        for old in fadingPlayers {
+            old.pause()
+            old.replaceCurrentItem(with: nil)
+        }
         fadingPlayers.removeAll()
-        stopInternal()
+        pendingFadeInSeconds = 0
+        transitionFadeSeconds = 0
+        awaitingTransition = false
+        teardownBox.cleanup()
+        player = nil
+        currentToken = nil
         #if os(iOS) || os(tvOS)
         // 释放音频会话，让其他 App 恢复。
         try? AVAudioSession.sharedInstance().setActive(
@@ -386,17 +401,17 @@ public final class AVPlayerEngine: AudioPlaybackEngine {
     }
 
     private func stopInternal() {
+        // 旧的一次性淡入任务（若有）随这次切歌作废，不能继续改旧播放器音量。
+        fadeInTask?.cancel(); fadeInTask = nil
         let fade = transitionFadeSeconds > 0
             ? transitionFadeSeconds : crossfadeSeconds
         if fade > 0, let old = player,
            old.timeControlStatus == .playing {
             startFadeOut(old, seconds: fade)
             pendingFadeInSeconds = fade
-            // 新播放器音量渐入在 play 里处理；旧观察者随 teardown 清理，
-            // 但 player 本体保留淡出（teardownBox.cleanup 会 pause 它，
-            // 所以先把 teardownBox.player 置空再清理观察者）。
-            teardownBox.player = nil
-            teardownBox.cleanup()
+            // 新播放器音量渐入在 play 里处理；旧观察者拆掉，
+            // 但播放器本体保留淡出（preservePlayer 不会 pause/清 item）。
+            teardownBox.cleanup(preservePlayer: true)
         } else {
             teardownBox.cleanup()
         }
