@@ -89,4 +89,36 @@ final class Features21Tests: XCTestCase {
         XCTAssertEqual(OnlineMetadataService.cleanedSearchTitle(
             "01. 晴天【320K】.mp3"), "晴天")
     }
+    func testCoverCandidateStrict() {
+        func cand(_ id: String, album: String, duration: Double,
+                  title: String = "晴天") -> MetadataCandidate {
+            MetadataCandidate(
+                source: .netease, externalID: id, title: title,
+                artist: "周杰伦", album: album, durationSeconds: duration,
+                artworkURL: URL(string: "https://example.com/\(id).jpg"))
+        }
+        let right = cand("1", album: "叶惠美", duration: 269)
+        let wrongAlbum = cand("2", album: "精选集", duration: 269)
+        // 专辑对上才套，专辑不一致不套
+        XCTAssertEqual(OnlineMetadataService.coverCandidate(
+            title: "晴天", artist: "周杰伦", duration: 269,
+            album: "叶惠美", from: [wrongAlbum, right])?.id, right.id)
+        XCTAssertNil(OnlineMetadataService.coverCandidate(
+            title: "晴天", artist: "周杰伦", duration: 269,
+            album: "叶惠美", from: [wrongAlbum]))
+        // 没专辑信息、两个不同专辑时长都对上：歧义不套
+        XCTAssertNil(OnlineMetadataService.coverCandidate(
+            title: "晴天", artist: "周杰伦", duration: 269,
+            album: nil, from: [right, wrongAlbum]))
+        // 版本区分信息不一致不套
+        let part2 = cand("3", album: "叶惠美", duration: 269,
+                         title: "晴天 (Part 2)")
+        XCTAssertNil(OnlineMetadataService.coverCandidate(
+            title: "晴天", artist: "周杰伦", duration: 269,
+            album: "叶惠美", from: [part2]))
+        // 时长差太大不套
+        XCTAssertNil(OnlineMetadataService.coverCandidate(
+            title: "晴天", artist: "周杰伦", duration: 200,
+            album: "叶惠美", from: [right]))
+    }
 }
