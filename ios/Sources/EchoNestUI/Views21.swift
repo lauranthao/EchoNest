@@ -486,7 +486,7 @@ private struct EchoStatsReportCard: View {
                 .background(.white.opacity(0.14), in: Capsule())
             VStack(alignment: .leading, spacing: 4) {
                 Text(echoStatsDurationText(summary.listenedSeconds))
-                    .font(.system(size: 44, design: .rounded, weight: .bold))
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
