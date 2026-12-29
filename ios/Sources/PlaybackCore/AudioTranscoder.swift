@@ -91,13 +91,33 @@ public enum AudioTranscoder {
         func ascii(_ text: String, at offset: Int = 0) -> Bool {
             has(Array(text.utf8), at: offset)
         }
-        let headText = String(decoding: data.prefix(512), as: UTF8.self)
+        var headText = String(decoding: data.prefix(512), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // BOM 前缀的错误页也要认出来。
+        if headText.hasPrefix("\u{FEFF}") { headText.removeFirst() }
+        headText = headText.trimmingCharacters(in: .whitespacesAndNewlines)
         // 错误页：登录失效/直链过期时服务器常回 200 + 网页或 JSON。
+        // JSON 要求带引号键，避免把未知音频头误判成错误页。
+        let looksJSON = (headText.hasPrefix("{") || headText.hasPrefix("["))
+            && headText.contains("\"")
         if headText.hasPrefix("<!doctype") || headText.hasPrefix("<html")
-            || headText.hasPrefix("<?xml") || headText.hasPrefix("{")
-            || headText.hasPrefix("[") {
+            || headText.hasPrefix("<?xml") || looksJSON {
             return Sniff(problem: "服务器返回的不是音频文件，像是登录失效或直链过期", problemIsStale: true)
+        }
+        if has([0x1A, 0x45, 0xDF, 0xA3]) {
+            return Sniff(ext: "webm", formatName: "WebM/Matroska", forcedFormat: "matroska")
+        }
+        if b.count > 564, b[0] == 0x47, b[188] == 0x47, b[376] == 0x47 {
+            return Sniff(ext: "ts", formatName: "MPEG-TS", forcedFormat: "mpegts")
+        }
+        if ascii(".RMF") { return Sniff(ext: "ra", formatName: "RealAudio", forcedFormat: "rm") }
+        if ascii("MThd") {
+            return Sniff(ext: "mid", formatName: "MIDI",
+                         problem: "这个文件是 MIDI，不是录音音频，播不了")
+        }
+        if has([0x50, 0x4B, 0x03, 0x04]) || has([0x1F, 0x8B]) {
+            return Sniff(problem: "服务器返回的是压缩包而不是音频文件，像是直链指错了文件",
+                         problemIsStale: true)
         }
         if headText.hasPrefix("#extm3u") {
             return Sniff(ext: "m3u8", formatName: "HLS", forcedFormat: "hls")
@@ -127,10 +147,17 @@ public enum AudioTranscoder {
         if b.count > 12, ascii("ftyp", at: 4) {
             let brand = String(decoding: data[8..<min(12, data.count)], as: UTF8.self)
             if brand.hasPrefix("M4") || brand.hasPrefix("mp4")
-                || brand.hasPrefix("isom") || brand.hasPrefix("iso") {
+                || brand.hasPrefix("isom") || brand.hasPrefix("iso")
+                || brand.hasPrefix("dash") || brand.hasPrefix("avc") {
                 return Sniff(ext: "m4a", formatName: "M4A", playableExt: "m4a", forcedFormat: "mov")
             }
             return Sniff(ext: "mp4", formatName: "MP4", forcedFormat: "mov")
+        }
+        // 无 ftyp 的 MP4/MOV（moov/mdat 打头）也认。
+        if ascii("moov", at: 4) || ascii("mdat", at: 4)
+            || ascii("free", at: 4) || ascii("skip", at: 4)
+            || ascii("wide", at: 4) {
+            return Sniff(ext: "m4a", formatName: "M4A", playableExt: "m4a", forcedFormat: "mov")
         }
         if ascii("MAC ") { return Sniff(ext: "ape", formatName: "APE", forcedFormat: "ape") }
         if has([0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]) {
@@ -187,6 +214,39 @@ public enum AudioTranscoder {
         return (try? handle.read(upToCount: limit)) ?? Data()
     }
 
+    /// 文件头是不是明确的非音频（错误页/加密/压缩包）。音频缓存
+    /// 落盘前/命中时用它挡毒缓存：错误页存进缓存会让重试一直播
+    /// 同一份错误页。认不出的格式不算问题（交给转码）。
+    public static func headProblem(_ data: Data) -> String? {
+        sniff(data, contentType: nil, suggestedFilename: nil).problem
+    }
+
+    /// 诊断用的文件头摘要：前 16 字节 hex + 可打印文本片段。
+    /// 长串字母数字（像 token）打码，不把凭证带进错误文案。
+    private static func headSummary(_ data: Data) -> String {
+        let hex = data.prefix(16).map { String(format: "%02x", $0) }
+            .joined(separator: " ")
+        var text = ""
+        for byte in data.prefix(64) {
+            if byte >= 0x20, byte < 0x7F {
+                text.append(Character(UnicodeScalar(byte)))
+            } else if byte == 0x0A || byte == 0x0D || byte == 0x09 {
+                text.append(" ")
+            } else {
+                text.append("·")
+            }
+        }
+        text = text.trimmingCharacters(in: .whitespaces)
+        if let regex = try? NSRegularExpression(
+            pattern: "[A-Za-z0-9_\\-]{16,}") {
+            text = regex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text),
+                withTemplate: "***")
+        }
+        if text.count > 48 { text = String(text.prefix(48)) + "…" }
+        return text.isEmpty ? "头[\(hex)]" : "头[\(hex)]「\(text)」"
+    }
+
     private static func fileSize(_ file: URL) -> Int64 {
         ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size]
             as? NSNumber)?.int64Value ?? 0
@@ -218,28 +278,124 @@ public enum AudioTranscoder {
             sniffed = sniff(headData(of: url), contentType: nil,
                             suggestedFilename: url.lastPathComponent)
         } else {
-            // 下载，拿到错误页时换 Accept 头重试一次（有些云盘按
-            // Accept 决定回音频还是网页）。
+            // 多路下载：同一条直链不同请求方式结果可能完全不同——
+            // 有的云盘按 Accept 回网页、有的 CDN 只认 Range、有的
+            // 签名直链带上过期 Cookie 反被拒、有的只认浏览器 UA。
+            // 逐路试，拿到真音频就停；全失败把每路的 HTTP 状态/
+            // Content-Type/文件头摘要带进错误，方便定位是哪家的问题。
+            // 全部走无 cookie 存储的临时 session：手动 Cookie 头不被
+            // 系统 cookie 罐覆盖/合并。
+            let browserUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+                + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 "
+                + "Mobile/15E148 Safari/604.1"
+            func route(_ name: String, _ mutate: (inout [String: String]) -> Void)
+                -> (name: String, headers: [String: String]) {
+                var copy = headers
+                mutate(&copy)
+                return (name, copy)
+            }
+            var routes: [(name: String, headers: [String: String])] = [
+                route("原样") { _ in },
+                route("Accept+Range") {
+                    $0["Accept"] = "audio/*,*/*;q=0.8"
+                    $0["Range"] = "bytes=0-"
+                },
+            ]
+            if headers["User-Agent"] == nil {
+                routes.append(route("浏览器UA") {
+                    $0["User-Agent"] = browserUA
+                    $0["Accept"] = "audio/*,*/*;q=0.8"
+                    if $0["Referer"] == nil, let host = url.host {
+                        $0["Referer"] = "\(url.scheme ?? "https")://\(host)/"
+                    }
+                })
+            }
+            // 签名直链 + 过期 Cookie/Authorization 冲突时，去掉鉴权头
+            // 只靠签名参数反而能下。
+            let authKeys = ["Cookie", "Authorization", "X-Emby-Token",
+                            "X-Plex-Token", "authorization"]
+            if authKeys.contains(where: { headers[$0] != nil }) {
+                routes.append(route("去鉴权头") {
+                    for key in authKeys { $0[key] = nil }
+                    $0["Accept"] = "audio/*,*/*;q=0.8"
+                })
+            }
+            routes.append(route("播放器UA+Range") {
+                $0["User-Agent"] = "AppleCoreMedia/1.0.0.22F76 (iPhone; U; CPU OS 18_5 like Mac OS X; zh_cn)"
+                $0["Accept"] = "*/*"
+                $0["Range"] = "bytes=0-"
+            })
+            // 相同 headers 的路不重复下。
+            var seenRoutes = Set<String>()
+            routes = routes.filter {
+                seenRoutes.insert(
+                    $0.headers.sorted { $0.key < $1.key }
+                        .map { "\($0.key)=\($0.value)" }.joined(separator: "&")
+                ).inserted
+            }
+
+            var diagnostics: [String] = []
             var lastProblem: String?
-            for attempt in 0..<2 {
+            for route in routes {
+                try Task.checkCancellation()
                 var request = URLRequest(url: url)
                 request.cachePolicy = .reloadIgnoringLocalCacheData
-                for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-                if attempt == 1 {
-                    request.setValue("audio/*,*/*;q=0.8",
-                                     forHTTPHeaderField: "Accept")
+                request.timeoutInterval = 120
+                request.httpShouldHandleCookies = false
+                for (k, v) in route.headers {
+                    request.setValue(v, forHTTPHeaderField: k)
                 }
-                let (temp, response) = try await URLSession.shared.download(for: request)
-                if let http = response as? HTTPURLResponse,
-                   !(200..<300).contains(http.statusCode) {
+                let config = URLSessionConfiguration.ephemeral
+                config.httpCookieStorage = nil
+                config.httpShouldSetCookies = false
+                config.requestCachePolicy = .reloadIgnoringLocalCacheData
+                let session = URLSession(
+                    configuration: config,
+                    delegate: StreamRedirectDelegate.shared,
+                    delegateQueue: nil)
+                let temp: URL
+                let response: URLResponse
+                do {
+                    (temp, response) = try await session.download(for: request)
+                } catch is CancellationError {
+                    session.invalidateAndCancel()
+                    throw CancellationError()
+                } catch let error as URLError where error.code == .cancelled {
+                    session.invalidateAndCancel()
+                    throw CancellationError()
+                } catch {
+                    session.finishTasksAndInvalidate()
+                    diagnostics.append(
+                        "\(route.name)：网络错误 \((error as? URLError)?.code.rawValue.description ?? error.localizedDescription)")
+                    continue
+                }
+                session.finishTasksAndInvalidate()
+                let http = response as? HTTPURLResponse
+                let status = http?.statusCode ?? 0
+                let head = headData(of: temp, limit: 4096)
+                let size = fileSize(temp)
+                let host = response.url?.host ?? url.host ?? "?"
+                let diag = "\(route.name)：HTTP \(status) \(host) "
+                    + "类型 \(response.mimeType ?? "无") \(size)字节 "
+                    + headSummary(head)
+                guard (200..<300).contains(status) else {
+                    diagnostics.append(diag)
+                    lastProblem = "服务器返回 HTTP \(status)，像是登录失效或直链过期"
                     try? FileManager.default.removeItem(at: temp)
-                    throw MusicSourceError.httpStatus(http.statusCode)
+                    continue
                 }
                 let result = sniff(headData(of: temp),
                                    contentType: response.mimeType,
                                    suggestedFilename: response.suggestedFilename)
                 if let problem = result.problem {
+                    diagnostics.append(diag)
                     lastProblem = problem
+                    try? FileManager.default.removeItem(at: temp)
+                    continue
+                }
+                if size > 0, size < 1024 {
+                    diagnostics.append(diag)
+                    lastProblem = "这首歌只下载到 \(size) 字节，像是没下完整或直链已过期"
                     try? FileManager.default.removeItem(at: temp)
                     continue
                 }
@@ -255,7 +411,8 @@ public enum AudioTranscoder {
             }
             guard downloaded != nil else {
                 throw MusicSourceError.staleStream(
-                    lastProblem ?? "服务器返回的不是音频文件，像是登录失效或直链过期")
+                    (lastProblem ?? "服务器返回的不是音频文件，像是登录失效或直链过期")
+                    + "。诊断：" + diagnostics.joined(separator: "；"))
             }
         }
         defer { if let downloaded { try? FileManager.default.removeItem(at: downloaded) } }
@@ -392,5 +549,40 @@ public enum AudioTranscoder {
             total -= first.1
             files.removeFirst()
         }
+    }
+}
+
+/// 取流下载的重定向策略：云盘直链常 302 到 CDN 域名，Cookie/UA/
+/// Referer 是 CDN 认的凭证，跨主机必须保留（系统默认会剥
+/// Authorization，SecureRedirectDelegate 还剥 Cookie，夸克/115
+/// 就栽在这里）。只在 https 降级 http 时剥 Authorization 防明文
+/// 泄露；Cookie 是云盘直链本身的凭证，降级也保留（不然播不了）。
+private final class StreamRedirectDelegate: NSObject, URLSessionTaskDelegate,
+    @unchecked Sendable {
+    static let shared = StreamRedirectDelegate()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let from = response.url, let to = request.url else {
+            completionHandler(nil)
+            return
+        }
+        var next = request
+        // URLSession 构造重定向请求时会丢掉自定义头，从原请求补回。
+        if let original = task.originalRequest {
+            for (key, value) in original.allHTTPHeaderFields ?? [:]
+            where next.value(forHTTPHeaderField: key) == nil {
+                next.setValue(value, forHTTPHeaderField: key)
+            }
+        }
+        if from.scheme?.lowercased() == "https",
+           to.scheme?.lowercased() == "http" {
+            next.setValue(nil, forHTTPHeaderField: "Authorization")
+            next.setValue(nil, forHTTPHeaderField: "X-Emby-Token")
+            next.setValue(nil, forHTTPHeaderField: "X-Plex-Token")
+        }
+        completionHandler(next)
     }
 }

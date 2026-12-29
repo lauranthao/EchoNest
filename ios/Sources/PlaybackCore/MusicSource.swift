@@ -244,8 +244,9 @@ public extension CloudMusicSource {
     }
 }
 
-/// 重定向安全策略：跨主机剥离 Authorization / Cookie（自定义头 URLSession
-/// 默认会带过去），https 降级到 http 直接拒绝跟随。
+/// 重定向安全策略：跨主机剥离 Authorization 类头；Cookie 保留——
+/// 云盘直链 302 到 CDN 后靠 Cookie 认人（夸克/115），剥掉就回
+/// 错误页。https 降级到 http 直接拒绝跟随。
 public final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     public static let shared = SecureRedirectDelegate()
 
@@ -262,10 +263,17 @@ public final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate, @un
             return
         }
         var next = request
+        // 重定向请求会丢自定义头，从原请求补回（Cookie/UA/Referer）。
+        if let original = task.originalRequest {
+            for (key, value) in original.allHTTPHeaderFields ?? [:]
+            where next.value(forHTTPHeaderField: key) == nil {
+                next.setValue(value, forHTTPHeaderField: key)
+            }
+        }
         if from.host?.lowercased() != to.host?.lowercased() {
             next.setValue(nil, forHTTPHeaderField: "Authorization")
-            next.setValue(nil, forHTTPHeaderField: "Cookie")
             next.setValue(nil, forHTTPHeaderField: "X-Emby-Token")
+            next.setValue(nil, forHTTPHeaderField: "X-Plex-Token")
         }
         completionHandler(next)
     }

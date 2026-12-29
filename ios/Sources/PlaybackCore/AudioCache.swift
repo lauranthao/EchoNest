@@ -71,6 +71,18 @@ public actor AudioCache {
         guard isEnabled else { return nil }
         let key = Self.cacheKey(sourceID: track.sourceID, sourceTrackID: track.sourceTrackID)
         guard let url = cachedFileURL(forKey: key) else { return nil }
+        // 毒缓存自愈：以前存进来的错误页删掉重取，不让重试一直
+        // 播同一份错误页。
+        if let handle = try? FileHandle(forReadingFrom: url) {
+            let head = (try? handle.read(upToCount: 4096)) ?? Data()
+            try? handle.close()
+            if AudioTranscoder.headProblem(head) != nil {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(
+                    at: directory.appendingPathComponent("\(key).json"))
+                return nil
+            }
+        }
         if let version {
             let markerURL = directory.appendingPathComponent("\(key).json")
             let marker = (try? Data(contentsOf: markerURL)).flatMap {
@@ -129,10 +141,19 @@ public actor AudioCache {
             try? FileManager.default.removeItem(at: temp)
             return
         }
-        // 错误页（html/json）不是音频，不缓存。
+        // 错误页不是音频，不缓存。只看 MIME 不够（有的云盘错误页
+        // 也回 audio/*），文件头嗅探为准。
         if let mime, mime.contains("text/html") || mime.contains("application/json") {
             try? FileManager.default.removeItem(at: temp)
             return
+        }
+        if let handle = try? FileHandle(forReadingFrom: temp) {
+            let head = (try? handle.read(upToCount: 4096)) ?? Data()
+            try? handle.close()
+            if AudioTranscoder.headProblem(head) != nil {
+                try? FileManager.default.removeItem(at: temp)
+                return
+            }
         }
         let ext = audioExtension(forMIMEType: mime)
             ?? Self.knownExtension(url.pathExtension)

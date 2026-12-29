@@ -87,6 +87,8 @@ public actor PlaybackCoordinator: Player {
     private var currentTrackID: String?
     private var currentToken: String?
     private var resumeAfterInterruption = false
+    /// 云盘整首下载路由的临时文件，播完/切歌/stop 时清理。
+    private var tempDownloadURL: URL?
 
     public init(sources: [any MusicSource], engine: any AudioPlaybackEngine,
                 audioCache: AudioCache? = nil) {
@@ -108,6 +110,10 @@ public actor PlaybackCoordinator: Player {
         resumeAfterInterruption = false
         stateMachine.force(.preparing(trackID: track.id))
         await engine.stop()
+        if let old = tempDownloadURL {
+            try? FileManager.default.removeItem(at: old)
+            tempDownloadURL = nil
+        }
         guard activeAttempt == attempt else { throw CancellationError() }
 
         do {
@@ -120,7 +126,7 @@ public actor PlaybackCoordinator: Player {
                 do {
                     try await attemptOnce(track, token: token,
                                           startAt: startAt, attempt: attempt,
-                                          allowCache: round == 0)
+                                          allowCache: round == 0, round: round)
                     lastError = nil
                     break
                 } catch {
@@ -188,7 +194,7 @@ public actor PlaybackCoordinator: Player {
 
     private func attemptOnce(_ track: Track, token: String,
                              startAt: Double, attempt: UUID,
-                             allowCache: Bool) async throws {
+                             allowCache: Bool, round: Int) async throws {
         // 音频缓存命中直接播本地文件，不拉流、直链过期也不受影响；
         // 本地歌本身就是文件，不重复缓存。
         let cacheSource = sources[track.sourceID]
@@ -204,6 +210,46 @@ public actor PlaybackCoordinator: Player {
         }
         guard let source = sources[track.sourceID] else {
             throw MusicSourceError.unsupportedTrack
+        }
+        // 第二遍起云盘换一条完全不同的路由：走来源自带下载
+        // （它自己的 headers/Digest 重试/重定向策略），整首落盘
+        // 播本地文件。直链+转码下载那条路若因 UA/Cookie/重定向
+        // 被云盘回错误页，这条路经常能通，反之亦然。
+        if round >= 1, let cloud = source as? CloudMusicSource {
+            let ext = (track.sourceTrackID as NSString).pathExtension
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "echonest-cloud-\(UUID().uuidString)"
+                    + (ext.isEmpty ? "" : ".\(ext)"))
+            do {
+                _ = try await cloud.downloadFile(for: track, to: temp)
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                throw error
+            }
+            guard activeAttempt == attempt else {
+                try? FileManager.default.removeItem(at: temp)
+                throw CancellationError()
+            }
+            // 下载到的若是错误页，报 staleStream 走下一遍，不播假文件。
+            if let handle = try? FileHandle(forReadingFrom: temp) {
+                let head = (try? handle.read(upToCount: 4096)) ?? Data()
+                try? handle.close()
+                if let problem = AudioTranscoder.headProblem(head) {
+                    try? FileManager.default.removeItem(at: temp)
+                    throw MusicSourceError.staleStream(
+                        problem + "（云盘整首下载路由）")
+                }
+            }
+            if let old = tempDownloadURL {
+                try? FileManager.default.removeItem(at: old)
+            }
+            tempDownloadURL = temp
+            try await engine.play(url: temp, headers: [:],
+                                  token: token, startAt: startAt)
+            guard activeAttempt == attempt else { throw CancellationError() }
+            stateMachine.force(.playing(trackID: track.id))
+            return
         }
         // 直链每次现取，不存旧地址（各家签名直链几小时就过期）。
         let url = try await source.streamURL(for: track)
@@ -279,6 +325,10 @@ public actor PlaybackCoordinator: Player {
         currentToken = nil
         resumeAfterInterruption = false
         await engine.stop()
+        if let old = tempDownloadURL {
+            try? FileManager.default.removeItem(at: old)
+            tempDownloadURL = nil
+        }
         stateMachine.force(.idle)
     }
 
