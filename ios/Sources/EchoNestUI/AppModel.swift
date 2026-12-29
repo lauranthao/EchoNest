@@ -139,7 +139,13 @@ public final class AppModel: ObservableObject {
     }
     /// 离线模式：只显示/播放本地与已下载内容。
     @Published public var offlineMode: Bool {
-        didSet { UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey) }
+        didSet {
+            UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey)
+            // 关离线立刻补拉，不等用户下拉。
+            if !offlineMode && restoreStarted {
+                Task { await autoRefreshIfNeeded() }
+            }
+        }
     }
     @Published public private(set) var isDownloading = false
     @Published public var onboardingDone: Bool {
@@ -322,6 +328,23 @@ public final class AppModel: ObservableObject {
     private var downloadWorkerTask: Task<Void, Never>?
     private var activeDownloadTask: Task<Void, Never>?
     private var refreshGeneration = 0
+    /// 自动刷新状态：并发合并、过期判断、失败退避重试。
+    /// 服务器/Apple Music 内容超过 5 分钟算过期；云盘全量扫描贵，
+    /// 索引为空立即扫，过期阈值 12 小时，切页不全量重扫。
+    private var libraryRefreshTask: Task<Void, Never>?
+    private var libraryRefreshAgain = false
+    private var libraryRefreshSourceSignature = ""
+    private var lastLibraryRefreshAt: Date?
+    private var lastLibraryAttemptAt: Date?
+    private var libraryRetryTask: Task<Void, Never>?
+    private var libraryRetryCount = 0
+    private var lastSourceRestoreAttemptAt: Date?
+    private var cloudScanTasks: [String: Task<Void, Never>] = [:]
+    private var cloudScanAgain: Set<String> = []
+    private var cloudScanRootSignatures: [String: String] = [:]
+    private var lastCloudScanAttemptAt: [String: Date] = [:]
+    private var cloudRetryTasks: [String: Task<Void, Never>] = [:]
+    private var cloudRetryCounts: [String: Int] = [:]
     private var scanGenerations: [String: Int] = [:]
     private var restoreStarted = false
     /// 添加账号 in-flight 锁（规范化 key），防连点重复添加。
@@ -588,7 +611,7 @@ public final class AppModel: ObservableObject {
 
     /// 恢复所有服务器账号并同时在线；旧版单服务器自动迁移成 primary
     /// （sourceID/凭证键不变，旧收藏/最近/队列不断，不用重填密码）。
-    private func restoreServers() async {
+    private func restoreServers(refresh: Bool = true) async {
         if serverAccounts.isEmpty,
            let url = Self.validatedServerURL(serverURLText),
            let credentials = try? await credentialStore.load(for: "primary-subsonic") {
@@ -616,7 +639,7 @@ public final class AppModel: ObservableObject {
         }
         updateServerStatus()
         await rebuildCoordinator()
-        if hasServer {
+        if refresh && hasServer {
             await refreshLibrary()
         }
     }
@@ -924,11 +947,9 @@ public final class AppModel: ObservableObject {
             }
         }
         await rebuildCoordinator()
-        // 没索引但选了目录的账号后台扫一遍，不挡启动。
-        for account in cloudAccounts where !account.selectedRoots.isEmpty
-            && Self.loadTracks(Self.cloudIndexPrefix + account.id).isEmpty {
-            Task { await scanCloudAccount(account.id) }
-        }
+        // 索引为空或已过期（12 小时/从未记录扫描时间）的账号后台扫，
+        // 不挡启动；索引新鲜不重扫。
+        autoScanStaleCloudAccounts()
     }
 
     /// 阿里 refresh_token 轮换后写回 Keychain 的回调。
@@ -1135,9 +1156,39 @@ public final class AppModel: ObservableObject {
         await scanCloudAccount(accountID)
     }
 
+    /// 扫描并发合并：同一账号同时只扫一遍，后来者等同一遍；
+    /// 扫描中途改了选定目录则扫完再补一遍，不丢新目录。
     public func scanCloudAccount(_ accountID: String) async {
+        if let task = cloudScanTasks[accountID] {
+            let roots = cloudAccounts.first { $0.id == accountID }?
+                .selectedRoots.joined(separator: "\n") ?? ""
+            if roots != cloudScanRootSignatures[accountID] {
+                cloudScanAgain.insert(accountID)
+            }
+            await task.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.cloudScanAgain.remove(accountID)
+                await self.performScanCloudAccount(accountID)
+            } while self.cloudScanAgain.contains(accountID)
+        }
+        cloudScanTasks[accountID] = task
+        await task.value
+        if cloudScanTasks[accountID] == task {
+            cloudScanTasks[accountID] = nil
+            cloudScanRootSignatures[accountID] = nil
+        }
+    }
+
+    private func performScanCloudAccount(_ accountID: String) async {
         guard let account = cloudAccounts.first(where: { $0.id == accountID }),
               let source = cloudSources[accountID] else { return }
+        cloudScanRootSignatures[accountID] =
+            account.selectedRoots.joined(separator: "\n")
+        lastCloudScanAttemptAt[accountID] = Date()
         let generation = (scanGenerations[accountID] ?? 0) + 1
         scanGenerations[accountID] = generation
         scanningAccountIDs.insert(accountID)
@@ -1155,8 +1206,12 @@ public final class AppModel: ObservableObject {
             let detail = result.failureMessages.first
                 ?? (result.truncated ? "目录太多没扫完" : "扫描被取消")
             errorMessage = "云盘扫描没完成，旧索引保留：\(detail)"
+            scheduleCloudRetryIfNeeded(accountID)
             return
         }
+        cloudRetryCounts[accountID] = 0
+        cloudRetryTasks[accountID]?.cancel()
+        cloudRetryTasks[accountID] = nil
         var seenIDs = Set<String>()
         let tracks = result.tracks.filter { seenIDs.insert($0.id).inserted }
         cloudTracks.removeAll { $0.sourceID == account.sourceID }
@@ -1228,13 +1283,160 @@ public final class AppModel: ObservableObject {
         return accounts.filter { $0.presetID != "cloud189-direct" }
     }
 
+
+    // MARK: - 自动刷新（服务器 / Apple Music / 云盘）
+
+    /// 内容为空或过期时自动补拉全部连接：启动恢复后、回前台、
+    /// 进主页/资料库/发现页都走这里，用户不用手动下拉。
+    /// 服务器/Apple Music 过期阈值 5 分钟；云盘只在索引为空或
+    /// 超过 12 小时才扫。并发调用合并成一遍。
+    public func autoRefreshIfNeeded() async {
+        guard restoreStarted, !offlineMode else { return }
+        appleMusicStatus = AppleMusicSource.authorizationText()
+        await restoreMissingSourcesIfNeeded()
+        autoScanStaleCloudAccounts()
+        guard hasServer else { return }
+        let now = Date()
+        let contentEmpty = albums.isEmpty && playlists.isEmpty
+            && artists.isEmpty && discoverSongs.isEmpty
+        let attemptAge = lastLibraryAttemptAt.map { now.timeIntervalSince($0) }
+            ?? .infinity
+        let stale = lastLibraryRefreshAt.map { now.timeIntervalSince($0) > 300 }
+            ?? true
+        // 空内容/从未成功：30 秒冷却后重试；有内容只在过期时拉。
+        let shouldRefresh = (contentEmpty || lastLibraryRefreshAt == nil)
+            ? attemptAge > 30
+            : stale
+        guard shouldRefresh else { return }
+        await refreshLibraryCoalesced(againIfSourcesChanged: false)
+    }
+
+    /// 启动时凭证没读到/授权状态变化导致来源缺失时，冷却后重试恢复，
+    /// 不用等重启 app。60 秒内最多试一次，防切页反复读钥匙串。
+    private func restoreMissingSourcesIfNeeded() async {
+        let serverMissing = serverSources.count < serverAccounts.count
+        let cloudMissing = cloudSources.count < cloudAccounts.count
+        guard serverMissing || cloudMissing else { return }
+        let now = Date()
+        if let last = lastSourceRestoreAttemptAt,
+           now.timeIntervalSince(last) < 60 { return }
+        lastSourceRestoreAttemptAt = now
+        if cloudMissing { await restoreCloudAccounts() }
+        if serverMissing { await restoreServers(refresh: false) }
+    }
+
+    /// 云盘自动扫描：选了目录、来源在线、没在扫，且索引为空或
+    /// 上次扫描超过 12 小时（或从未记录）才扫；失败后有冷却，
+    /// 不切一次页扫一次。
+    private func autoScanStaleCloudAccounts() {
+        guard !offlineMode else { return }
+        let now = Date()
+        for account in cloudAccounts
+        where !account.selectedRoots.isEmpty
+            && cloudSources[account.id] != nil
+            && cloudScanTasks[account.id] == nil
+            && !scanningAccountIDs.contains(account.id) {
+            let hasTracks = cloudTracks.contains { $0.sourceID == account.sourceID }
+            let scanAge = account.lastScanDate.map { now.timeIntervalSince($0) }
+            let stale = scanAge.map { $0 > 12 * 3600 } ?? true
+            guard !hasTracks || stale else { continue }
+            let attemptAge = lastCloudScanAttemptAt[account.id]
+                .map { now.timeIntervalSince($0) } ?? .infinity
+            // 空索引失败后 60 秒冷却（另有退避重试）；有索引的
+            // 过期重扫失败后 30 分钟内不再自动扫，旧内容照常显示。
+            guard attemptAge > (hasTracks ? 1800 : 60) else { continue }
+            Task { await scanCloudAccount(account.id) }
+        }
+    }
+
+    /// 云盘扫描失败退避重试：只在该账号还没有任何歌时自动重试
+    /// （有旧索引时等下次过期/手动重扫），最多 2 次。
+    private func scheduleCloudRetryIfNeeded(_ accountID: String) {
+        guard !offlineMode,
+              let account = cloudAccounts.first(where: { $0.id == accountID }),
+              !cloudTracks.contains(where: { $0.sourceID == account.sourceID })
+        else { return }
+        let count = cloudRetryCounts[accountID] ?? 0
+        guard count < 2 else { return }
+        cloudRetryCounts[accountID] = count + 1
+        cloudRetryTasks[accountID]?.cancel()
+        let delay: UInt64 = count == 0 ? 60 : 180
+        cloudRetryTasks[accountID] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self, !self.offlineMode else { return }
+            self.cloudRetryTasks[accountID] = nil
+            await self.scanCloudAccount(accountID)
+        }
+    }
+
+    /// 曲库刷新失败退避重试（15/45/120 秒，最多 3 次）：
+    /// 启动时网络还没就绪、Apple Music 资料库还没同步好，
+    /// 不用等用户下拉，稍后自己补上。
+    private func scheduleLibraryRetryIfNeeded(success: Bool) {
+        if success {
+            libraryRetryCount = 0
+            libraryRetryTask?.cancel()
+            libraryRetryTask = nil
+            return
+        }
+        guard !offlineMode, libraryRetryCount < 3 else { return }
+        let delays: [UInt64] = [15, 45, 120]
+        let delay = delays[libraryRetryCount]
+        libraryRetryCount += 1
+        libraryRetryTask?.cancel()
+        libraryRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self, !self.offlineMode else { return }
+            self.libraryRetryTask = nil
+            await self.refreshLibraryCoalesced(againIfSourcesChanged: false)
+        }
+    }
+
+    private var serverSourceSignature: String {
+        serverAccounts.map(\.id).sorted().joined(separator: ",")
+            + "|" + serverSources.keys.sorted().joined(separator: ",")
+    }
+
+    /// 刷新并发合并：同时只跑一遍，后来者等同一遍结果；
+    /// 手动刷新/添加账号时若来源集合已变，跑完再补一遍，
+    /// 新连接的内容不会被旧一遍吞掉。
+    private func refreshLibraryCoalesced(againIfSourcesChanged: Bool) async {
+        if let task = libraryRefreshTask {
+            if againIfSourcesChanged
+                && serverSourceSignature != libraryRefreshSourceSignature {
+                libraryRefreshAgain = true
+            }
+            await task.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.libraryRefreshAgain = false
+                self.libraryRefreshSourceSignature = self.serverSourceSignature
+                let success = await self.performRefreshLibrary()
+                self.scheduleLibraryRetryIfNeeded(success: success)
+            } while self.libraryRefreshAgain
+        }
+        libraryRefreshTask = task
+        await task.value
+        if libraryRefreshTask == task { libraryRefreshTask = nil }
+    }
+
+    /// 手动/添加账号后的强制刷新（仍与进行中的一遍合并）。
+    public func refreshLibrary() async {
+        await refreshLibraryCoalesced(againIfSourcesChanged: true)
+    }
+
     /// 所有服务器并发刷新，曲库合并；某台某类拉失败保留它旧的那份，
     /// 不被其他服务器冲掉。星标逐台并入我喜欢（带服务器身份）。
-    public func refreshLibrary() async {
+    /// 返回是否全部来源都拉成功（供自动重试判断）。
+    private func performRefreshLibrary() async -> Bool {
         let online = serverAccounts.compactMap { account in
             serverSources[account.id].map { (account, $0) }
         }
-        guard !online.isEmpty else { return }
+        guard !online.isEmpty else { return true }
+        lastLibraryAttemptAt = Date()
         refreshGeneration += 1
         let generation = refreshGeneration
         isLoadingLibrary = true
@@ -1297,7 +1499,7 @@ public final class AppModel: ObservableObject {
             return collected
         }
         // 旧刷新回来不回写（已被更新的刷新/删账号取代）。
-        guard refreshGeneration == generation, !Task.isCancelled else { return }
+        guard refreshGeneration == generation, !Task.isCancelled else { return false }
         // 按账号顺序合并，货架顺序稳定。
         func merged<T>(_ keyPath: KeyPath<Snapshot, [T]?>,
                        old: [T], sourceID: (T) -> String) -> [T] {
@@ -1389,6 +1591,11 @@ public final class AppModel: ObservableObject {
             favorites = mergedFavorites
             Self.saveTracks(favorites, Self.favoritesKey)
         }
+        // 至少一台拉成功就算刷新过（过期判断用）；全成功才停重试。
+        if failures.count < online.count {
+            lastLibraryRefreshAt = Date()
+        }
+        return failures.isEmpty
     }
 
     /// 已污染收藏迁移清理：来源账号已不存在的收藏/最近（旧版删账号保留

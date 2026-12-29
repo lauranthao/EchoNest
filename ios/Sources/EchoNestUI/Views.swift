@@ -184,6 +184,7 @@ public struct RootView: View {
     @State private var showOnboarding = false
     @AppStorage("echonest.theme") private var theme = "system"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var playerNamespace
     public init() {}
 
@@ -265,8 +266,21 @@ public struct RootView: View {
                 return
             }
             await model.restore()
+            // 启动恢复后补拉：启动那一遍失败/云盘索引过期不用等下拉。
+            await model.autoRefreshIfNeeded()
             if !model.onboardingDone && !model.hasServer && model.localTracks.isEmpty {
                 showOnboarding = true
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // 回前台自动补拉（空/过期才拉，内部合并并发）。
+            if phase == .active {
+                Task { await model.autoRefreshIfNeeded() }
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab != .search {
+                Task { await model.autoRefreshIfNeeded() }
             }
         }
     }
@@ -1551,6 +1565,7 @@ struct HomeView: View {
                      : EchoSpace.miniPlayerBottomMargin)
         }
         .refreshable { await model.refreshLibrary() }
+        .task { await model.autoRefreshIfNeeded() }
         .localImportPicker(isPresented: $importing) { urls in
             Task { await model.importLocal(urls) }
         }
@@ -1741,7 +1756,7 @@ struct DiscoverView: View {
                 if pool.isEmpty && stations.isEmpty {
                     EmptyState(icon: "square.grid.2x2", title: "还没有可发现的",
                                message: model.hasServer
-                                   ? "下拉刷新，或往服务器里加些歌"
+                                   ? "正在自动刷新连接，稍等一下；也可以往服务器里加些歌"
                                    : "连接服务器或导入本地歌曲后这里会有随机播放和电台")
                         .frame(maxWidth: .infinity).padding(.top, 40)
                 }
@@ -1751,6 +1766,7 @@ struct DiscoverView: View {
                      : EchoSpace.miniPlayerBottomMargin)
         }
         .refreshable { await model.refreshLibrary() }
+        .task { await model.autoRefreshIfNeeded() }
     }
 
     private func smartShuffleCard(_ layout: EchoAdaptiveLayout, pool: [Track]) -> some View {
@@ -1928,6 +1944,7 @@ struct LibraryView: View {
             CreatePlaylistSheet(model: model)
         }
         .refreshable { await model.refreshLibrary() }
+        .task { await model.autoRefreshIfNeeded() }
     }
 
     private func libraryScroll(_ layout: EchoAdaptiveLayout) -> some View {
@@ -2757,6 +2774,7 @@ struct CloudTracksView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         SongsListView(model: model, tracks: model.cloudTracks, title: "云盘歌曲")
+            .task { await model.autoRefreshIfNeeded() }
     }
 }
 
@@ -4635,10 +4653,11 @@ struct ServerLibraryView: View {
         .overlay {
             if albums.isEmpty && playlists.isEmpty && artists.isEmpty && songs.isEmpty {
                 EmptyState(icon: "server.rack", title: "这台服务器还没拉到内容",
-                           message: "下拉刷新，或检查这台服务器连通性")
+                           message: "正在自动刷新，稍等一下；一直没有就检查这台服务器连通性")
             }
         }
         .refreshable { await model.refreshLibrary() }
+        .task { await model.autoRefreshIfNeeded() }
     }
 }
 
