@@ -111,25 +111,36 @@ struct AboutView: View {
             .flatMap { $0.isEmpty ? nil : $0 } ?? "未知"
     }
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 6) {
-                    AppLogoView(size: 88)
-                    Text("EchoNest").font(.title2.bold())
-                    Text("版本 \(Self.currentVersion) build \(Self.currentBuild)")
-                        .font(.footnote).foregroundStyle(.secondary)
+                VStack(spacing: 8) {
+                    AppLogoView(size: 92)
+                        .shadow(color: EchoTheme.shadow(scheme), radius: 14, y: 6)
+                    Text("EchoNest").font(.echoRoundedTitle)
+                    Text("v\(Self.currentVersion) (\(Self.currentBuild))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
                     Text("发行人 HAo Studio")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 10)
             }
             Section("链接") {
-                Link("官网", destination: URL(string: "https://lauranthao.github.io/EchoNest/")!)
-                Link("开源地址 GitHub", destination: URL(string: "https://github.com/lauranthao/EchoNest")!)
-                Link("反馈问题 Issue", destination: URL(string: "https://github.com/lauranthao/EchoNest/issues")!)
-                Link("更新日志 Releases", destination: URL(string: "https://github.com/lauranthao/EchoNest/releases")!)
+                linkRow("官网", icon: "globe",
+                        url: "https://lauranthao.github.io/EchoNest/")
+                linkRow("开源地址 GitHub", icon: "chevron.left.forwardslash.chevron.right",
+                        url: "https://github.com/lauranthao/EchoNest")
+                linkRow("反馈问题 Issue", icon: "exclamationmark.bubble",
+                        url: "https://github.com/lauranthao/EchoNest/issues")
+                linkRow("更新日志 Releases", icon: "sparkles",
+                        url: "https://github.com/lauranthao/EchoNest/releases")
             }
             Section("鸣谢") {
                 Text("感谢开源社区与公开协议：Subsonic / OpenSubsonic、WebDAV，以及 Navidrome、Jellyfin、Nextcloud 等项目提供的服务器与协议文档。EchoNest 与上述项目无隶属关系。")
@@ -147,8 +158,37 @@ struct AboutView: View {
                     .font(.footnote)
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("关于")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 链接行：彩色图标块 + 标题 + 系统外链箭头。
+    private func linkRow(_ title: String, icon: String, url: String) -> some View {
+        HStack(spacing: EchoSpace.m) {
+            EchoGlyphTile(systemName: icon, tint: linkTint(icon))
+            if let url = URL(string: url) {
+                Link(title, destination: url)
+                    .foregroundStyle(.primary)
+            } else {
+                Text(title)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func linkTint(_ icon: String) -> Color {
+        switch icon {
+        case "globe": return Color(red: 0.20, green: 0.56, blue: 0.92)
+        case "exclamationmark.bubble": return Color(red: 0.97, green: 0.64, blue: 0.16)
+        case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
+        default: return Color(red: 0.25, green: 0.28, blue: 0.34)
+        }
     }
 }
 #endif

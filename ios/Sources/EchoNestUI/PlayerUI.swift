@@ -51,15 +51,34 @@ struct MiniPlayerBar: View {
         } else {
             bar
                 .background {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .fill(reduceTransparency
-                              ? AnyShapeStyle(Color(.systemBackground))
-                              : AnyShapeStyle(.ultraThinMaterial))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(reduceTransparency
+                                  ? AnyShapeStyle(Color(.systemBackground))
+                                  : AnyShapeStyle(.ultraThinMaterial))
+                        // 主题色从左上角轻轻晕开，跟播放页背景呼应。
+                        if !reduceTransparency {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(LinearGradient(
+                                    colors: [Color.accentColor.opacity(0.16),
+                                             Color.accentColor.opacity(0.03),
+                                             .clear],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing))
+                        }
+                    }
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.09),
                                       lineWidth: 0.5)
+                }
+                .overlay(alignment: .bottom) {
+                    if !inline {
+                        MiniProgressLine(clock: model.clock)
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 1)
+                    }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 18, y: 6)
                 .padding(.horizontal, 12)
@@ -73,9 +92,11 @@ struct MiniPlayerBar: View {
                     // 暂停时封面缩到 0.86（和播放页封面一致），
                     // 框尺寸不变，条不跳。
                     CoverView(model: model, track: track,
-                              cornerRadius: EchoRadius.row)
-                        .frame(width: inline ? 30 : 36,
-                               height: inline ? 30 : 36)
+                              cornerRadius: inline ? 8 : EchoRadius.row)
+                        .frame(width: inline ? 30 : 38,
+                               height: inline ? 30 : 38)
+                        .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
+                                radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading
                                      ? 1 : 0.86)
                         .animation(reduceMotion ? nil
@@ -164,13 +185,19 @@ struct MiniPlayerBar: View {
                     if isLoading {
                         ProgressView().progressViewStyle(.circular)
                             .controlSize(.small)
+                            .tint(inline ? Color.accentColor : Color.white)
                     } else {
                         Image(systemName: model.isPlaying
                               ? "pause.fill" : "play.fill")
-                            .font(.headline)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(inline ? Color.accentColor : Color.white)
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
+                .frame(width: 36, height: 36)
+                .background(inline ? AnyShapeStyle(Color.clear)
+                                   : AnyShapeStyle(Color.accentColor),
+                            in: Circle())
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(EchoMiniControlButtonStyle())
@@ -242,6 +269,34 @@ private struct EchoMiniControlButtonStyle: ButtonStyle {
 /// expanded 展开（上一首+播放+下一首）；placement 暂时为空时
 /// 沿用上次形态，不闪。
 @available(iOS 26.0, *)
+/// 迷你条底边的播放进度发丝线。只让这一小块观察时钟，
+/// 秒级刷新不会带动整条迷你栏重算。
+@MainActor
+private struct MiniProgressLine: View {
+    @ObservedObject var clock: PlaybackClock
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = clock.duration > 0
+                ? min(max(clock.position / clock.duration, 0), 1) : 0
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule()
+                    .fill(LinearGradient(colors: [Color.accentColor,
+                                                  Color.accentColor.opacity(0.65)],
+                                         startPoint: .leading,
+                                         endPoint: .trailing))
+                    .frame(width: fraction > 0
+                           ? max(width * CGFloat(fraction), 4) : 0)
+            }
+        }
+        .frame(height: 3)
+        .animation(.linear(duration: 0.35), value: clock.position)
+        .accessibilityHidden(true)
+    }
+}
+
 struct MiniAccessoryContent: View {
     @ObservedObject var model: AppModel
     let track: Track
@@ -312,7 +367,7 @@ private struct EchoTransportButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
             .background {
                 Circle()
-                    .fill(.white.opacity(configuration.isPressed ? 0.1 : 0))
+                    .fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
                     .frame(width: diameter, height: diameter)
                     .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             }
@@ -369,15 +424,21 @@ struct EchoSlider: View {
             let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
             let filled = geo.size.width * CGFloat(clamped)
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.25))
+                Capsule().fill(.white.opacity(0.28))
                     .frame(height: trackHeight)
-                Capsule().fill(.white)
+                Capsule().fill(LinearGradient(
+                    colors: [.white, .white.opacity(0.86)],
+                    startPoint: .leading, endPoint: .trailing))
                     .frame(width: filled, height: trackHeight)
                     .opacity(clamped > 0 ? 1 : 0)
                 Circle().fill(.white)
-                    .frame(width: 13, height: 13)
-                    .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                    .offset(x: filled - 6.5)
+                    .frame(width: 14, height: 14)
+                    .overlay {
+                        Circle().strokeBorder(Color.accentColor.opacity(0.55),
+                                              lineWidth: 1.5)
+                    }
+                    .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
+                    .offset(x: filled - 7)
                     .opacity(dragging ? 1 : 0)
                     .animation(.spring(response: 0.24, dampingFraction: 0.72),
                                value: dragging)
@@ -1013,8 +1074,16 @@ public struct PlayerView: View {
                     .init(color: backgroundColors[3], location: 1)
                 ],
                 startPoint: .topLeading, endPoint: .bottomTrailing)
+            // 封面同色系在顶部中央再打一团柔光，像舞台追光。
+            RadialGradient(
+                colors: [.white.opacity(0.10), .clear],
+                center: .top, startRadius: 0, endRadius: 420)
             LinearGradient(
-                colors: [.black.opacity(0.22), .black.opacity(0.42)],
+                stops: [
+                    .init(color: .black.opacity(0.12), location: 0),
+                    .init(color: .black.opacity(0.34), location: 0.52),
+                    .init(color: .black.opacity(0.52), location: 1)
+                ],
                 startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
@@ -1714,8 +1783,8 @@ public struct PlayerView: View {
                 // 左端已切到剩余时间时右端改显总时长，不再两边重复同一个数。
                 Text(showsRemainingTime ? clock(model.duration) : "−" + clock(model.duration - value))
             }
-            .font(.footnote.monospacedDigit())
-            .foregroundStyle(.white.opacity(0.55))
+            .font(.footnote.weight(.medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.72))
         }
         .frame(height: metrics.progressHeight)
         .accessibilityElement(children: .contain)

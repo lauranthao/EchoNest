@@ -138,6 +138,7 @@ struct LocalTrackEditView: View {
                     }
                 }
             }
+            .echoFormBackdrop()
             .navigationTitle("编辑歌曲")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

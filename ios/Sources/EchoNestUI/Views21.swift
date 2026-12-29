@@ -36,6 +36,7 @@ struct EQSettingsView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("均衡器").navigationBarTitleDisplayMode(.inline)
     }
     private func bandLabel(_ band: Int) -> String {
@@ -66,6 +67,7 @@ struct SleepTimerView: View {
                 Button("关闭定时", role: .destructive) { model.setSleepTimer(minutes: nil) }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("睡眠定时").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -73,6 +75,32 @@ struct SleepTimerView: View {
 struct StatsView: View {
     @ObservedObject var model: AppModel
     @State private var period: StatsPeriod = .week
+
+    /// 总览统计块：彩色图标 + 圆体数字 + 说明文字。
+    private func statTile(_ icon: String, _ tint: Color,
+                          _ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            EchoGlyphTile(systemName: icon, tint: tint, side: 26)
+            Text(value)
+                .font(.system(.title3, design: .rounded, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(EchoTheme.surface,
+                    in: RoundedRectangle(cornerRadius: EchoTheme.radiusTile,
+                                         style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: EchoTheme.radiusTile, style: .continuous)
+                .strokeBorder(EchoTheme.hairline, lineWidth: 0.6)
+        }
+        .accessibilityElement(children: .combine)
+    }
 
     var body: some View {
         let store = model.statsStore
@@ -93,11 +121,24 @@ struct StatsView: View {
                 }
             } else {
                 Section("总览") {
-                    LabeledContent("听歌时长", value: durationText(summary.listenedSeconds))
-                    LabeledContent("播放次数", value: "\(summary.playCount) 次")
-                    LabeledContent("听过的歌", value: "\(summary.distinctTracks) 首")
-                    LabeledContent("听过的歌手", value: "\(summary.distinctArtists) 位")
-                    LabeledContent("听歌天数", value: "\(summary.activeDays) 天")
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                        GridItem(.flexible(), spacing: 10)],
+                              spacing: 10) {
+                        statTile("clock.fill", Color(red: 0.20, green: 0.56, blue: 0.92),
+                                 durationText(summary.listenedSeconds), "听歌时长")
+                        statTile("play.circle.fill", Color(red: 0.95, green: 0.36, blue: 0.36),
+                                 "\(summary.playCount) 次", "播放次数")
+                        statTile("music.note", Color(red: 0.66, green: 0.36, blue: 0.90),
+                                 "\(summary.distinctTracks) 首", "听过的歌")
+                        statTile("person.2.fill", Color(red: 0.22, green: 0.72, blue: 0.46),
+                                 "\(summary.distinctArtists) 位", "听过的歌手")
+                        statTile("calendar", Color(red: 0.97, green: 0.64, blue: 0.16),
+                                 "\(summary.activeDays) 天", "听歌天数")
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16,
+                                              bottom: 4, trailing: 16))
                 }
                 Section(summary.bucketsAreMonthly ? "逐月" : "逐日") {
                     ForEach(summary.buckets) { bucket in
@@ -171,6 +212,7 @@ struct StatsView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("听歌报告").navigationBarTitleDisplayMode(.inline)
         .id(model.statsRevision)
     }
@@ -196,6 +238,7 @@ struct FolderBrowseView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         List { folderRows(model.localFolderTree, depth: 0) }
+            .echoFormBackdrop()
             .navigationTitle("文件夹").navigationBarTitleDisplayMode(.inline)
             .overlay {
                 if model.localTracks.isEmpty {
@@ -273,6 +316,7 @@ struct BatchEditView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("批量编辑标签").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -328,6 +372,7 @@ struct DownloadsManageView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("离线下载").navigationBarTitleDisplayMode(.inline)
         .task(id: model.downloadedTracks.map(\.id).joined(separator: "|")) {
             downloadedBytes = model.downloadedBytes
@@ -353,6 +398,7 @@ struct BackupM3UView: View {
                 Button("导入备份恢复") { importing = true }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("导入导出与备份").navigationBarTitleDisplayMode(.inline)
         .fileExporter(isPresented: $exportingM3U,
                       document: TextDocument(text: model.exportM3U(tracks: model.favorites)),
@@ -455,6 +501,7 @@ struct WiFiTransferView: View {
                 starting = false
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("Wi-Fi 传歌").navigationBarTitleDisplayMode(.inline)
         .onDisappear {
             startAttempt += 1
@@ -635,6 +682,7 @@ struct MatchSongView: View {
                 }
             }
         }
+        .echoFormBackdrop()
         .navigationTitle("匹配歌曲").navigationBarTitleDisplayMode(.inline)
         .task { if candidates.isEmpty { search() } }
     }
@@ -686,6 +734,7 @@ struct OnlineMetadataView: View {
             Form {
                 Text("先播放一首歌，再来匹配。").foregroundStyle(.secondary)
             }
+            .echoFormBackdrop()
             .navigationTitle("匹配歌曲").navigationBarTitleDisplayMode(.inline)
         }
     }
