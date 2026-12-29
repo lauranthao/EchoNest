@@ -55,6 +55,34 @@ public struct EQSettings: Codable, Equatable, Sendable {
         return next
     }
 
+    /// 开关均衡器，返回新设置。开启时若预设名仍是「关闭」，
+    /// 改标「自定义」并保留当前增益，避免出现「已启用却显示关闭」。
+    public func settingEnabled(_ enabled: Bool) -> EQSettings {
+        var next = self
+        next.enabled = enabled
+        if enabled, next.presetName == EQSettings.off.presetName {
+            next.presetName = EQSettings.customName
+        }
+        return next
+    }
+
+    /// 设置页 Picker 选择预设/自定义，返回新设置。
+    /// - 内置预设（含「关闭」）：换成该预设的增益与开关状态
+    ///   （「关闭」= 停用并归零，之前点「关闭」却保留 enabled 是死路）；
+    /// - 「自定义」：保留当前增益，只改预设名，不再是选了就弹回去的死选项；
+    /// - 未知名字：原样返回。
+    public func selectingPreset(named name: String) -> EQSettings {
+        if name == EQSettings.customName {
+            var next = self
+            next.presetName = EQSettings.customName
+            return next
+        }
+        if let preset = EQSettings.preset(named: name) {
+            return preset
+        }
+        return self
+    }
+
     static func clamped(_ gain: Double) -> Double {
         guard gain.isFinite else { return 0 }
         return min(max(gain, gainRange.lowerBound), gainRange.upperBound)
