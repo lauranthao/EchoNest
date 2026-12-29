@@ -344,6 +344,8 @@ public actor WebDAVMusicSource: CloudMusicSource {
         while true {
             var digestRetried = false
             while true {
+                // 已取消（如用户离开页面、切了账号）：别再发下一次请求/重试。
+                try Task.checkCancellation()
                 var req = URLRequest(url: url)
                 req.httpMethod = method
                 req.timeoutInterval = 20
@@ -354,7 +356,15 @@ public actor WebDAVMusicSource: CloudMusicSource {
                     req.setValue(auth, forHTTPHeaderField: "Authorization")
                 }
                 req.httpBody = body
-                let (data, response) = try await session.data(for: req)
+                let data: Data
+                let response: URLResponse
+                do {
+                    (data, response) = try await session.data(for: req)
+                } catch let error as URLError where error.code == .cancelled {
+                    // URLSession 把任务取消包成 URLError(.cancelled)，
+                    // 统一成 CancellationError，上层才不会把它当网络失败弹错。
+                    throw CancellationError()
+                }
                 guard let http = response as? HTTPURLResponse else {
                     throw MusicSourceError.serverUnavailable
                 }
