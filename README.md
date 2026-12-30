@@ -1,17 +1,18 @@
 <p align="center">
-  <img src="docs/logo.png" alt="EchoNest 回声巢" width="112">
+  <img src="docs/logo.png" alt="EchoNest 回声巢" width="96">
 </p>
 
 <h1 align="center">EchoNest（回声巢）</h1>
 
 <p align="center">
-  iOS 音乐播放器。本地文件、自己的音乐服务器和云盘，可以放在一起听。<br>
-  没有账号，没有订阅，不做跟踪，也不提供在线曲库。
+  <strong>本地文件、自己的音乐服务器和云盘，放在一起听。</strong><br>
+  iOS 音乐播放器。没有账号，没有订阅，不做跟踪，也不提供在线曲库。
 </p>
 
 <p align="center">
   <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="版本 0.1.0 build103" src="https://img.shields.io/badge/version-0.1.0%20build103-111827?style=flat-square"></a>
   <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="iOS 18+" src="https://img.shields.io/badge/iOS-18%2B-6b7280?style=flat-square"></a>
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-native-6b7280?style=flat-square">
   <a href="LICENSE"><img alt="许可证 MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-6b7280?style=flat-square"></a>
 </p>
 
@@ -21,6 +22,14 @@
   <a href="https://lauranthao.github.io/EchoNest/">官网</a>
   &nbsp;·&nbsp;
   <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="发现" width="230">
+  &nbsp;
+  <img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="主页" width="260">
+  &nbsp;
+  <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="沉浸歌词" width="230">
 </p>
 
 <p align="center">
