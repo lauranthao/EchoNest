@@ -1,17 +1,18 @@
 <p align="center">
-  <img src="docs/logo.png" alt="EchoNest" width="112">
+  <img src="docs/logo.png" alt="EchoNest" width="96">
 </p>
 
 <h1 align="center">EchoNest</h1>
 
 <p align="center">
-  A music player for iOS. Local files, your own music servers, and your cloud drives, in one place.<br>
-  No account. No subscription. No tracking. No built-in online catalog.
+  <strong>Local files, your own music servers, and your cloud drives, in one place.</strong><br>
+  A music player for iOS. No account. No subscription. No tracking. No built-in online catalog.
 </p>
 
 <p align="center">
   <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="Version 0.1.0 build103" src="https://img.shields.io/badge/version-0.1.0%20build103-111827?style=flat-square"></a>
   <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="iOS 18+" src="https://img.shields.io/badge/iOS-18%2B-6b7280?style=flat-square"></a>
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-native-6b7280?style=flat-square">
   <a href="LICENSE"><img alt="License MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-6b7280?style=flat-square"></a>
 </p>
 
@@ -21,6 +22,14 @@
   <a href="https://lauranthao.github.io/EchoNest/en/">Website</a>
   &nbsp;·&nbsp;
   <a href="README.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="Discover" width="230">
+  &nbsp;
+  <img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="Home" width="260">
+  &nbsp;
+  <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="Immersive lyrics" width="230">
 </p>
 
 <p align="center">
