@@ -180,7 +180,7 @@ struct EchoSleepRemainingBadge: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
+                    .background(EchoTheme.accent, in: Capsule())
                     .overlay {
                         Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
                     }

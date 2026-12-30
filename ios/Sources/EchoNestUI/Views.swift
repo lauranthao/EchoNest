@@ -231,7 +231,7 @@ public struct RootView: View {
                                     .padding(.vertical, 8).padding(.horizontal, 10)
                                     .font(.body.weight(selectedTab == item.0 ? .semibold : .regular))
                                     .background(selectedTab == item.0
-                                                ? Color.accentColor.opacity(0.15) : .clear,
+                                                ? EchoTheme.accent.opacity(0.15) : .clear,
                                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -1349,13 +1349,13 @@ struct TrackCard: View {
                 CoverView(model: model, track: track)
                     .frame(width: side, height: side)
                     .shadow(color: isCurrent
-                            ? Color.accentColor.opacity(0.35)
+                            ? EchoTheme.accent.opacity(0.35)
                             : Color.black.opacity(0.18),
                             radius: 12, x: 0, y: 6)
                     .overlay {
                         if isCurrent {
                             RoundedRectangle(cornerRadius: EchoRadius.row, style: .continuous)
-                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .strokeBorder(EchoTheme.accent, lineWidth: 2)
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
@@ -1368,7 +1368,7 @@ struct TrackCard: View {
                     }
                 Text(track.title)
                     .font(.echoCardTitle).lineLimit(1)
-                    .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                    .foregroundStyle(isCurrent ? EchoTheme.accent : .primary)
                 Text("\(track.artist) · \(model.rowQualityText(for: track))")
                     .font(.caption)
                     .foregroundStyle(.secondary).lineLimit(1)
@@ -1398,7 +1398,7 @@ struct NowPlayingBars: View {
         HStack(alignment: .bottom, spacing: 2) {
             ForEach(0..<3, id: \.self) { index in
                 Capsule()
-                    .fill(Color.accentColor)
+                    .fill(EchoTheme.accent)
                     .frame(width: 3, height: barHeight(index))
             }
         }
@@ -1459,7 +1459,7 @@ struct TrackRow: View {
                                     RoundedRectangle(
                                         cornerRadius: detailStyle ? 8 : EchoRadius.row,
                                         style: .continuous)
-                                        .strokeBorder(Color.accentColor.opacity(0.9),
+                                        .strokeBorder(EchoTheme.accent.opacity(0.9),
                                                       lineWidth: 1.5)
                                 }
                             }
@@ -1490,7 +1490,7 @@ struct TrackRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title).lineLimit(1)
                             .font(detailStyle || isCurrent ? .body.weight(.semibold) : .body)
-                            .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                            .foregroundStyle(isCurrent ? EchoTheme.accent : .primary)
                         if !secondaryText.isEmpty {
                             Text(secondaryText).lineLimit(1)
                                 .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
@@ -1904,10 +1904,10 @@ struct EmptyState: View {
             // 主题色柔光圆徽 + 叠层圆环，比单个灰色大图标更精致。
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(scheme == .dark ? 0.22 : 0.12))
+                    .fill(EchoTheme.accent.opacity(scheme == .dark ? 0.22 : 0.12))
                     .frame(width: 88, height: 88)
                 Circle()
-                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+                    .strokeBorder(EchoTheme.accent.opacity(0.22), lineWidth: 1)
                     .frame(width: 88, height: 88)
                 Circle()
                     .fill(EchoTheme.surface)
@@ -1915,7 +1915,7 @@ struct EmptyState: View {
                     .shadow(color: EchoTheme.shadow(scheme), radius: 8, y: 3)
                 Image(systemName: icon)
                     .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(EchoTheme.accent)
                     .symbolRenderingMode(.hierarchical)
             }
             .accessibilityHidden(true)
@@ -2171,10 +2171,10 @@ struct HomeView: View {
             Spacer(minLength: EchoSpace.s)
             Button("重试") { Task { await model.refreshLibrary() } }
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(EchoTheme.accent)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
-                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                .background(EchoTheme.accent.opacity(0.12), in: Capsule())
         }
         .echoCard(radius: 18, padding: EchoSpace.m)
         .padding(.horizontal, EchoSpace.l)
@@ -2184,10 +2184,10 @@ struct HomeView: View {
         VStack(spacing: EchoSpace.l) {
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(0.14))
+                    .fill(EchoTheme.accent.opacity(0.14))
                     .frame(width: 116, height: 116)
                 Circle()
-                    .strokeBorder(Color.accentColor.opacity(0.20), lineWidth: 1)
+                    .strokeBorder(EchoTheme.accent.opacity(0.20), lineWidth: 1)
                     .frame(width: 116, height: 116)
                 AppLogoView(size: 76)
                     .shadow(color: EchoTheme.shadow(scheme), radius: 12, y: 6)
@@ -2643,7 +2643,7 @@ struct LibraryView: View {
         case .favorites: return Color(red: 0.97, green: 0.64, blue: 0.16)
         case .downloads: return Color(red: 0.22, green: 0.72, blue: 0.46)
         case .localTracks: return Color(red: 0.42, green: 0.50, blue: 0.62)
-        default: return .accentColor
+        default: return EchoTheme.accent
         }
     }
 
@@ -2804,10 +2804,10 @@ struct LibraryView: View {
                 Button { importing = true } label: {
                     Label("导入", systemImage: "plus")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(EchoTheme.accent)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .background(EchoTheme.accent.opacity(0.12), in: Capsule())
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -4014,9 +4014,9 @@ struct DetailSectionHeader<Destination: View>: View {
             if showsChevron {
                 Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.bold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(EchoTheme.accent)
                     .frame(width: 22, height: 22)
-                    .background(Color.accentColor.opacity(0.12), in: Circle())
+                    .background(EchoTheme.accent.opacity(0.12), in: Circle())
             }
             Spacer(minLength: 0)
         }
@@ -5152,7 +5152,7 @@ struct AlbumDetailView: View {
             } label: {
                 Text(album.artist)
                     .font(.title3.weight(.medium))
-                    .foregroundStyle(Color.accentColor).lineLimit(1)
+                    .foregroundStyle(EchoTheme.accent).lineLimit(1)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -5519,7 +5519,7 @@ struct PlaylistDetailView: View {
                    actionsTopPadding: sidebar ? 24 : 16) {
             PlaylistCoverView(model: model, playlist: current, cornerRadius: 12)
         } subtitle: {
-            Text(sourceName).font(.title3.weight(.medium)).foregroundStyle(Color.accentColor).lineLimit(1)
+            Text(sourceName).font(.title3.weight(.medium)).foregroundStyle(EchoTheme.accent).lineLimit(1)
         } actions: {
             DetailActionRow(
                 leadingIcon: "arrow.down.circle",
@@ -5792,7 +5792,7 @@ struct AddSongsToPlaylistSheet: View {
                             Image(systemName: selected.contains(track.id)
                                   ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(selected.contains(track.id)
-                                                 ? Color.accentColor : Color.secondary)
+                                                 ? EchoTheme.accent : Color.secondary)
                             CoverView(model: model, track: track)
                                 .frame(width: 44, height: 44)
                             VStack(alignment: .leading, spacing: 2) {
@@ -6260,14 +6260,14 @@ struct SearchView: View {
                     Section {
                         VStack(spacing: EchoSpace.m) {
                             ZStack {
-                                Circle().fill(Color.accentColor.opacity(0.12))
+                                Circle().fill(EchoTheme.accent.opacity(0.12))
                                     .frame(width: 72, height: 72)
-                                Circle().strokeBorder(Color.accentColor.opacity(0.22),
+                                Circle().strokeBorder(EchoTheme.accent.opacity(0.22),
                                                       lineWidth: 1)
                                     .frame(width: 72, height: 72)
                                 Image(systemName: "magnifyingglass")
                                     .font(.title2.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
+                                    .foregroundStyle(EchoTheme.accent)
                             }
                             .accessibilityHidden(true)
                             Text(model.searchErrorMessage ?? "没搜到「\(trimmed)」")
@@ -6333,7 +6333,7 @@ struct SearchView: View {
                             .frame(height: 44)
                             .background {
                                 Capsule()
-                                    .fill(scope == item ? Color.accentColor
+                                    .fill(scope == item ? EchoTheme.accent
                                           : Color.primary.opacity(0.06))
                                     .frame(height: 34)
                             }
@@ -6613,7 +6613,7 @@ struct SettingsView: View {
                 Section {
                     HStack(spacing: EchoSpace.l) {
                         AppLogoView(size: 60)
-                            .shadow(color: Color.accentColor.opacity(0.28), radius: 12, y: 5)
+                            .shadow(color: EchoTheme.accent.opacity(0.28), radius: 12, y: 5)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("EchoNest").font(.echoRoundedTitle)
                             Text("属于自己的音乐库")
@@ -6808,7 +6808,7 @@ struct SettingsView: View {
         case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
         case "wifi": return Color(red: 0.20, green: 0.56, blue: 0.92)
         case "internaldrive": return Color(red: 0.50, green: 0.55, blue: 0.62)
-        default: return .accentColor
+        default: return EchoTheme.accent
         }
     }
 

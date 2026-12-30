@@ -94,9 +94,9 @@ struct EchoVinylCover: View {
                     .trim(from: 0, to: max(0.001, progress))
                     .stroke(
                         AngularGradient(
-                            colors: [Color.accentColor,
+                            colors: [EchoTheme.accent,
                                      .white.opacity(0.85),
-                                     Color.accentColor],
+                                     EchoTheme.accent],
                             center: .center),
                         style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
@@ -323,20 +323,20 @@ struct EchoStyleBackdrop: View {
                 Rectangle()
                     .fill(LinearGradient(
                         colors: [.clear,
-                                 Color.accentColor.opacity(0.18),
+                                 EchoTheme.accent.opacity(0.18),
                                  .clear],
                         startPoint: .leading, endPoint: .trailing))
                     .frame(height: 1)
 
             case .immersive:
                 RadialGradient(
-                    colors: [(colors.first ?? Color.accentColor)
+                    colors: [(colors.first ?? EchoTheme.accent)
                                 .opacity(isPlaying ? 0.55 : 0.32),
                              .clear],
                     center: .top, startRadius: 20,
                     endRadius: isPlaying ? 540 : 460)
                 RadialGradient(
-                    colors: [Color.accentColor
+                    colors: [EchoTheme.accent
                                 .opacity(isPlaying ? 0.22 : 0.12),
                              .clear],
                     center: .bottomTrailing, startRadius: 0,
@@ -362,7 +362,7 @@ private struct EchoVinylProgressBand: View {
         GeometryReader { geo in
             Rectangle()
                 .fill(LinearGradient(
-                    colors: [Color.accentColor,
+                    colors: [EchoTheme.accent,
                              .white.opacity(0.75)],
                     startPoint: .leading, endPoint: .trailing))
                 .frame(width: max(0, geo.size.width) * CGFloat(progress),
@@ -378,7 +378,7 @@ private struct EchoVinylProgressBand: View {
 /// 随播放跳动的主题色频谱条：暂停即落回静止高度。
 struct EchoStyleSpectrum: View {
     let isPlaying: Bool
-    var tint: Color = .accentColor
+    var tint: Color = EchoTheme.accent
     var count: Int = 5
     private let factors: [CGFloat] = [0.55, 0.95, 0.65, 1.0, 0.45, 0.8]
 
@@ -442,7 +442,7 @@ struct EchoPlayerStylePreview: View {
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
-                .background(Color.accentColor, in: Circle())
+                .background(EchoTheme.accent, in: Circle())
             if style != .minimal {
                 Image(systemName: "forward.fill")
                     .font(.caption.weight(.semibold))

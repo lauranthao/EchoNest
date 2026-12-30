@@ -66,8 +66,8 @@ struct MiniPlayerBar: View {
                         if !reduceTransparency {
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
                                 .fill(LinearGradient(
-                                    colors: [Color.accentColor.opacity(0.16),
-                                             Color.accentColor.opacity(0.03),
+                                    colors: [EchoTheme.accent.opacity(0.16),
+                                             EchoTheme.accent.opacity(0.03),
                                              .clear],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing))
@@ -215,22 +215,22 @@ struct MiniPlayerBar: View {
                     if isLoading {
                         ProgressView().progressViewStyle(.circular)
                             .controlSize(.small)
-                            .tint(inline ? Color.accentColor : Color.white)
+                            .tint(inline ? EchoTheme.accent : Color.white)
                     } else {
                         Image(systemName: model.isPlaying
                               ? "pause.fill" : "play.fill")
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(inline ? Color.accentColor : Color.white)
+                            .foregroundStyle(inline ? EchoTheme.accent : Color.white)
                             .contentTransition(.symbolEffect(.replace))
                     }
                 }
                 .frame(width: 36, height: 36)
                 .background(inline ? AnyShapeStyle(Color.clear)
-                                   : AnyShapeStyle(Color.accentColor),
+                                   : AnyShapeStyle(EchoTheme.accent),
                             in: Circle())
                 // 播放中给迷你条播放键一层强调色柔光，和播放页光环呼应。
                 .shadow(color: !inline && model.isPlaying
-                        ? Color.accentColor.opacity(0.55) : .clear,
+                        ? EchoTheme.accent.opacity(0.55) : .clear,
                         radius: 10, y: 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
                            value: model.isPlaying)
@@ -319,8 +319,8 @@ private struct MiniProgressLine: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.08))
                 Capsule()
-                    .fill(LinearGradient(colors: [Color.accentColor,
-                                                  Color.accentColor.opacity(0.65)],
+                    .fill(LinearGradient(colors: [EchoTheme.accent,
+                                                  EchoTheme.accent.opacity(0.65)],
                                          startPoint: .leading,
                                          endPoint: .trailing))
                     .frame(width: fraction > 0
@@ -471,7 +471,7 @@ struct EchoSlider: View {
                 Circle().fill(.white)
                     .frame(width: 14, height: 14)
                     .overlay {
-                        Circle().strokeBorder(Color.accentColor.opacity(0.55),
+                        Circle().strokeBorder(EchoTheme.accent.opacity(0.55),
                                               lineWidth: 1.5)
                     }
                     .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
@@ -1206,7 +1206,7 @@ public struct PlayerView: View {
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
-            .tint(.accentColor)
+            .tint(EchoTheme.accent)
         }
         .sheet(isPresented: $showEQ) {
             NavigationStack {
@@ -1219,7 +1219,7 @@ public struct PlayerView: View {
             }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
-            .tint(.accentColor)
+            .tint(EchoTheme.accent)
         }
         .sheet(isPresented: $showAddToPlaylist) {
             if let track = model.currentTrack {
@@ -1248,7 +1248,7 @@ public struct PlayerView: View {
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .tint(.accentColor)
+                .tint(EchoTheme.accent)
             }
         }
     }
@@ -4025,7 +4025,7 @@ struct LyricsPage: View {
         // 浮层是系统材质底：用语义色与强调色，不继承播放页白字白 tint，
         // 否则浅色浮层上滑杆/文字会白底白字看不见。
         .foregroundStyle(.primary)
-        .tint(.accentColor)
+        .tint(EchoTheme.accent)
         .presentationCompactAdaptation(.popover)
     }
 
