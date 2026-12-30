@@ -56,29 +56,11 @@ struct MiniPlayerBar: View {
             bar
         } else {
             bar
-                .background {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .fill(reduceTransparency
-                                  ? AnyShapeStyle(Color(.systemBackground))
-                                  : AnyShapeStyle(.ultraThinMaterial))
-                        // 主题色从左上角轻轻晕开，跟播放页背景呼应。
-                        if !reduceTransparency {
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .fill(LinearGradient(
-                                    colors: [EchoTheme.accent.opacity(0.16),
-                                             EchoTheme.accent.opacity(0.03),
-                                             .clear],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing))
-                        }
-                    }
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.09),
-                                      lineWidth: 0.5)
-                }
+                .padding(.vertical, 2)
+                .background(reduceTransparency ? Color(.systemBackground) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .modifier(EchoPlayerGlass())
+                .environment(\.echoCoverDim, 0)
                 .overlay(alignment: .bottom) {
                     if !inline {
                         MiniProgressLine(clock: model.clock)
@@ -86,7 +68,6 @@ struct MiniPlayerBar: View {
                             .padding(.bottom, 1)
                     }
                 }
-                .shadow(color: .black.opacity(0.16), radius: 18, y: 6)
                 .padding(.horizontal, 12)
         }
     }
@@ -113,8 +94,8 @@ struct MiniPlayerBar: View {
                                           ? 14 : (inline ? 8 : EchoRadius.row))
                         }
                     }
-                        .frame(width: inline ? 32 : 38,
-                               height: inline ? 32 : 38)
+                        .frame(width: inline ? 32 : (embedded ? 38 : 48),
+                               height: inline ? 32 : (embedded ? 38 : 48))
                         .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
                                 radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading

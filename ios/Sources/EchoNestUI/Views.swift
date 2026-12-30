@@ -43,7 +43,7 @@ enum EchoRadius {
 extension Font {
     // 第七轮：标题统一走圆体（rounded），副标题与卡片标题同级递进，
     // 和系统大标题的默认字形区分开，页面层级更清楚。
-    static let echoShelfTitle = Font.system(.title2, weight: .bold)
+    static let echoShelfTitle = Font.system(.title, weight: .bold)
     static let echoSectionTitle = Font.system(.headline, weight: .semibold)
     static let echoCardTitle = Font.system(.subheadline, weight: .medium)
     static let echoDetailTitle = Font.system(.title2, weight: .semibold)
@@ -2002,6 +2002,12 @@ struct HomeView: View {
                 if let error = model.libraryError, !model.offlineMode {
                     failureBanner(error)
                 }
+                if let featured = model.recent.first ?? model.localTracks.first,
+                   !model.offlineMode || model.localTracks.contains(where: { $0.id == featured.id }) {
+                    EchoFeatureCard(model: model, track: featured,
+                                    list: model.recent.isEmpty ? model.localTracks : model.recent)
+                        .padding(.horizontal, layout.pagePadding)
+                }
                 if model.isLoadingLibrary && !hasContent {
                     ShelfSkeleton(title: "歌单", side: layout.playlistCardSide)
                     ShelfSkeleton(title: "收藏专辑", side: layout.albumCardSide)
@@ -2326,7 +2332,7 @@ struct DiscoverView: View {
                     Label("智能随机", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
-                    Text("重新发现你的曲库").font(.title2.bold())
+                    Text("重新发现你的曲库").font(.largeTitle.bold())
                         .fixedSize(horizontal: false, vertical: true)
                     Text("每次都是一份新混音").font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
@@ -2350,7 +2356,7 @@ struct DiscoverView: View {
             }
             .foregroundStyle(.white)
             .padding(EchoSpace.l)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 230, alignment: .leading)
             .background {
                 ZStack {
                     LinearGradient(
@@ -2648,9 +2654,8 @@ struct LibraryView: View {
     }
 
     private func entrySection(_ layout: EchoAdaptiveLayout) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.l),
-                                 count: layout.libraryTwoColumn ? 1 : layout.libraryEntryColumns),
-                  alignment: .leading, spacing: 0) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 260), spacing: EchoSpace.m)],
+                  alignment: .leading, spacing: EchoSpace.m) {
             entryRow(.playlists, "music.note.list", "歌单", model.playlists.count)
             entryRow(.albums, "square.stack.fill", "专辑", model.allAlbums.count)
             entryRow(.artists, "music.mic", "歌手", model.allArtists.count)
@@ -2660,34 +2665,13 @@ struct LibraryView: View {
                      model.downloadedTracks.count)
             entryRow(.localTracks, "folder.fill", "本地歌曲", model.localTracks.count)
         }
-        .padding(.horizontal, 10)
-        .echoCard(radius: EchoTheme.radiusCard, padding: 0)
+        .padding(.horizontal, layout.pagePadding)
     }
 
     private func entryRow(_ destination: EchoDestination, _ icon: String,
                           _ title: String, _ count: Int) -> some View {
         NavigationLink(value: destination) {
-            HStack(spacing: EchoSpace.m) {
-                EchoGlyphTile(systemName: icon, tint: entryTint(destination))
-                Text(title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
-                Spacer(minLength: EchoSpace.s)
-                Text("\(count)")
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.05), in: Capsule())
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            }
-            .frame(minHeight: 54)
-            .contentShape(Rectangle())
-            // 横线从文字左边缘起（图标28+间距12）。不用 Divider：
-            // overlay 里没有栈方向，Divider 会被画成竖线。
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color.primary.opacity(0.10))
-                    .frame(height: 0.5).padding(.leading, 40)
-            }
+            EchoLibraryTile(icon: icon, title: title, count: count)
         }
         .buttonStyle(.plain)
     }
@@ -3841,7 +3825,18 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                     }
                 }
                 .frame(width: coverSize, height: coverSize)
-                .shadow(color: EchoTheme.coverShadow(scheme), radius: 20, y: 10)
+                .shadow(color: EchoTheme.coverShadow(scheme), radius: 28, y: 16)
+                .background {
+                    if !isLoading {
+                        cover()
+                            .frame(width: coverSize, height: coverSize)
+                            .scaleEffect(2.1)
+                            .blur(radius: 70)
+                            .opacity(scheme == .dark ? 0.55 : 0.30)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .accessibilityHidden(true)
 
             Group {
@@ -3859,7 +3854,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                         }
                 } else {
                     Text(title)
-                        .font(.system(.title, weight: .bold))
+                        .font(.system(.largeTitle, weight: .bold))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .background {
@@ -6221,10 +6216,32 @@ struct SearchView: View {
         return (best?.0 ?? 0) >= 50 ? best?.1 : nil
     }
 
+    private var browseSection: some View {
+        Section {
+            browseLink(.songs, "歌曲", "\(model.allSongs.count) 首", "music.note", [.pink, .red])
+            browseLink(.albums, "专辑", "\(model.allAlbums.count) 张", "square.stack.fill", [.blue, .indigo])
+            browseLink(.artists, "歌手", "\(model.allArtists.count) 位", "music.mic", [.purple, .indigo])
+            browseLink(.playlists, "歌单", "\(model.playlists.count) 个", "music.note.list", [.orange, .pink])
+            browseLink(.favorites, "收藏", "\(model.favorites.count) 首", "star.fill", [.teal, .blue])
+        } header: {
+            Text("浏览").font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
+        }
+    }
+
+    private func browseLink(_ destination: EchoDestination, _ title: String, _ detail: String,
+                            _ icon: String, _ colors: [Color]) -> some View {
+        NavigationLink(value: destination) {
+            EchoColorCard(title: title, detail: detail, icon: icon, colors: colors)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
     var body: some View {
         List {
             if trimmed.isEmpty {
                 historySection
+                browseSection
             } else {
                 scopeBar
                     .listRowBackground(Color.clear)
@@ -6610,6 +6627,13 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                Section {
+                    EchoColorCard(title: "EchoNest",
+                                  detail: "\(model.allSongs.count) 首歌曲 · \(model.serverAccounts.count) 台服务器",
+                                  icon: "waveform", colors: [EchoTheme.accent, .indigo])
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
                 Section {
                     HStack(spacing: EchoSpace.l) {
                         AppLogoView(size: 60)
