@@ -436,7 +436,7 @@ public final class AppModel: ObservableObject {
     @Published public var autoMixEnabled: Bool = true { didSet { UserDefaults.standard.set(autoMixEnabled, forKey: "echonest.autoMix") } }
     /// 当前过渡计划说明（队列页显示，让用户知道这次怎么混）。
     @Published public private(set) var autoMixSummary: String?
-    @Published public var themeAccent: ThemeAccent = .teal { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
+    @Published public var themeAccent: ThemeAccent = .blue { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
     @Published public var downloadQueueTracks: [Track] = []
     @Published public var downloadsPaused = false
     @Published public var statsRevision = 0
@@ -628,7 +628,7 @@ public final class AppModel: ObservableObject {
         crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
         gaplessEnabled = defaults.object(forKey: "echonest.gapless") as? Bool ?? true
         autoMixEnabled = defaults.object(forKey: "echonest.autoMix") as? Bool ?? true
-        themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .teal
+        themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .blue
     }
     func saveEQ() {
         if let data = try? JSONEncoder().encode(eqSettings) {

@@ -21,7 +21,7 @@ enum EchoTheme {
         case "pink": return Color(red: 1.00, green: 0.22, blue: 0.37)
         case "orange": return Color(red: 1.00, green: 0.62, blue: 0.04)
         case "green": return Color(red: 0.19, green: 0.82, blue: 0.35)
-        default: return Color(red: 0.08, green: 0.72, blue: 0.65)
+        default: return Color(red: 0.04, green: 0.52, blue: 1.00)
         }
     }
 
