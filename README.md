@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="#基本信息">基本信息</a> · <a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#构建">构建</a> · <a href="#常见问题">常见问题</a> · <a href="#隐私">隐私</a> · <a href="#许可">许可</a>
+  <a href="#基本信息">基本信息</a> · <a href="#截图">截图</a> · <a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#构建">构建</a> · <a href="#常见问题">常见问题</a> · <a href="#隐私">隐私</a> · <a href="#许可">许可</a>
 </p>
 
 ---
@@ -41,6 +41,24 @@
 | 许可证 | [Mozilla Public License 2.0（MPL-2.0）](LICENSE) |
 
 EchoNest 只播放你有权访问的内容：本地文件、你自己的服务器和云盘。不绕过会员、DRM 或访问控制。
+
+## 截图
+
+### 界面
+
+| 主页 | 发现 | 资料库 | 搜索 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="主页" width="200"> | <img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="发现" width="200"> | <img src="docs/screenshots/40F44258-8153-473E-873A-0453DB523BBE-photo-26F2E6B4-FC53-4DAA-96B3-B44ED3BB8CF6.jpg" alt="资料库" width="200"> | <img src="docs/screenshots/FD037586-87DD-4538-9B6B-1A13C13B9646-photo-4BF94776-7E7B-4AB3-9E5B-8AC376852032.jpg" alt="搜索" width="200"> |
+
+| 歌手页 | 专辑页 | 设置 | 服务器与云盘 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/FDE50574-7A2E-45AF-AF32-95A439C2311E-photo-A5C656EB-3943-42D6-824E-A94D47F8CA59.jpg" alt="歌手页" width="200"> | <img src="docs/screenshots/0C6121F8-F6B2-48AE-B861-120F525A41C8-photo-C3A732B9-59C9-475A-B05C-3140B00F9406.jpg" alt="专辑页" width="200"> | <img src="docs/screenshots/6F43F1F2-BA75-471D-B66C-689378D6B331-photo-2AB61EC0-D79C-42D8-94B9-96C6358E464F.jpg" alt="设置" width="200"> | <img src="docs/screenshots/9DF959C4-39C8-4D55-9BC0-7660477EC6E6-photo-B2BACD83-1587-4469-B24D-E7FC5B4FD227.jpg" alt="服务器与云盘" width="200"> |
+
+### 播放器
+
+| 极简 | 经典 | 黑胶 | 沉浸歌词 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/3DFC4A1E-971D-4E44-9537-69FD6DB7C60F-photo-F71FE32D-AEAE-483A-B529-1586856E7CCD.jpg" alt="极简播放器" width="200"> | <img src="docs/screenshots/48FDE6FD-3D08-4A8A-89F2-F71D4E292697-photo-60E2D77B-3D0A-4CDD-BEFE-6C733474EB46.jpg" alt="经典播放器" width="200"> | <img src="docs/screenshots/F8EBB025-7A08-4815-A47B-338F30BED13B-photo-E90A2C5C-B766-4019-B621-FD7032875A1D.jpg" alt="黑胶播放器" width="200"> | <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="沉浸歌词" width="200"> |
 
 ## 功能
 
@@ -121,7 +139,7 @@ cd server && npm test
 | --- | --- |
 | `ios/` | Swift Package（`PlaybackCore` 播放和各来源适配，`EchoNestUI` 界面）和 App 目标；`project.yml` 是 XcodeGen 配置 |
 | `server/` | 无依赖 Node.js API：健康检查、远程配置、播放事件确认。不保存凭证、媒体地址和遥测内容 |
-| `docs/` | 官网，中文和英文，GitHub Pages 发布 |
+| `docs/` | 官网，中文和英文，GitHub Pages 发布；`docs/screenshots/` 是 App 截图 |
 | `dev-docs/` | 架构、接口、隐私和部署说明 |
 | `scripts/build-ipa.sh` | 打包脚本。检查版本、图标、启动屏、后台音频等，检查不过就不出 IPA |
 
