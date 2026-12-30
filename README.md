@@ -23,6 +23,10 @@
   <a href="README.en.md">English</a>
 </p>
 
+<p align="center">
+  <a href="#基本信息">基本信息</a> · <a href="#功能">功能</a> · <a href="#安装">安装</a> · <a href="#构建">构建</a> · <a href="#常见问题">常见问题</a> · <a href="#隐私">隐私</a> · <a href="#许可">许可</a>
+</p>
+
 ---
 
 ## 基本信息
@@ -40,9 +44,20 @@ EchoNest 只播放你有权访问的内容：本地文件、你自己的服务�
 
 ## 功能
 
-### 曲库来源
+### 来源一览
 
-多个来源可以同时连接，歌曲合并显示，播放时按歌曲所属的来源取流、封面和歌词。
+多个来源可以同时连接，歌曲合并显示，搜索一次覆盖全部。播放时按歌曲所属的来源取流、封面和歌词。
+
+| 来源 | 说明 |
+| --- | --- |
+| 本地音乐 | 导入文件或文件夹，常见格式，系统解不了的自动转码 |
+| 音乐服务器 | Navidrome / Subsonic / OpenSubsonic、Jellyfin、Emby、飞牛音乐、Songloft、Audiobookshelf、Plex，多台同时在线 |
+| SMB / NFS | 共享只读浏览播放，SMB2、NFSv3 |
+| Apple Music | MusicKit 授权，订阅曲库和资料库，需要订阅 |
+| WebDAV 云盘 | 坚果云、Nextcloud / ownCloud、群晖 NAS、AList 桥接、通用 WebDAV，多个账号，目录可选 |
+| 国内云盘直连 | 阿里云盘、百度网盘、夸克、115、光鸭云盘、123 网盘，非官方接口 |
+
+### 曲库来源
 
 - **本地音乐** — 导入单个文件或整个文件夹。支持 mp3、flac、ogg、opus、ape、wma、dsf、dff、wv、tta、mpc、aac、ac3、dts、amr 等格式，系统解不了的会自动转码。同名歌词文件（`.lrc`、`.yrc`、`.qrc`、`.ttml` 等）自动关联；歌名、歌手、封面可以改；文件名是「歌手-歌名」时会解析出歌手。
 - **音乐服务器** — Navidrome / Subsonic / OpenSubsonic、Jellyfin、Emby、飞牛音乐（fnOS，非官方接口）、Songloft、Audiobookshelf、Plex（填自己账号的 token）。可以同时连多台，每台单独保存账号；星标会和服务器同步。删掉一台服务器，它的索引、收藏、最近播放、队列、缓存和凭证一起删。
@@ -82,7 +97,7 @@ EchoNest 不在 App Store 上架。发布的是未签名 IPA，需要自己签�
 
 1. 从 [v0.1.0-build103](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103) 下载 `EchoNest-0.1.0-build103.ipa`。
 2. 用自己的 Apple ID 或开发者证书，通过 AltStore、SideStore、Feather、KSign 等自签工具签名后安装。
-3. 免费 Apple ID 签的包 7 天过期，同时能装的数量也有限，过期重新签。付费开发者账号时间长一些。具体看 Apple 和自签工具的规则。
+3. 免费 Apple ID 签的包 7 天过期，同时能装的数量也有限，过期重新签，数据还在。付费开发者账号时间长一些。具体看 Apple 和自签工具的规则。
 
 ## 构建
 
@@ -109,6 +124,36 @@ cd server && npm test
 | `docs/` | 官网，中文和英文，GitHub Pages 发布 |
 | `dev-docs/` | 架构、接口、隐私和部署说明 |
 | `scripts/build-ipa.sh` | 打包脚本。检查版本、图标、启动屏、后台音频等，检查不过就不出 IPA |
+
+## 常见问题
+
+**为什么不在 App Store 上架？**
+
+发布的是未签名 IPA，用自己的 Apple ID 或开发者证书自签安装，见[安装](#安装)。
+
+**签名过期了，数据会丢吗？**
+
+不会。重新签名安装即可，曲库、歌单和设置还在。也可以先在 App 里备份。
+
+**Apple Music 授权失败？**
+
+自签包可能缺 MusicKit entitlement，这种情况下授权会失败。Apple Music 需要订阅，播放走系统播放器，均衡器和倍速不生效。
+
+**国内云盘直连安全吗？**
+
+凭证只存在本机钥匙串，不上传，不写日志。但直连走非官方接口，可能失效，也可能触发账号风控。介意的话用 WebDAV 或 AList 桥接。
+
+**账号和密码存在哪里？**
+
+只存在这台设备的钥匙串里。没有 EchoNest 账号，不做跟踪，没有第三方统计。
+
+**有小组件吗？**
+
+当前版本不包含。源码在 `ios/Widget/`，自签构建没有启用 App Group 和小组件扩展。
+
+**怎么更新？**
+
+设置里可以检测更新。新版本在 [GitHub Releases](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103) 下载，重新签名安装。
 
 ## 隐私
 
