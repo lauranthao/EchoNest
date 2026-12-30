@@ -1,3 +1,4 @@
+import PlaybackCore
 import SwiftUI
 
 // MARK: - 播放键焦点光环
@@ -91,7 +92,7 @@ struct EchoPlayingBars: View {
 /// 点按回到封面继续看播放页。
 struct EchoNowPlayingCard: View {
     @ObservedObject var model: AppModel
-    let track: Track
+    let track: PlaybackCore.Track
     var onTap: () -> Void = {}
 
     var body: some View {
