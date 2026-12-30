@@ -1,0 +1,50 @@
+name: compress-screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  compress:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compress screenshots to 720px JPEG 80
+        run: |
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from PIL import Image
+          total_before = 0
+          total_after = 0
+          files = sorted(Path('docs/screenshots').glob('*.jpg'))
+          print(f'files: {len(files)}')
+          for p in files:
+              before = p.stat().st_size
+              total_before += before
+              with Image.open(p) as im:
+                  im = im.convert('RGB')
+                  w, h = im.size
+                  if w > 720:
+                      im = im.resize((720, round(h * 720 / w)), Image.LANCZOS)
+                  im.save(p, 'JPEG', quality=80, optimize=True, progressive=True)
+                  nw, nh = im.size
+              after = p.stat().st_size
+              total_after += after
+              print(f'{p.name}: {w}x{h} {before} -> {nw}x{nh} {after}')
+          print(f'TOTAL: {total_before} -> {total_after}')
+          PY
+      - name: Commit compressed screenshots
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo 'No changes'
+          else
+            git commit -m 'docs: 压缩截图到 720px JPEG 80'
+            git push
+          fi
