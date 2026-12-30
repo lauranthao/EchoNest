@@ -30,6 +30,10 @@ h2{font-size:clamp(32px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing
 .lead strong{color:#1d1d1f;font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:56px 44px;margin-top:72px;text-align:left}
 .item{min-width:0;border-top:1px solid #d2d2d7;padding-top:22px}.item h3{font-size:21px;font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}.item p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}
+.shots-title{font-size:24px;font-weight:600;margin:72px 0 0}.shots-title:first-of-type{margin-top:64px}
+.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:40px 28px;margin-top:36px}
+.shots figure{margin:0;min-width:0}.shots img{display:block;width:100%;max-width:100%;height:auto;border-radius:24px;border:1px solid #e8e8ed;box-shadow:0 12px 32px rgba(0,0,0,.10)}
+.shots figcaption{margin-top:14px;font-size:15px;color:#6e6e73;text-align:center}
 .rows{margin:64px auto 0;max-width:min(860px,100%);text-align:left}
 .rowitem{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:16px 44px;border-top:1px solid #d2d2d7;padding:26px 0}.rowitem:last-child{border-bottom:1px solid #d2d2d7}
 .rowitem h3{font-size:20px;font-weight:600;margin:0;overflow-wrap:anywhere}.rowitem p{font-size:16px;line-height:1.6;color:#6e6e73;margin:0}.rowitem p strong{color:#1d1d1f;font-weight:600}
@@ -41,14 +45,14 @@ h2{font-size:clamp(32px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing
 .faq summary::after{content:"+";float:right;color:#6e6e73;font-weight:400}.faq details[open] summary::after{content:"–"}
 .faq p{font-size:16px;line-height:1.6;color:#6e6e73;margin:12px 0 0}.faq a{color:#0066cc}
 footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:36px 0 44px}footer .row{display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:20px;margin-top:20px}footer .row>*{min-width:0}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
-@media(max-width:640px){.wrap{padding-left:20px;padding-right:20px}.nav .links{gap:18px}.nav .links a:not(.lang){display:none}.hero{padding:60px 0 64px}.hero .sub{font-size:21px}.hero .links{gap:16px 24px;font-size:17px}.hero img.logo{width:min(200px,68vw);margin-top:48px;border-radius:40px}section{padding:68px 0}.lead{font-size:19px}.grid,.steps{grid-template-columns:minmax(0,1fr);gap:36px;margin-top:48px}.rows{margin-top:44px}.rowitem{grid-template-columns:minmax(0,1fr);gap:8px;padding:22px 0}.faq{margin-top:40px}footer .right{margin-left:0}}
-@media(max-width:380px){.wrap{padding-left:16px;padding-right:16px}h1{font-size:36px}h2{font-size:30px}.btn{padding:11px 20px;font-size:16px}.hero .links{flex-direction:column;gap:10px;align-items:center}}
+@media(max-width:640px){.wrap{padding-left:20px;padding-right:20px}.nav .links{gap:18px}.nav .links a:not(.lang){display:none}.hero{padding:60px 0 64px}.hero .sub{font-size:21px}.hero .links{gap:16px 24px;font-size:17px}.hero img.logo{width:min(200px,68vw);margin-top:48px;border-radius:40px}section{padding:68px 0}.lead{font-size:19px}.grid,.steps{grid-template-columns:minmax(0,1fr);gap:36px;margin-top:48px}.shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 16px;margin-top:28px}.shots img{border-radius:18px}.shots figcaption{font-size:14px;margin-top:10px}.shots-title{font-size:21px;margin-top:52px}.rows{margin-top:44px}.rowitem{grid-template-columns:minmax(0,1fr);gap:8px;padding:22px 0}.faq{margin-top:40px}footer .right{margin-left:0}}
+@media(max-width:380px){.wrap{padding-left:16px;padding-right:16px}h1{font-size:36px}h2{font-size:30px}.btn{padding:11px 20px;font-size:16px}.hero .links{flex-direction:column;gap:10px;align-items:center}.shots{gap:24px 12px}}
 </style>
 </head>
 <body>
 <header><div class="wrap nav">
 <a class="brand" href="./">EchoNest</a>
-<nav class="links"><a href="#sources">Sources</a><a href="#playback">Playback</a><a href="#lyrics">Lyrics</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="../">简体中文</a></nav>
+<nav class="links"><a href="#screenshots">Screenshots</a><a href="#sources">Sources</a><a href="#playback">Playback</a><a href="#lyrics">Lyrics</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="../">简体中文</a></nav>
 </div></header>
 
 <div class="hero"><div class="wrap">
@@ -74,7 +78,30 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section class="grey" id="sources"><div class="wrap">
+<section class="grey" id="screenshots"><div class="wrap">
+<h2>Screenshots</h2>
+<p class="lead">Home, Discover, Library, Search. Artist and album pages. Settings, servers, and cloud drives. And four players.</p>
+<h3 class="shots-title">Interface</h3>
+<div class="shots">
+<figure><img src="../screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="EchoNest Home" loading="lazy"><figcaption>Home</figcaption></figure>
+<figure><img src="../screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="EchoNest Discover" loading="lazy"><figcaption>Discover</figcaption></figure>
+<figure><img src="../screenshots/40F44258-8153-473E-873A-0453DB523BBE-photo-26F2E6B4-FC53-4DAA-96B3-B44ED3BB8CF6.jpg" alt="EchoNest Library" loading="lazy"><figcaption>Library</figcaption></figure>
+<figure><img src="../screenshots/FD037586-87DD-4538-9B6B-1A13C13B9646-photo-4BF94776-7E7B-4AB3-9E5B-8AC376852032.jpg" alt="EchoNest Search" loading="lazy"><figcaption>Search</figcaption></figure>
+<figure><img src="../screenshots/FDE50574-7A2E-45AF-AF32-95A439C2311E-photo-A5C656EB-3943-42D6-824E-A94D47F8CA59.jpg" alt="EchoNest artist page" loading="lazy"><figcaption>Artist</figcaption></figure>
+<figure><img src="../screenshots/0C6121F8-F6B2-48AE-B861-120F525A41C8-photo-C3A732B9-59C9-475A-B05C-3140B00F9406.jpg" alt="EchoNest album page" loading="lazy"><figcaption>Album</figcaption></figure>
+<figure><img src="../screenshots/6F43F1F2-BA75-471D-B66C-689378D6B331-photo-2AB61EC0-D79C-42D8-94B9-96C6358E464F.jpg" alt="EchoNest Settings" loading="lazy"><figcaption>Settings</figcaption></figure>
+<figure><img src="../screenshots/9DF959C4-39C8-4D55-9BC0-7660477EC6E6-photo-B2BACD83-1587-4469-B24D-E7FC5B4FD227.jpg" alt="EchoNest servers and cloud drives" loading="lazy"><figcaption>Servers &amp; cloud</figcaption></figure>
+</div>
+<h3 class="shots-title">Players</h3>
+<div class="shots">
+<figure><img src="../screenshots/3DFC4A1E-971D-4E44-9537-69FD6DB7C60F-photo-F71FE32D-AEAE-483A-B529-1586856E7CCD.jpg" alt="EchoNest minimal player" loading="lazy"><figcaption>Minimal</figcaption></figure>
+<figure><img src="../screenshots/48FDE6FD-3D08-4A8A-89F2-F71D4E292697-photo-60E2D77B-3D0A-4CDD-BEFE-6C733474EB46.jpg" alt="EchoNest classic player" loading="lazy"><figcaption>Classic</figcaption></figure>
+<figure><img src="../screenshots/F8EBB025-7A08-4815-A47B-338F30BED13B-photo-E90A2C5C-B766-4019-B621-FD7032875A1D.jpg" alt="EchoNest vinyl player" loading="lazy"><figcaption>Vinyl</figcaption></figure>
+<figure><img src="../screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="EchoNest immersive lyrics" loading="lazy"><figcaption>Immersive lyrics</figcaption></figure>
+</div>
+</div></section>
+
+<section id="sources"><div class="wrap">
 <h2>Sources</h2>
 <p class="lead">Several sources at once. Playback, artwork, and lyrics come from the source each song belongs to.<br>EchoNest only plays what you have access to. It does not bypass memberships, DRM, or access controls.</p>
 <div class="rows">
@@ -87,7 +114,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section id="playback"><div class="wrap">
+<section class="grey" id="playback"><div class="wrap">
 <h2>Playback</h2>
 <p class="lead">Home, Discover, Library, Search. Artist, album, and playlist pages.<br>Search covers local files, all servers, and all cloud drives.</p>
 <div class="grid">
@@ -98,7 +125,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section class="grey" id="lyrics"><div class="wrap">
+<section id="lyrics"><div class="wrap">
 <h2>Lyrics</h2>
 <p class="lead">The artwork moves behind the lyrics.</p>
 <div class="grid">
@@ -108,7 +135,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section id="library"><div class="wrap">
+<section class="grey" id="library"><div class="wrap">
 <h2>Library</h2>
 <p class="lead">Favorites, downloads, caches, and stats stay on this device.</p>
 <div class="grid">
@@ -121,7 +148,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section class="grey" id="install"><div class="wrap">
+<section id="install"><div class="wrap">
 <h2>Install</h2>
 <p class="lead">EchoNest is not on the App Store. Download the IPA and sign it yourself.</p>
 <div class="steps">
@@ -131,7 +158,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section id="faq"><div class="wrap">
+<section class="grey" id="faq"><div class="wrap">
 <h2>Questions</h2>
 <div class="faq">
 <details><summary>Why is it not on the App Store?</summary><p>EchoNest is released as an unsigned IPA. You sign it with your own Apple ID or developer certificate. See <a href="#install">Install</a>.</p></details>
@@ -144,7 +171,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section class="grey"><div class="wrap">
+<section><div class="wrap">
 <h2>Privacy</h2>
 <p class="lead">No account. No subscription. No tracking. No third-party analytics.</p>
 <p class="lead">Server and cloud credentials stay in this device's Keychain. Update checks only ask for the latest version number.</p>
