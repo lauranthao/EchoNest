@@ -40,6 +40,8 @@ struct MiniPlayerBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency)
     private var reduceTransparency
+    @AppStorage(EchoPlayerStyle.storageKey)
+    private var playerStyle: EchoPlayerStyle = .classic
     @State private var dragOffset: CGSize = .zero
     @State private var lastControlTapAt = Date.distantPast
 
@@ -60,9 +62,12 @@ struct MiniPlayerBar: View {
                         if !reduceTransparency {
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
                                 .fill(LinearGradient(
-                                    colors: [Color.accentColor.opacity(0.16),
-                                             Color.accentColor.opacity(0.03),
-                                             .clear],
+                                    colors: [
+                                        Color.accentColor.opacity(
+                                            playerStyle == .neon ? 0.28 : 0.16),
+                                        Color.accentColor.opacity(
+                                            playerStyle == .neon ? 0.08 : 0.03),
+                                        .clear],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing))
                         }
@@ -90,19 +95,29 @@ struct MiniPlayerBar: View {
             Button(action: open) {
                 HStack(alignment: .center, spacing: 10) {
                     // 暂停时封面缩到 0.86（和播放页封面一致），
-                    // 框尺寸不变，条不跳。
-                    CoverView(model: model, track: track,
-                              cornerRadius: inline ? 8 : EchoRadius.row)
-                        .frame(width: inline ? 30 : 38,
-                               height: inline ? 30 : 38)
-                        .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
-                                radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
-                        .scaleEffect(model.isPlaying || isLoading
-                                     ? 1 : 0.86)
-                        .animation(reduceMotion ? nil
-                                   : .spring(response: 0.45,
-                                             dampingFraction: 0.72),
-                                   value: model.isPlaying)
+                    // 框尺寸不变，条不跳；黑胶样式切为旋转唱片缩略图。
+                    let coverSide: CGFloat = inline ? 30 : 38
+                    Group {
+                        if playerStyle.usesVinylCover {
+                            EchoMiniVinylCover(model: model, track: track,
+                                               side: coverSide)
+                        } else {
+                            CoverView(model: model, track: track,
+                                      cornerRadius: inline ? 8 : EchoRadius.row)
+                                .frame(width: coverSide, height: coverSide)
+                                .clipShape(RoundedRectangle(
+                                    cornerRadius: inline ? 8 : EchoRadius.row,
+                                    style: .continuous))
+                        }
+                    }
+                    .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
+                            radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
+                    .scaleEffect(model.isPlaying || isLoading
+                                 ? 1 : 0.86)
+                    .animation(reduceMotion ? nil
+                               : .spring(response: 0.45,
+                                         dampingFraction: 0.72),
+                               value: model.isPlaying)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
                             .font(inline ? .caption2.weight(.semibold)
@@ -198,10 +213,14 @@ struct MiniPlayerBar: View {
                 .background(inline ? AnyShapeStyle(Color.clear)
                                    : AnyShapeStyle(Color.accentColor),
                             in: Circle())
-                // 播放中给迷你条播放键一层强调色柔光，和播放页光环呼应。
+                // 播放中给迷你条播放键一层强调色柔光，流光/沉浸样式更亮，
+                // 与播放页光环呼应。
                 .shadow(color: !inline && model.isPlaying
-                        ? Color.accentColor.opacity(0.55) : .clear,
-                        radius: 10, y: 1)
+                        ? Color.accentColor.opacity(
+                            playerStyle == .neon || playerStyle == .immersive
+                                ? 0.75 : 0.55)
+                        : .clear,
+                        radius: playerStyle == .neon ? 14 : 10, y: 1)
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
                            value: model.isPlaying)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -707,6 +726,10 @@ public struct PlayerView: View {
 
     /// 记住封面/歌词选择（队列不记）。
     @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
+    /// 播放器样式：与外观设置页共用同一份偏好。
+    @AppStorage(EchoPlayerStyle.storageKey)
+    private var playerStyle: EchoPlayerStyle = .classic
+    @State private var showPlayerStyle = false
     @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
     /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
@@ -1073,6 +1096,12 @@ public struct PlayerView: View {
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
         .onChange(of: voiceOverEnabled) { _ in registerControlsActivity() }
+        // 样式切换联动默认页面：沉浸样式展开歌词，其余回到封面。
+        .onChange(of: playerStyle) { style in
+            showsLyrics = style.prefersLyrics
+            if style.prefersLyrics { panelPage = .lyrics }
+            registerControlsActivity()
+        }
         .onChange(of: hasLyricsLines) { has in
             guard autoHidePageActive else { return }
             if has {
@@ -1189,6 +1218,12 @@ public struct PlayerView: View {
                     .init(color: .black.opacity(0.52), location: 1)
                 ],
                 startPoint: .top, endPoint: .bottom)
+            EchoStyleBackdrop(style: playerStyle,
+                              colors: backgroundColors,
+                              clock: playbackClock,
+                              isPlaying: model.isPlaying)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45),
+                           value: playerStyle)
         }
         .ignoresSafeArea()
         .clipped()
@@ -1834,22 +1869,47 @@ public struct PlayerView: View {
                     ? 12 : min(18, max(6, side * 18 / 340))
                 let pausedScale: CGFloat = isCurrent && !model.isPlaying
                     ? (compact ? 0.74 : 0.95) : 1
-                CoverView(model: model, track: track, cornerRadius: radius)
+                let minimalInset: CGFloat = playerStyle.usesCompactCover
+                    ? side * 0.09 : 0
+                Group {
+                    if playerStyle.usesVinylCover {
+                        EchoVinylCover(model: model, track: track,
+                                       side: side, isCurrent: isCurrent)
+                    } else {
+                        CoverView(model: model, track: track,
+                                  cornerRadius: radius)
+                            .frame(width: side - minimalInset * 2,
+                                   height: side - minimalInset * 2)
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: radius, style: .continuous))
+                    }
+                }
                 .frame(width: side, height: side)
                     .scaleEffect(pausedScale
                                  * (compact && isCurrent ? coverBounce : 1))
                     .shadow(color: .black.opacity(
-                                compact && isCurrent
-                                    ? (model.isPlaying ? 0.34 : 0.18)
-                                    : (compact ? 0.18 : 0.45)),
-                            radius: compact && isCurrent
-                                ? (model.isPlaying ? 26 : 14)
-                                : (compact ? 14 : 36),
-                            y: compact && isCurrent
-                                ? (model.isPlaying ? 15 : 8)
-                                : (compact ? 8 : 18))
+                                playerStyle == .minimal
+                                    ? 0.16
+                                    : (compact && isCurrent
+                                       ? (model.isPlaying ? 0.34 : 0.18)
+                                       : (compact ? 0.18 : 0.45))),
+                            radius: playerStyle == .minimal
+                                ? 10
+                                : (compact && isCurrent
+                                   ? (model.isPlaying ? 26 : 14)
+                                   : (compact ? 14 : 36)),
+                            y: playerStyle == .minimal
+                                ? 4
+                                : (compact && isCurrent
+                                   ? (model.isPlaying ? 15 : 8)
+                                   : (compact ? 8 : 18)))
+                    .shadow(color: playerStyle == .neon && isCurrent
+                            ? Color.accentColor.opacity(0.26) : .clear,
+                            radius: 30, y: 4)
                     .animation(reduceMotion ? nil : echoSmooth(duration: 0.48),
                                value: model.isPlaying)
+                    .animation(reduceMotion ? nil : echoSmooth(duration: 0.32),
+                               value: playerStyle)
             } else {
                 Color.clear.frame(width: side, height: side)
             }
@@ -1985,8 +2045,24 @@ public struct PlayerView: View {
             .accessibilityLabel("打开歌手页：\(track.artist)")
             // 播放页状态行：音源 · 音质（压缩） · 混音。
             // 杜比档位改居中显示在进度条下（照参考图），不在这里重复。
+            // 流光/沉浸样式额外显示与播放联动的主题色频谱。
             if model.currentTrack?.id == track.id,
-               let status = playerStatusLine {
+               playerStyle.showsSpectrum {
+                HStack(spacing: 6) {
+                    EchoStyleSpectrum(isPlaying: model.isPlaying,
+                                      tint: Color.accentColor, count: 5)
+                    if let status = playerStatusLine {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+                .accessibilityLabel(
+                    playerStatusLine.map { "播放状态：\($0)" } ?? "正在播放")
+            } else if model.currentTrack?.id == track.id,
+                      let status = playerStatusLine {
                 Text(status)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
@@ -2019,15 +2095,40 @@ public struct PlayerView: View {
         ])
     }
 
-    /// 封面页/双栏歌名行：歌名歌手 + 一键收藏星 + 更多菜单。
+    /// 封面页/双栏歌名行：歌名歌手 + 样式切换 + 一键收藏星 + 更多菜单。
     private func header(_ track: Track, width: CGFloat) -> some View {
         HStack(spacing: 8) {
             metadataColumn(track)
                 .offset(x: coverDrag * 0.35)
+            playerStyleButton
             FavoriteStarButton(model: model, track: track)
             moreMenu(track)
         }
         .frame(width: width, height: headerHeight)
+    }
+
+    /// 播放器样式入口：图标随当前样式变化，流光/沉浸样式叠加律动频谱。
+    private var playerStyleButton: some View {
+        Button {
+            showPlayerStyle = true
+            echoSelectionHaptic()
+            registerControlsActivity()
+        } label: {
+            ZStack {
+                EchoGlassIconButton(systemName: playerStyle.symbol)
+                if playerStyle.showsSpectrum {
+                    EchoStyleSpectrum(isPlaying: model.isPlaying,
+                                      tint: .white, count: 4)
+                        .offset(y: 7)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showPlayerStyle, arrowEdge: .top) {
+            EchoPlayerStyleSelector(selection: $playerStyle)
+        }
+        .accessibilityLabel("播放器样式：\(playerStyle.displayName)")
+        .accessibilityHint("点击切换样式")
     }
 
     /// 歌词/队列页头：小封面（点按回封面）+ 歌名行。
@@ -2062,6 +2163,21 @@ public struct PlayerView: View {
     private func moreMenu(_ track: Track) -> some View {
         Menu {
             lyricsTimingControls
+            Divider()
+            Menu("播放器样式 · \(playerStyle.displayName)") {
+                ForEach(EchoPlayerStyle.allCases) { style in
+                    Button {
+                        playerStyle = style
+                    } label: {
+                        if playerStyle == style {
+                            Label("\(style.displayName) — \(style.subtitle)",
+                                  systemImage: "checkmark")
+                        } else {
+                            Text("\(style.displayName) — \(style.subtitle)")
+                        }
+                    }
+                }
+            }
             Divider()
             Button { enterCarMode() } label: {
                 Label("车载模式", systemImage: "car.fill")
