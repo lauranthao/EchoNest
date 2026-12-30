@@ -303,13 +303,20 @@ struct EchoStyleBackdrop: View {
                     colors: [Color(white: 0.26).opacity(0.55), .clear],
                     center: .top, startRadius: 0, endRadius: 420)
                 // 唱片细纹：极淡同心圆，呼应黑胶质感。
-                ForEach(Array(stride(from: 140, to: 900, by: 62)),
-                        id: \.self) { diameter in
-                    Circle()
-                        .strokeBorder(.white.opacity(0.025), lineWidth: 0.6)
-                        .frame(width: CGFloat(diameter),
-                               height: CGFloat(diameter))
+                // 必须挂 overlay 不参与布局：直径到 838 的圆直接放
+                // ZStack 会把背景撑宽，播放页 ZStack 居中后舞台整体
+                // 左移，歌词左半截出屏（黑胶歌词错位根子）。
+                Color.clear.overlay {
+                    ForEach(Array(stride(from: 140, to: 900, by: 62)),
+                            id: \.self) { diameter in
+                        Circle()
+                            .strokeBorder(.white.opacity(0.025),
+                                          lineWidth: 0.6)
+                            .frame(width: CGFloat(diameter),
+                                   height: CGFloat(diameter))
+                    }
                 }
+                .clipped()
                 // 底部进度光带随播放进度增长，与唱片进度环同步。
                 EchoVinylProgressBand(clock: clock)
 
@@ -343,6 +350,8 @@ struct EchoStyleBackdrop: View {
                     endRadius: 420)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

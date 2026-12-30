@@ -1046,7 +1046,12 @@ public struct PlayerView: View {
                 && ((!twoColumn && compactPage == .lyrics)
                     || (phoneLandscape && panelPage == .lyrics))
             ZStack(alignment: .top) {
+                // 背景锁死屏宽：样式层大尺寸装饰参与布局会撑宽
+                // ZStack，舞台居中左移、歌词出屏。
                 background
+                    .frame(width: geo.size.width,
+                           height: geo.size.height)
+                    .clipped()
                 // 流动封面背景全屏铺满播放页，歌词只在占位区内；
                 // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
                 EchoFullscreenStageView(
@@ -1067,6 +1072,8 @@ public struct PlayerView: View {
                         registerControlsActivity()
                     },
                     onUserScroll: { scheduleControlsHide() })
+                    .frame(width: geo.size.width,
+                           height: geo.size.height)
                     .allowsHitTesting(stageShowsLyrics(twoColumn: twoColumn))
                 content(size: geo.size, topInset: topInset, bottomInset: bottomInset,
                         leadingInset: leadingInset, trailingInset: trailingInset)
