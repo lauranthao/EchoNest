@@ -6439,8 +6439,6 @@ struct SettingsView: View {
     var initialPage: String? = nil
     @Environment(\.dismiss) private var dismiss
     @AppStorage("echonest.theme") private var theme = "system"
-    @AppStorage(EchoPlayerStyle.storageKey)
-    private var playerStyle: EchoPlayerStyle = .classic
     @State private var path: [String] = []
 
     var body: some View {
@@ -6481,9 +6479,8 @@ struct SettingsView: View {
                         AppearanceSettingsView(model: model)
                     } label: {
                         settingsRow("paintbrush", "外观",
-                                    detail: (theme == "light" ? "浅色"
-                                             : theme == "dark" ? "深色" : "跟随系统")
-                                        + " · \(playerStyle.displayName)")
+                                    detail: theme == "light" ? "浅色"
+                                        : theme == "dark" ? "深色" : "跟随系统")
                     }
                     Toggle(isOn: $model.offlineMode) {
                         HStack(spacing: EchoSpace.m) {
@@ -6667,27 +6664,8 @@ struct AppearanceSettingsView: View {
     @ObservedObject var model: AppModel
     @AppStorage("echonest.theme") private var theme = "system"
     @AppStorage("echonest.language") private var language = "system"
-    @AppStorage(EchoPlayerStyle.storageKey)
-    private var playerStyle: EchoPlayerStyle = .classic
     var body: some View {
         Form {
-            Section("播放器样式") {
-                Picker("样式", selection: $playerStyle) {
-                    ForEach(EchoPlayerStyle.allCases) { style in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(style.displayName)
-                            Text(style.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .tag(style)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-                Text("与播放状态、进度、歌词和主题色实时联动；播放页歌名行右侧也可切换。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             Section("主题") {
                 Picker("外观", selection: $theme) {
                     Text("跟随系统").tag("system")

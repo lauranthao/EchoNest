@@ -93,8 +93,6 @@ struct EchoPlayingBars: View {
 struct EchoNowPlayingCard: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var clock: PlaybackClock
-    @AppStorage(EchoPlayerStyle.storageKey)
-    private var playerStyle: EchoPlayerStyle = .classic
     let track: PlaybackCore.Track
     var onTap: () -> Void = {}
 
@@ -109,24 +107,9 @@ struct EchoNowPlayingCard: View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
-                    Group {
-                        if playerStyle.usesVinylCover {
-                            CoverView(model: model, track: track,
-                                      cornerRadius: 26)
-                                .clipShape(Circle())
-                                .overlay {
-                                    Circle().strokeBorder(
-                                        .white.opacity(0.18), lineWidth: 0.8)
-                                }
-                        } else {
-                            CoverView(model: model, track: track,
-                                      cornerRadius: 10)
-                                .clipShape(RoundedRectangle(
-                                    cornerRadius: 10, style: .continuous))
-                        }
-                    }
-                    .frame(width: 52, height: 52)
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                    CoverView(model: model, track: track, cornerRadius: 10)
+                        .frame(width: 52, height: 52)
+                        .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text("正在播放")
@@ -158,10 +141,7 @@ struct EchoNowPlayingCard: View {
                             Capsule().fill(.white.opacity(0.14))
                             Capsule()
                                 .fill(LinearGradient(
-                                    colors: playerStyle == .neon
-                                        || playerStyle == .immersive
-                                        ? [Color.accentColor, .white.opacity(0.85)]
-                                        : [.white, .white.opacity(0.65)],
+                                    colors: [.white, .white.opacity(0.65)],
                                     startPoint: .leading, endPoint: .trailing))
                                 .frame(width: max(4, geo.size.width * CGFloat(fraction)))
                         }
