@@ -509,86 +509,108 @@ struct OnboardingView: View {
         let icon: String
         let title: String
         let text: String
+        let points: [(icon: String, text: String)]
+        let colors: [Color]
     }
     private let pages: [Page] = [
         Page(icon: "music.note.house.fill", title: "欢迎使用 EchoNest",
-             text: "你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。"),
+             text: "你的本地歌曲和自建音乐服务器，放在同一个曲库里。没有账号，没有订阅，不追踪。",
+             points: [("square.stack.3d.up.fill", "本地、服务器、云盘一个曲库"),
+                      ("person.crop.circle.badge.xmark", "没有账号，没有订阅"),
+                      ("lock.shield.fill", "不追踪，数据只在本机")],
+             colors: [Color(red: 0.20, green: 0.65, blue: 0.95),
+                      Color(red: 0.45, green: 0.35, blue: 0.95)]),
         Page(icon: "folder.fill", title: "本地导入",
-             text: "导入手机里的歌曲或整个文件夹，支持常见无损与有损格式；封面和歌词会自动补齐，补不到的也可以自己改。"),
+             text: "导入手机里的歌曲或整个文件夹，支持常见无损与有损格式；封面和歌词会自动补齐，补不到的也可以自己改。",
+             points: [("folder.badge.plus", "歌曲和整个文件夹都能导入"),
+                      ("waveform", "无损与有损格式都支持"),
+                      ("photo.on.rectangle.angled", "封面歌词自动补齐，可手动改")],
+             colors: [Color(red: 0.95, green: 0.55, blue: 0.20),
+                      Color(red: 0.95, green: 0.30, blue: 0.45)]),
         Page(icon: "server.rack", title: "服务器与云盘",
-             text: "连接你自己的 Navidrome、Jellyfin 等音乐服务器，或 WebDAV 等云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。"),
+             text: "连接你自己的 Navidrome、Jellyfin 等音乐服务器，或 WebDAV 等云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。",
+             points: [("server.rack", "Navidrome、Jellyfin 等服务器"),
+                      ("cloud.fill", "WebDAV 等云盘在线听"),
+                      ("key.fill", "凭证只存在这台设备上")],
+             colors: [Color(red: 0.15, green: 0.75, blue: 0.55),
+                      Color(red: 0.10, green: 0.55, blue: 0.80)]),
         Page(icon: "apple.logo", title: "Apple Music 与歌词音质",
-             text: "授权后可播放你 Apple Music 资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。"),
+             text: "授权后可播放你 Apple Music 资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。",
+             points: [("apple.logo", "播放你的 Apple Music 资料库"),
+                      ("text.quote", "逐字歌词与流动封面背景"),
+                      ("slider.horizontal.3", "均衡器与真实音质显示")],
+             colors: [Color(red: 0.95, green: 0.25, blue: 0.35),
+                      Color(red: 0.65, green: 0.30, blue: 0.90)]),
     ]
+
+    private var currentColors: [Color] {
+        pages[min(page, pages.count - 1)].colors
+    }
 
     var body: some View {
         ZStack {
             EchoPageBackdrop()
-            VStack(spacing: 16) {
+            // 每页不同渐变光晕，翻页时平滑过渡。
+            RadialGradient(colors: [currentColors[0].opacity(scheme == .dark ? 0.42 : 0.30),
+                                    .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 420)
+                .ignoresSafeArea()
+            RadialGradient(colors: [currentColors[1].opacity(scheme == .dark ? 0.36 : 0.24),
+                                    .clear],
+                           center: .bottomTrailing, startRadius: 0, endRadius: 460)
+                .ignoresSafeArea()
+            VStack(spacing: 14) {
                 HStack {
                     Spacer()
                     if page < pages.count {
                         Button("跳过") { finish() }
-                            .font(.subheadline.weight(.medium))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .frame(minHeight: 44)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay { Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.6) }
                     }
                 }
                 .padding(.horizontal, 24)
                 TabView(selection: $page) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
-                        VStack(spacing: 24) {
-                            Spacer()
-                            ZStack {
-                                Circle()
-                                    .fill(Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14))
-                                    .frame(width: 164, height: 164)
-                                    .blur(radius: 6)
-                                Circle()
-                                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
-                                    .frame(width: 140, height: 140)
-                                if index == 0 {
-                                    AppLogoView(size: 96)
-                                        .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
-                                } else {
-                                    Image(systemName: item.icon)
-                                        .font(.system(size: 56, weight: .semibold))
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .accessibilityHidden(true)
-                            Text(item.title)
-                                .font(.system(size: 30, weight: .bold, design: .rounded))
-                                .multilineTextAlignment(.center)
-                            Text(item.text)
-                                .font(.subheadline)
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 36)
-                            Spacer()
-                        }
-                        .tag(index)
+                        pageView(item, index: index).tag(index)
                     }
                     startPage.tag(pages.count)
                 }
-                .tabViewStyle(.page(indexDisplayMode: .always))
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                progressBar
                 if page < pages.count {
                     Button {
-                        withAnimation { page += 1 }
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            page += 1
+                        }
                     } label: {
-                        Text(page == pages.count - 1 ? "开始设置" : "下一页")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 50)
+                        HStack(spacing: 6) {
+                            Text(page == pages.count - 1 ? "开始设置" : "下一页")
+                            Image(systemName: "arrow.right")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(
+                            LinearGradient(colors: currentColors,
+                                           startPoint: .leading, endPoint: .trailing),
+                            in: Capsule())
+                        .shadow(color: currentColors[0].opacity(0.45), radius: 14, y: 6)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
+                    .buttonStyle(.plain)
                     .padding(.horizontal, 32)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 20)
+                } else {
+                    Color.clear.frame(height: 72)
                 }
             }
             .frame(maxWidth: 480)
             .frame(maxWidth: .infinity)
+            .animation(.easeInOut(duration: 0.45), value: page)
         }
         .localImportPicker(isPresented: $importing) { urls in
             Task {
@@ -600,48 +622,176 @@ struct OnboardingView: View {
         }
     }
 
-    private var startPage: some View {
-        VStack(spacing: 24) {
-            Spacer()
-            AppLogoView(size: 96)
-                .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
-            Text("开始使用")
-                .font(.system(size: 30, weight: .bold, design: .rounded))
-            Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
-                .font(.subheadline)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 36)
-            VStack(spacing: 12) {
-                Button {
-                    model.onboardingDone = true
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        showSettings = true
-                    }
-                } label: {
-                    Label("连接音乐服务器", systemImage: "server.rack")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                Button {
-                    importing = true
-                } label: {
-                    Label("导入本地歌曲或文件夹", systemImage: "folder")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                Button("先逛逛") { finish() }
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(.secondary)
+    /// 页码进度条：当前页拉长成胶囊，其余小圆点。
+    private var progressBar: some View {
+        HStack(spacing: 7) {
+            ForEach(0...pages.count, id: \.self) { index in
+                Capsule()
+                    .fill(index == page
+                          ? AnyShapeStyle(LinearGradient(colors: currentColors,
+                                                         startPoint: .leading,
+                                                         endPoint: .trailing))
+                          : AnyShapeStyle(Color.primary.opacity(0.18)))
+                    .frame(width: index == page ? 26 : 8, height: 8)
             }
-            .padding(.horizontal, 32)
-            Spacer()
+        }
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: page)
+        .accessibilityHidden(true)
+    }
+
+    private func pageView(_ item: Page, index: Int) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 22) {
+                Spacer(minLength: 12)
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: item.colors,
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 168, height: 168)
+                        .blur(radius: 34)
+                        .opacity(0.55)
+                    RoundedRectangle(cornerRadius: 40, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 148, height: 148)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 40, style: .continuous)
+                                .strokeBorder(
+                                    LinearGradient(colors: [.white.opacity(0.55),
+                                                            .white.opacity(0.10)],
+                                                   startPoint: .top, endPoint: .bottom),
+                                    lineWidth: 1)
+                        }
+                        .shadow(color: item.colors[0].opacity(0.35), radius: 24, y: 12)
+                    if index == 0 {
+                        AppLogoView(size: 96)
+                            .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+                    } else {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 60, weight: .semibold))
+                            .foregroundStyle(
+                                LinearGradient(colors: item.colors,
+                                               startPoint: .topLeading,
+                                               endPoint: .bottomTrailing))
+                    }
+                }
+                .accessibilityHidden(true)
+                VStack(spacing: 10) {
+                    Text(LocalizedStringKey(item.title))
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .multilineTextAlignment(.center)
+                    Text(LocalizedStringKey(item.text))
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 32)
+                VStack(spacing: 0) {
+                    ForEach(Array(item.points.enumerated()), id: \.offset) { pointIndex, point in
+                        HStack(spacing: 12) {
+                            Image(systemName: point.icon)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(
+                                    LinearGradient(colors: item.colors,
+                                                   startPoint: .topLeading,
+                                                   endPoint: .bottomTrailing),
+                                    in: RoundedRectangle(cornerRadius: 10,
+                                                         style: .continuous))
+                            Text(LocalizedStringKey(point.text))
+                                .font(.subheadline.weight(.medium))
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        if pointIndex < item.points.count - 1 {
+                            Divider().padding(.leading, 62)
+                        }
+                    }
+                }
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(.white.opacity(scheme == .dark ? 0.14 : 0.45),
+                                      lineWidth: 0.7)
+                }
+                .padding(.horizontal, 28)
+                Spacer(minLength: 12)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var startPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 22) {
+                Spacer(minLength: 12)
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: currentColors,
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 168, height: 168)
+                        .blur(radius: 34)
+                        .opacity(0.55)
+                    AppLogoView(size: 108)
+                        .shadow(color: EchoTheme.shadow(scheme), radius: 18, y: 10)
+                }
+                .accessibilityHidden(true)
+                VStack(spacing: 10) {
+                    Text("开始使用")
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                    Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 36)
+                }
+                VStack(spacing: 12) {
+                    Button {
+                        model.onboardingDone = true
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            showSettings = true
+                        }
+                    } label: {
+                        Label("连接音乐服务器", systemImage: "server.rack")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(
+                                LinearGradient(colors: currentColors,
+                                               startPoint: .leading, endPoint: .trailing),
+                                in: Capsule())
+                            .shadow(color: currentColors[0].opacity(0.45), radius: 14, y: 6)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        importing = true
+                    } label: {
+                        Label("导入本地歌曲或文件夹", systemImage: "folder")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 0.7)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    Button("先逛逛") { finish() }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 32)
+                Spacer(minLength: 12)
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -6650,7 +6800,7 @@ struct SettingsView: View {
                              detail: String) -> some View {
         HStack(spacing: EchoSpace.m) {
             EchoGlyphTile(systemName: icon, tint: settingsTint(icon))
-            Text(title)
+            Text(LocalizedStringKey(title))
                 .font(.body.weight(.medium))
             Spacer(minLength: EchoSpace.s)
             Text(detail).foregroundStyle(.secondary).lineLimit(1)
