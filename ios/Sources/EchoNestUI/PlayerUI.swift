@@ -29,6 +29,27 @@ import AVKit
 // 手势只挂歌名区：上滑 28pt 展开播放页，横滑 56pt 切歌，
 // 跟手橡皮筋；播控键在手势外，点上一首/暂停/下一首绝不误开播放页。
 
+/// 极简样式全屏模糊封面背景：按歌曲身份 Equatable，
+/// 时钟 tick 不触发重画，切歌才换。
+private struct EchoMinimalBlurBackground: View, Equatable {
+    let model: AppModel
+    let track: Track
+
+    static func == (lhs: EchoMinimalBlurBackground,
+                    rhs: EchoMinimalBlurBackground) -> Bool {
+        lhs.track.id == rhs.track.id
+            && lhs.track.sourceID == rhs.track.sourceID
+            && lhs.model === rhs.model
+    }
+
+    var body: some View {
+        CoverView(model: model, track: track, cornerRadius: 0)
+            .scaleEffect(1.6)
+            .blur(radius: 60)
+            .overlay(Color.black.opacity(0.45))
+    }
+}
+
 struct MiniPlayerBar: View {
     @ObservedObject var model: AppModel
     let track: Track
@@ -102,7 +123,7 @@ struct MiniPlayerBar: View {
                                 side: inline ? 32 : 44)
                         } else if playerStyle == .immersive {
                             CoverView(model: model, track: track,
-                                      cornerRadius: 999)
+                                      cornerRadius: 24)
                                 .clipShape(Circle())
                         } else {
                             CoverView(model: model, track: track,
@@ -1240,10 +1261,10 @@ public struct PlayerView: View {
             } else if playerStyle == .minimal,
                       let track = model.currentTrack {
                 // 极简：封面全屏铺满 + 重模糊压暗，只剩氛围。
-                CoverView(model: model, track: track, cornerRadius: 0)
-                    .scaleEffect(1.6)
-                    .blur(radius: 60)
-                    .overlay(Color.black.opacity(0.45))
+                // Equatable 隔离：播放页观察时钟每 tick 重算 body，
+                // 全屏 blur 不能跟着每 tick 重画（主线程被拖死闪退）。
+                EchoMinimalBlurBackground(model: model, track: track)
+                    .equatable()
             } else {
                 backgroundGradient(backgroundColors)
             }
@@ -1934,7 +1955,7 @@ public struct PlayerView: View {
                 VStack(spacing: 8) {
                     HStack(spacing: 12) {
                         CoverView(model: model, track: track,
-                                  cornerRadius: 999)
+                                  cornerRadius: 24)
                             .frame(width: 42, height: 42)
                             .clipShape(Circle())
                             .onTapGesture { goCover() }
@@ -2028,7 +2049,7 @@ public struct PlayerView: View {
             } else {
                 // 沉浸封面态：小圆封面在顶，歌词入口占满中部。
                 VStack(spacing: 18) {
-                    CoverView(model: model, track: track, cornerRadius: 999)
+                    CoverView(model: model, track: track, cornerRadius: 24)
                         .frame(width: 84, height: 84)
                         .clipShape(Circle())
                         .overlay {
@@ -2104,7 +2125,7 @@ public struct PlayerView: View {
                                             ? .lyrics : .queue)
                         })
                 } else {
-                    CoverView(model: model, track: track, cornerRadius: 999)
+                    CoverView(model: model, track: track, cornerRadius: 24)
                         .frame(width: 72, height: 72)
                         .clipShape(Circle())
                     centeredMetadata(track)

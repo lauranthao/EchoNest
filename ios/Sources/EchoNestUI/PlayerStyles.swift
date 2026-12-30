@@ -83,7 +83,8 @@ struct EchoVinylCover: View {
     }
 
     private var progress: Double {
-        guard isCurrent, clock.duration > 0 else { return 0 }
+        guard isCurrent, clock.duration.isFinite, clock.duration > 0,
+              clock.position.isFinite else { return 0 }
         return min(max(clock.position / clock.duration, 0), 1)
     }
 
@@ -250,15 +251,11 @@ struct EchoMiniVinylCover: View {
 struct EchoStyleBackdrop: View {
     let style: EchoPlayerStyle
     let colors: [Color]
-    @ObservedObject var clock: PlaybackClock
+    // 不观察时钟：背景层不随进度 tick 重绘（极简全屏模糊/黑胶细纹
+    // 每 tick 重画会把主线程拖到看门狗杀进程）。进度光带单独观察。
+    let clock: PlaybackClock
     let isPlaying: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var breathing = false
-
-    private var progress: Double {
-        guard clock.duration > 0 else { return 0 }
-        return min(max(clock.position / clock.duration, 0), 1)
-    }
 
     var body: some View {
         ZStack {
@@ -279,17 +276,7 @@ struct EchoStyleBackdrop: View {
                                height: CGFloat(diameter))
                 }
                 // 底部进度光带随播放进度增长，与唱片进度环同步。
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(LinearGradient(
-                            colors: [Color.accentColor,
-                                     .white.opacity(0.75)],
-                            startPoint: .leading, endPoint: .trailing))
-                        .frame(width: geo.size.width * CGFloat(progress),
-                               height: 2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: .bottom)
-                }
+                EchoVinylProgressBand(clock: clock)
 
             case .minimal:
                 // 压暗取色渐变，只留一条主题色细线，安静克制。
@@ -311,7 +298,7 @@ struct EchoStyleBackdrop: View {
                                 .opacity(isPlaying ? 0.55 : 0.32),
                              .clear],
                     center: .top, startRadius: 20,
-                    endRadius: breathing && !reduceMotion ? 540 : 460)
+                    endRadius: isPlaying && !reduceMotion ? 540 : 460)
                 RadialGradient(
                     colors: [Color.accentColor
                                 .opacity(isPlaying ? 0.22 : 0.12),
@@ -323,19 +310,34 @@ struct EchoStyleBackdrop: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onAppear { updateBreathing() }
-        .onChange(of: isPlaying) { _, _ in updateBreathing() }
-        .onChange(of: style) { _, _ in updateBreathing() }
+        // 不用 repeatForever 状态动画：样式切换时视图被移除，
+        // 无限动画事务残留会让 AttributeGraph 反复失效重算。
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.8),
+                   value: isPlaying)
+    }
+}
+
+/// 黑胶底部进度光带：只有这一小条观察时钟。
+private struct EchoVinylProgressBand: View {
+    @ObservedObject var clock: PlaybackClock
+
+    private var progress: Double {
+        guard clock.duration.isFinite, clock.duration > 0,
+              clock.position.isFinite else { return 0 }
+        return min(max(clock.position / clock.duration, 0), 1)
     }
 
-    private func updateBreathing() {
-        guard isPlaying, style == .immersive, !reduceMotion else {
-            breathing = false
-            return
-        }
-        withAnimation(.easeInOut(duration: 3.2)
-            .repeatForever(autoreverses: true)) {
-            breathing = true
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(LinearGradient(
+                    colors: [Color.accentColor,
+                             .white.opacity(0.75)],
+                    startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(0, geo.size.width) * CGFloat(progress),
+                       height: 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .bottom)
         }
     }
 }
@@ -348,36 +350,29 @@ struct EchoStyleSpectrum: View {
     var tint: Color = .accentColor
     var count: Int = 5
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = false
     private let factors: [CGFloat] = [0.55, 0.95, 0.65, 1.0, 0.45, 0.8]
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2.5) {
-            ForEach(0..<min(count, factors.count), id: \.self) { index in
-                Capsule()
-                    .fill(tint)
-                    .frame(width: 2.5,
-                           height: phase && isPlaying
-                               ? 11 * factors[index]
-                               : 3)
+        // TimelineView 驱动，不用 repeatForever 状态动画（切换样式
+        // 移除视图时无限动画残留是闪退/卡死来源）。
+        TimelineView(.animation(minimumInterval: 1 / 20,
+                                paused: !isPlaying || reduceMotion)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 2.5) {
+                ForEach(0..<min(count, factors.count), id: \.self) { index in
+                    let wave = isPlaying && !reduceMotion
+                        ? 0.5 + 0.5 * sin(t * 7 + Double(index) * 1.3)
+                        : 0
+                    Capsule()
+                        .fill(tint)
+                        .frame(width: 2.5,
+                               height: 3 + 8 * factors[index] * CGFloat(wave))
+                }
             }
+            .frame(height: 11)
         }
-        .frame(height: 11)
-        .onAppear { start() }
-        .onChange(of: isPlaying) { _, _ in start() }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-
-    private func start() {
-        guard isPlaying, !reduceMotion else {
-            phase = false
-            return
-        }
-        withAnimation(.easeInOut(duration: 0.42 + Double(count) * 0.03)
-            .repeatForever(autoreverses: true)) {
-            phase = true
-        }
     }
 }
 
@@ -450,7 +445,7 @@ struct EchoPlayerStylePreview: View {
             .frame(width: 46, height: 46)
         } else {
             CoverView(model: model, track: model.currentTrack,
-                      cornerRadius: style == .immersive ? 999
+                      cornerRadius: style == .immersive ? 18
                           : (style == .minimal ? 14 : 9))
                 .frame(width: style == .immersive ? 36 : 46,
                        height: style == .immersive ? 36 : 46)
@@ -467,11 +462,14 @@ struct EchoPlayerStyleSelector: View {
     @Binding var selection: EchoPlayerStyle
 
     var body: some View {
-        LazyVGrid(
-            columns: [GridItem(.flexible(), spacing: 10),
-                      GridItem(.flexible(), spacing: 10)],
-            spacing: 10) {
-            ForEach(EchoPlayerStyle.allCases) { style in
+        // 不用 LazyVGrid：它在 Form/List 里高度变化时（切换样式
+        // 预览变高）会触发列表布局崩溃。用普通两行排版。
+        VStack(spacing: 10) {
+            ForEach(Array(stride(from: 0,
+                                 to: EchoPlayerStyle.allCases.count,
+                                 by: 2)), id: \.self) { rowStart in
+              HStack(spacing: 10) {
+                ForEach(Array(EchoPlayerStyle.allCases[rowStart..<min(rowStart + 2, EchoPlayerStyle.allCases.count)])) { style in
                 Button {
                     selection = style
                     echoSelectionHaptic()
@@ -527,6 +525,8 @@ struct EchoPlayerStyleSelector: View {
                     selection == style
                         ? AccessibilityTraits.isSelected
                         : AccessibilityTraits())
+                }
+              }
             }
         }
         .padding(.vertical, 4)
