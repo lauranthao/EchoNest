@@ -13,40 +13,47 @@ html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 body{margin:0;position:relative;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Arial,sans-serif;color:#1d1d1f;background:#fff;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
 img,video{max-width:100%;height:auto}
 a{text-decoration:none;overflow-wrap:anywhere}code{overflow-wrap:anywhere;word-break:break-all}
-.wrap{width:100%;max-width:1024px;margin:0 auto;padding-left:22px;padding-right:22px}
+.wrap{width:100%;max-width:1120px;margin:0 auto;padding-left:24px;padding-right:24px}
 header,.hero,section,footer{width:100%;max-width:100%}
-header{position:sticky;top:0;z-index:10;background:rgba(22,22,23,.82);backdrop-filter:saturate(180%) blur(20px)}
+header{position:sticky;top:0;z-index:20;background:rgba(22,22,23,.8);backdrop-filter:saturate(180%) blur(20px)}
 .nav{display:flex;align-items:center;gap:16px;min-height:48px;font-size:12px;color:#f5f5f7}.nav a{color:#f5f5f7;opacity:.88;white-space:nowrap}.nav a:hover{opacity:1}.brand{font-size:14px;font-weight:600;letter-spacing:.01em}.nav .links{margin-left:auto;display:flex;gap:34px;align-items:center;min-width:0}
-.hero{text-align:center;padding:96px 0 88px}.hero .ver{font-size:17px;color:#b64400;margin:0 0 8px}
-h1{font-size:clamp(40px,7vw,80px);line-height:1.05;font-weight:700;letter-spacing:-.015em;margin:0;overflow-wrap:anywhere}
-.hero .sub{font-size:clamp(20px,3.4vw,28px);line-height:1.35;color:#1d1d1f;margin:16px auto 0;max-width:min(680px,100%)}
-.hero .links{margin-top:20px;font-size:19px;display:flex;gap:34px;justify-content:center;flex-wrap:wrap}.hero .links a{color:#0066cc}.hero .links a:hover{text-decoration:underline}
-.btn{display:inline-block;max-width:100%;margin-top:28px;padding:11px 24px;border-radius:980px;background:#0071e3;color:#fff;font-size:17px;text-align:center}.btn:hover{background:#0077ed}
-.hero img.logo{display:block;width:min(220px,60vw);max-width:100%;height:auto;margin:64px auto 0;border-radius:48px;box-shadow:0 24px 60px rgba(0,0,0,.18)}
-.hero .note{margin-top:36px;font-size:14px;color:#6e6e73}
-section{padding:110px 0;text-align:center}section.grey{background:#f5f5f7}
-h2{font-size:clamp(32px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing:-.015em;margin:0;overflow-wrap:anywhere}
-.lead{font-size:clamp(18px,2.8vw,24px);line-height:1.45;color:#6e6e73;max-width:min(720px,100%);margin:20px auto 0}
-.lead strong{color:#1d1d1f;font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:56px 44px;margin-top:72px;text-align:left}
-.item{min-width:0;border-top:1px solid #d2d2d7;padding-top:22px}.item h3{font-size:21px;font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}.item p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}
-.shots-title{font-size:24px;font-weight:600;margin:72px 0 0}.shots-title:first-of-type{margin-top:64px}
-.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:40px 28px;margin-top:36px}
-.shots figure{margin:0;min-width:0}.shots img{display:block;width:100%;max-width:100%;height:auto;border-radius:24px;border:1px solid #e8e8ed;box-shadow:0 12px 32px rgba(0,0,0,.10)}
-.shots figcaption{margin-top:14px;font-size:15px;color:#6e6e73;text-align:center}
-.rows{margin:64px auto 0;max-width:min(860px,100%);text-align:left}
-.rowitem{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:16px 44px;border-top:1px solid #d2d2d7;padding:26px 0}.rowitem:last-child{border-bottom:1px solid #d2d2d7}
-.rowitem h3{font-size:20px;font-weight:600;margin:0;overflow-wrap:anywhere}.rowitem p{font-size:16px;line-height:1.6;color:#6e6e73;margin:0}.rowitem p strong{color:#1d1d1f;font-weight:600}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:44px;margin-top:72px;text-align:left}
-.step{min-width:0}.step .num{font-size:15px;color:#6e6e73}.step h3{font-size:21px;font-weight:600;margin:10px 0 8px}.step p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}.step a{color:#0066cc}.step a:hover{text-decoration:underline}
-.faq{margin:56px auto 0;max-width:min(760px,100%);text-align:left}
-.faq details{border-top:1px solid #d2d2d7;padding:20px 0}.faq details:last-child{border-bottom:1px solid #d2d2d7}
-.faq summary{font-size:18px;font-weight:600;cursor:pointer;list-style:none;overflow-wrap:anywhere}.faq summary::-webkit-details-marker{display:none}
+.hero{text-align:center;padding:104px 0 0;background:linear-gradient(180deg,#fff 0%,#fbfbfd 78%,#f5f5f7 100%);overflow:hidden}
+.hero .ver{font-size:17px;font-weight:600;color:#b64400;margin:0 0 10px}
+h1{font-size:clamp(44px,7.5vw,84px);line-height:1.04;font-weight:700;letter-spacing:-.02em;margin:0;overflow-wrap:anywhere}
+.hero .sub{font-size:clamp(21px,3.4vw,29px);line-height:1.32;font-weight:500;color:#1d1d1f;margin:18px auto 0;max-width:min(700px,100%)}
+.hero .links{margin-top:18px;font-size:19px;display:flex;gap:34px;justify-content:center;flex-wrap:wrap}.hero .links a{color:#0066cc}.hero .links a:hover{text-decoration:underline}
+.btn{display:inline-block;max-width:100%;margin-top:30px;padding:12px 26px;border-radius:980px;background:#0071e3;color:#fff;font-size:17px;font-weight:500;text-align:center;box-shadow:0 8px 24px rgba(0,113,227,.28)}.btn:hover{background:#0077ed}
+.hero-shots{display:flex;justify-content:center;align-items:flex-end;gap:28px;margin:68px auto 0;max-width:980px;padding:0 8px}
+.hero-shots figure{margin:0;min-width:0}.hero-shots .side{flex:0 1 252px;transform:translateY(28px)}.hero-shots .main{flex:0 1 304px;position:relative;z-index:1}
+.hero-shots img{display:block;width:100%;height:auto;border-radius:38px;border:1px solid rgba(0,0,0,.08);box-shadow:0 34px 74px rgba(0,0,0,.20),0 6px 18px rgba(0,0,0,.10);background:#fff}
+.hero .note{margin:44px 0 0;padding-bottom:36px;font-size:14px;color:#6e6e73}
+section{padding:124px 0;text-align:center}section.grey{background:#f5f5f7}section.dark{background:#000;color:#f5f5f7}
+.kicker{font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#6e6e73;margin:0 0 16px}section.dark .kicker{color:#a1a1a6}
+h2{font-size:clamp(36px,5.4vw,60px);line-height:1.08;font-weight:700;letter-spacing:-.018em;margin:0;overflow-wrap:anywhere}
+.lead{font-size:clamp(19px,2.8vw,25px);line-height:1.42;color:#6e6e73;max-width:min(740px,100%);margin:22px auto 0}
+.lead strong{color:#1d1d1f;font-weight:600}section.dark .lead{color:#a1a1a6}section.dark .lead strong{color:#f5f5f7}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:24px;margin-top:68px;text-align:left}
+.item{min-width:0;background:#fff;border:1px solid #e8e8ed;border-radius:28px;padding:34px;box-shadow:0 4px 24px rgba(0,0,0,.04)}
+section:not(.grey):not(.dark) .item{background:#f5f5f7;border-color:transparent;box-shadow:none}
+section.dark .item{background:#1d1d1f;border-color:#2c2c2e;box-shadow:none}
+.item h3{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 10px;overflow-wrap:anywhere}.item p{font-size:16px;line-height:1.58;color:#6e6e73;margin:0}section.dark .item p{color:#a1a1a6}
+.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:44px 28px;margin-top:64px}
+.shots figure{margin:0;min-width:0}.shots img{display:block;width:100%;max-width:100%;height:auto;border-radius:28px;border:1px solid rgba(0,0,0,.07);box-shadow:0 22px 48px rgba(0,0,0,.14),0 3px 10px rgba(0,0,0,.06);background:#fff}
+section.dark .shots img{border-color:#2c2c2e;box-shadow:0 26px 56px rgba(0,0,0,.55)}
+.shots figcaption{margin-top:16px;font-size:15px;color:#6e6e73;text-align:center}section.dark .shots figcaption{color:#a1a1a6}
+.rows{margin:68px auto 0;max-width:min(880px,100%);text-align:left}
+.rowitem{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:16px 48px;border-top:1px solid #d2d2d7;padding:30px 0}.rowitem:last-child{border-bottom:1px solid #d2d2d7}
+.rowitem h3{font-size:21px;font-weight:600;margin:0;overflow-wrap:anywhere}.rowitem p{font-size:16px;line-height:1.62;color:#6e6e73;margin:0}.rowitem p strong{color:#1d1d1f;font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:24px;margin-top:68px;text-align:left}
+.step{min-width:0;background:#f5f5f7;border-radius:28px;padding:34px}.step .num{font-size:14px;font-weight:600;letter-spacing:.08em;color:#6e6e73}.step h3{font-size:22px;font-weight:600;margin:14px 0 10px}.step p{font-size:16px;line-height:1.58;color:#6e6e73;margin:0}.step a{color:#0066cc}.step a:hover{text-decoration:underline}
+.faq{margin:60px auto 0;max-width:min(780px,100%);text-align:left}
+.faq details{border-top:1px solid #d2d2d7;padding:22px 0}.faq details:last-child{border-bottom:1px solid #d2d2d7}
+.faq summary{font-size:19px;font-weight:600;cursor:pointer;list-style:none;overflow-wrap:anywhere}.faq summary::-webkit-details-marker{display:none}
 .faq summary::after{content:"+";float:right;color:#6e6e73;font-weight:400}.faq details[open] summary::after{content:"–"}
-.faq p{font-size:16px;line-height:1.6;color:#6e6e73;margin:12px 0 0}.faq a{color:#0066cc}
-footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:36px 0 44px}footer .row{display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:20px;margin-top:20px}footer .row>*{min-width:0}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
-@media(max-width:640px){.wrap{padding-left:20px;padding-right:20px}.nav .links{gap:18px}.nav .links a:not(.lang){display:none}.hero{padding:60px 0 64px}.hero .sub{font-size:21px}.hero .links{gap:16px 24px;font-size:17px}.hero img.logo{width:min(200px,68vw);margin-top:48px;border-radius:40px}section{padding:68px 0}.lead{font-size:19px}.grid,.steps{grid-template-columns:minmax(0,1fr);gap:36px;margin-top:48px}.shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 16px;margin-top:28px}.shots img{border-radius:18px}.shots figcaption{font-size:14px;margin-top:10px}.shots-title{font-size:21px;margin-top:52px}.rows{margin-top:44px}.rowitem{grid-template-columns:minmax(0,1fr);gap:8px;padding:22px 0}.faq{margin-top:40px}footer .right{margin-left:0}}
-@media(max-width:380px){.wrap{padding-left:16px;padding-right:16px}h1{font-size:36px}h2{font-size:30px}.btn{padding:11px 20px;font-size:16px}.hero .links{flex-direction:column;gap:10px;align-items:center}.shots{gap:24px 12px}}
+.faq p{font-size:16px;line-height:1.62;color:#6e6e73;margin:14px 0 0}.faq a{color:#0066cc}
+footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:40px 0 48px}footer .row{display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:22px;margin-top:22px}footer .row>*{min-width:0}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
+@media(max-width:640px){.wrap{padding-left:20px;padding-right:20px}.nav .links{gap:18px}.nav .links a:not(.lang){display:none}.hero{padding-top:64px}.hero .sub{font-size:21px}.hero .links{gap:16px 24px;font-size:17px}.hero-shots{gap:12px;margin-top:48px;padding:0}.hero-shots .side{transform:translateY(14px)}.hero-shots img{border-radius:22px}.hero .note{margin-top:32px}section{padding:76px 0}.lead{font-size:19px}.grid,.steps{grid-template-columns:minmax(0,1fr);gap:16px;margin-top:48px}.item,.step{padding:28px;border-radius:24px}.shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:30px 16px;margin-top:44px}.shots img{border-radius:20px}.shots figcaption{font-size:14px;margin-top:11px}.rows{margin-top:48px}.rowitem{grid-template-columns:minmax(0,1fr);gap:8px;padding:24px 0}.faq{margin-top:44px}footer .right{margin-left:0}}
+@media(max-width:380px){.wrap{padding-left:16px;padding-right:16px}h1{font-size:38px}h2{font-size:32px}.btn{padding:11px 20px;font-size:16px}.hero .links{flex-direction:column;gap:10px;align-items:center}.hero-shots{gap:8px}.hero-shots img{border-radius:18px}.shots{gap:26px 12px}}
 </style>
 </head>
 <body>
@@ -61,11 +68,16 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 <p class="sub">Local files. Your own music servers. Your cloud drives.<br>All in one place.</p>
 <div><a class="btn" href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">Download build103</a></div>
 <div class="links"><a href="https://github.com/lauranthao/EchoNest">View the source &gt;</a><a href="#install">How to install &gt;</a></div>
-<img class="logo" src="../logo.png" alt="EchoNest icon">
+<div class="hero-shots">
+<figure class="side"><img src="../screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="EchoNest Discover"></figure>
+<figure class="main"><img src="../screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="EchoNest Home"></figure>
+<figure class="side"><img src="../screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="EchoNest immersive lyrics"></figure>
+</div>
 <p class="note">iOS 18 or later · Unsigned IPA, self-sign to install · Open source, MPL-2.0</p>
 </div></div>
 
-<section><div class="wrap">
+<section class="grey"><div class="wrap">
+<p class="kicker">Overview</p>
 <h2>Your songs. Wherever they live.</h2>
 <p class="lead">Connect local files, servers, and cloud drives at the same time. One library, one search. <strong>No account, no subscription, no built-in catalog.</strong></p>
 <div class="grid">
@@ -78,10 +90,10 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section class="grey" id="screenshots"><div class="wrap">
-<h2>Screenshots</h2>
-<p class="lead">Home, Discover, Library, Search. Artist and album pages. Settings, servers, and cloud drives. And four players.</p>
-<h3 class="shots-title">Interface</h3>
+<section id="screenshots"><div class="wrap">
+<p class="kicker">Screenshots</p>
+<h2>Interface</h2>
+<p class="lead">Home, Discover, Library, Search. Artist and album pages. Settings, servers, and cloud drives.</p>
 <div class="shots">
 <figure><img src="../screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="EchoNest Home" loading="lazy"><figcaption>Home</figcaption></figure>
 <figure><img src="../screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="EchoNest Discover" loading="lazy"><figcaption>Discover</figcaption></figure>
@@ -92,7 +104,12 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 <figure><img src="../screenshots/6F43F1F2-BA75-471D-B66C-689378D6B331-photo-2AB61EC0-D79C-42D8-94B9-96C6358E464F.jpg" alt="EchoNest Settings" loading="lazy"><figcaption>Settings</figcaption></figure>
 <figure><img src="../screenshots/9DF959C4-39C8-4D55-9BC0-7660477EC6E6-photo-B2BACD83-1587-4469-B24D-E7FC5B4FD227.jpg" alt="EchoNest servers and cloud drives" loading="lazy"><figcaption>Servers &amp; cloud</figcaption></figure>
 </div>
-<h3 class="shots-title">Players</h3>
+</div></section>
+
+<section class="dark"><div class="wrap">
+<p class="kicker">Players</p>
+<h2>Four looks.</h2>
+<p class="lead">Minimal, Classic, Vinyl, Immersive lyrics. Switch any time.</p>
 <div class="shots">
 <figure><img src="../screenshots/3DFC4A1E-971D-4E44-9537-69FD6DB7C60F-photo-F71FE32D-AEAE-483A-B529-1586856E7CCD.jpg" alt="EchoNest minimal player" loading="lazy"><figcaption>Minimal</figcaption></figure>
 <figure><img src="../screenshots/48FDE6FD-3D08-4A8A-89F2-F71D4E292697-photo-60E2D77B-3D0A-4CDD-BEFE-6C733474EB46.jpg" alt="EchoNest classic player" loading="lazy"><figcaption>Classic</figcaption></figure>
@@ -102,6 +119,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section id="sources"><div class="wrap">
+<p class="kicker">Sources</p>
 <h2>Sources</h2>
 <p class="lead">Several sources at once. Playback, artwork, and lyrics come from the source each song belongs to.<br>EchoNest only plays what you have access to. It does not bypass memberships, DRM, or access controls.</p>
 <div class="rows">
@@ -115,6 +133,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section class="grey" id="playback"><div class="wrap">
+<p class="kicker">Playback</p>
 <h2>Playback</h2>
 <p class="lead">Home, Discover, Library, Search. Artist, album, and playlist pages.<br>Search covers local files, all servers, and all cloud drives.</p>
 <div class="grid">
@@ -126,6 +145,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section id="lyrics"><div class="wrap">
+<p class="kicker">Lyrics</p>
 <h2>Lyrics</h2>
 <p class="lead">The artwork moves behind the lyrics.</p>
 <div class="grid">
@@ -136,6 +156,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section class="grey" id="library"><div class="wrap">
+<p class="kicker">Library</p>
 <h2>Library</h2>
 <p class="lead">Favorites, downloads, caches, and stats stay on this device.</p>
 <div class="grid">
@@ -149,6 +170,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section id="install"><div class="wrap">
+<p class="kicker">Install</p>
 <h2>Install</h2>
 <p class="lead">EchoNest is not on the App Store. Download the IPA and sign it yourself.</p>
 <div class="steps">
@@ -159,6 +181,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div></section>
 
 <section class="grey" id="faq"><div class="wrap">
+<p class="kicker">Questions</p>
 <h2>Questions</h2>
 <div class="faq">
 <details><summary>Why is it not on the App Store?</summary><p>EchoNest is released as an unsigned IPA. You sign it with your own Apple ID or developer certificate. See <a href="#install">Install</a>.</p></details>
@@ -171,7 +194,8 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 </div>
 </div></section>
 
-<section><div class="wrap">
+<section class="dark"><div class="wrap">
+<p class="kicker">Privacy</p>
 <h2>Privacy</h2>
 <p class="lead">No account. No subscription. No tracking. No third-party analytics.</p>
 <p class="lead">Server and cloud credentials stay in this device's Keychain. Update checks only ask for the latest version number.</p>
