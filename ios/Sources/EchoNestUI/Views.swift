@@ -6514,7 +6514,7 @@ struct SettingsView: View {
                         settingsRow("slider.horizontal.3", "均衡器", detail: model.eqSettings.presetName)
                     }
                     NavigationLink { SleepTimerView(model: model) } label: {
-                        settingsRow("moon.zzz", "睡眠定时", detail: model.sleepEndDate == nil && !model.sleepAfterTrack ? "关" : "开")
+                        settingsRow("moon.zzz", "睡眠定时", detail: sleepSummary)
                     }
                     NavigationLink { StatsView(model: model) } label: {
                         settingsRow("chart.bar", "听歌报告", detail: "\(model.statsStore.totalPlayCount) 次")
@@ -6613,6 +6613,16 @@ struct SettingsView: View {
     private var playbackSummary: String {
         let rate = model.playbackRate.formatted()
         return model.shuffle ? "随机 · \(rate)×" : "\(rate)×"
+    }
+
+    /// 睡眠定时摘要：显示具体停止时机，而不是只有「开 / 关」。
+    private var sleepSummary: String {
+        if let end = model.sleepEndDate {
+            let minutes = Int(max(0, end.timeIntervalSinceNow) / 60)
+            if minutes >= 60 { return "\(minutes / 60) 小时 \(minutes % 60) 分后停止" }
+            return "\(max(1, minutes)) 分钟后停止"
+        }
+        return model.sleepAfterTrack ? "播完当前歌曲后停止" : "关"
     }
 
     /// 设置项图标配色（iOS 设置风），深浅色一致。

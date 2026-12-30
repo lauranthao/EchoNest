@@ -2118,11 +2118,7 @@ public struct PlayerView: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .contentShape(Rectangle())
+            EchoGlassIconButton(systemName: "ellipsis")
         }
         .buttonStyle(.plain)
         .tint(.white)
@@ -2348,6 +2344,9 @@ public struct PlayerView: View {
             skipControl(isNext: false, width: buttonWidth, height: height,
                         glyphScale: glyphScale)
             ZStack {
+                // 播放中的柔和焦点光环，让中央播放键成为视觉锚点。
+                EchoPlayFocusHalo(isActive: model.isPlaying,
+                                  diameter: min(buttonWidth, height) + 28)
                 if model.isPreparing || model.isBuffering {
                     ProgressView().tint(.white)
                 } else {
@@ -2548,6 +2547,11 @@ public struct PlayerView: View {
                         .frame(width: min(width, size + 16),
                                height: min(height, size + 12))
                 }
+                .overlay(alignment: .bottom) {
+                    // 激活小圆点：随机/循环开启时一眼可辨，不改变按钮布局。
+                    EchoActiveDot(isActive: active)
+                        .offset(y: -(height / 2 - size / 2 - 8))
+                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(EchoTransportButtonStyle(
@@ -2601,6 +2605,13 @@ public struct PlayerView: View {
                              side: side) {
                     echoHaptic()
                     showSleepTimer = true
+                }
+                .overlay(alignment: .topTrailing) {
+                    // 定时剩余时长直接挂在按钮上，不用点开面板确认。
+                    if model.sleepEndDate != nil {
+                        EchoSleepRemainingBadge(endDate: model.sleepEndDate)
+                            .offset(x: 4, y: -4)
+                    }
                 }
                 bottomButton("slider.vertical.3", "均衡器",
                              selected: model.eqSettings.enabled,
@@ -2665,6 +2676,12 @@ public struct PlayerView: View {
                 }
                 .accessibilityLabel("智能 AutoMix")
             }
+            // 队列上下文锚点：当前正在播什么，点卡片回封面。
+            if let track = model.currentTrack {
+                EchoNowPlayingCard(model: model, track: track) {
+                    goCover()
+                }
+            }
             if upNext.isEmpty {
                 VStack(spacing: EchoSpace.m) {
                     Image(systemName: "list.bullet")
@@ -2674,6 +2691,23 @@ public struct PlayerView: View {
                          ? "列表循环开着，会从头继续播"
                          : "这是队列的最后一首")
                         .font(.caption).foregroundStyle(.white.opacity(0.6))
+                    Button {
+                        goCover()
+                    } label: {
+                        Label("回到封面", systemImage: "photo")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(.white.opacity(0.14), in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(.white.opacity(0.16),
+                                                       lineWidth: 0.6)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, EchoSpace.s)
+                    .accessibilityHint("返回播放页封面")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

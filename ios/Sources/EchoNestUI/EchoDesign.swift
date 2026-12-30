@@ -85,6 +85,11 @@ struct EchoPageBackdrop: View {
                 colors: [Color.accentColor.opacity(scheme == .dark ? 0.14 : 0.08),
                          Color.clear],
                 center: .topTrailing, startRadius: 0, endRadius: 380)
+            // 底部补一团更淡的柔光，让长页面滚到底也有层次、不死黑。
+            RadialGradient(
+                colors: [Color.accentColor.opacity(scheme == .dark ? 0.12 : 0.06),
+                         Color.clear],
+                center: .bottomTrailing, startRadius: 0, endRadius: 420)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
