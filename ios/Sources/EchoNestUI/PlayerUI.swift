@@ -99,14 +99,21 @@ struct MiniPlayerBar: View {
                             // 黑胶：迷你条封面圆形旋转，与播放页同步停转。
                             EchoMiniVinylCover(
                                 model: model, track: track,
-                                side: inline ? 30 : 38)
+                                side: inline ? 32 : 44)
+                        } else if playerStyle == .immersive {
+                            CoverView(model: model, track: track,
+                                      cornerRadius: 999)
+                                .clipShape(Circle())
                         } else {
                             CoverView(model: model, track: track,
-                                      cornerRadius: inline ? 8 : EchoRadius.row)
+                                      cornerRadius: playerStyle == .minimal
+                                          ? 14 : (inline ? 8 : EchoRadius.row))
                         }
                     }
-                        .frame(width: inline ? 30 : 38,
-                               height: inline ? 30 : 38)
+                        .frame(width: inline ? 32
+                                   : (playerStyle == .classic ? 38 : 44),
+                               height: inline ? 32
+                                   : (playerStyle == .classic ? 38 : 44))
                         .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
                                 radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading
@@ -124,13 +131,16 @@ struct MiniPlayerBar: View {
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
                         HStack(spacing: 6) {
-                            Text(isLoading ? "加载中…" : track.artist)
+                            Text(isLoading ? "加载中…"
+                                 : (playerStyle == .minimal
+                                    ? "极简播放" : track.artist))
                                 .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary).lineLimit(1)
                             // 沉浸歌词：迷你条带律动频谱，与播放状态联动。
                             if playerStyle == .immersive, !inline {
                                 EchoStyleSpectrum(
-                                    isPlaying: model.isPlaying)
+                                    isPlaying: model.isPlaying,
+                                    count: 6)
                             }
                         }
                     }
@@ -1205,7 +1215,22 @@ public struct PlayerView: View {
     /// 新色在底层显出来，两条渐变叠出交叉淡入。
     private var background: some View {
         ZStack {
-            backgroundGradient(backgroundColors)
+            if playerStyle == .vinyl {
+                // 黑胶：整页深色唱机台面，不用封面取色渐变。
+                LinearGradient(colors: [Color(white: 0.16),
+                                        Color(white: 0.05),
+                                        Color.black],
+                               startPoint: .top, endPoint: .bottom)
+            } else if playerStyle == .minimal,
+                      let track = model.currentTrack {
+                // 极简：封面全屏铺满 + 重模糊压暗，只剩氛围。
+                CoverView(model: model, track: track, cornerRadius: 0)
+                    .scaleEffect(1.6)
+                    .blur(radius: 60)
+                    .overlay(Color.black.opacity(0.45))
+            } else {
+                backgroundGradient(backgroundColors)
+            }
             if let previous = previousBackgroundColors {
                 backgroundGradient(previous)
                     .opacity(Double(1 - backgroundCrossfade))
@@ -1588,8 +1613,21 @@ public struct PlayerView: View {
 
     // MARK: 紧凑单栏（手机竖屏）
 
+    @ViewBuilder
     private func compactContent(_ track: Track, size: CGSize,
                                 topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        if playerStyle == .classic {
+            classicCompactContent(track, size: size, topInset: topInset,
+                                  bottomInset: bottomInset)
+        } else {
+            styledCompactContent(track, size: size, topInset: topInset,
+                                 bottomInset: bottomInset)
+        }
+    }
+
+    private func classicCompactContent(_ track: Track, size: CGSize,
+                                       topInset: CGFloat,
+                                       bottomInset: CGFloat) -> some View {
         let contentWidth = max(0, size.width - 48)
         let controlsWidth = max(0, min(size.width - 64, 420))
         let metrics = ControlMetrics(width: controlsWidth)
@@ -1688,6 +1726,407 @@ public struct PlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+
+    // MARK: 三样式独立布局（一眼分清，不只是换背景）
+    // 经典走 classicCompactContent/classicWideContent 原样不动。
+
+    /// 居中歌名/歌手（歌手可点）+ 收藏/更多，黑胶与沉浸共用。
+    private func centeredMetadata(_ track: Track) -> some View {
+        VStack(spacing: 6) {
+            Text(track.title)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.75)
+            Button {
+                Task {
+                    let artist = await model.resolveArtist(for: track)
+                    onNavigate?(.artist(artist))
+                }
+            } label: {
+                Text(track.artist)
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("打开歌手页：\(track.artist)")
+            HStack(spacing: 18) {
+                FavoriteStarButton(model: model, track: track)
+                moreMenu(track)
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    /// 唱机风圆钮播控：金属圆钮，播放键最大。
+    private func knobTransport(width: CGFloat) -> some View {
+        let unit = min(width / 5, 76)
+        return HStack(spacing: 0) {
+            transportButton(icon: "shuffle", label: "随机播放",
+                            size: 15, width: unit, height: 64,
+                            active: model.shuffle, disabled: false) {
+                echoHaptic(); model.shuffle.toggle()
+            }
+            skipControl(isNext: false, width: unit, height: 64,
+                        glyphScale: 0.9)
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(
+                        colors: [Color(white: 0.92), Color(white: 0.55)],
+                        startPoint: .top, endPoint: .bottom))
+                    .frame(width: 68, height: 68)
+                    .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
+                if model.isPreparing || model.isBuffering {
+                    ProgressView().tint(.black)
+                } else {
+                    EchoPlayPauseButton(
+                        isPlaying: model.isPlaying, hitSize: 68,
+                        symbolSize: 30, tintWhite: false) {
+                        echoHaptic()
+                        Task { await model.toggle() }
+                    }
+                }
+            }
+            .frame(width: unit, height: 72)
+            skipControl(isNext: true, width: unit, height: 64,
+                        glyphScale: 0.9)
+            transportButton(icon: model.repeatMode == .one
+                                ? "repeat.1" : "repeat",
+                            label: "循环", size: 15, width: unit,
+                            height: 64,
+                            active: model.repeatMode != .off,
+                            disabled: false) {
+                echoHaptic(); model.cycleRepeatMode()
+            }
+        }
+        .frame(width: width)
+    }
+
+    /// 悬浮玻璃胶囊控制（沉浸）：进度 + 播控 + 歌词/队列。
+    private func floatingCapsule(track: Track, width: CGFloat,
+                                 metrics: ControlMetrics,
+                                 lyricsSelected: Bool,
+                                 queueSelected: Bool,
+                                 onLyrics: @escaping () -> Void,
+                                 onQueue: @escaping () -> Void) -> some View {
+        VStack(spacing: 2) {
+            progress(metrics: metrics)
+            transport(width: width - 32, height: 58)
+            HStack(spacing: 28) {
+                bottomButton("quote.bubble", "歌词",
+                             selected: lyricsSelected, action: onLyrics)
+                bottomButton("list.bullet", "待播清单",
+                             selected: queueSelected, action: onQueue)
+                moreMenu(track)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 10).padding(.bottom, 8)
+        .frame(width: width)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 30,
+                                         style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// 极简底部玻璃条：只有歌名歌手 + 上下首/播放 + 小入口。
+    private func minimalGlassBar(track: Track, width: CGFloat,
+                                 metrics: ControlMetrics,
+                                 lyricsSelected: Bool,
+                                 queueSelected: Bool,
+                                 onLyrics: @escaping () -> Void,
+                                 onQueue: @escaping () -> Void) -> some View {
+        VStack(spacing: 4) {
+            progress(metrics: metrics)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.headline).foregroundStyle(.white)
+                        .lineLimit(1)
+                    Button {
+                        Task {
+                            let artist = await model.resolveArtist(for: track)
+                            onNavigate?(.artist(artist))
+                        }
+                    } label: {
+                        Text(track.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开歌手页：\(track.artist)")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                skipControl(isNext: false, width: 48, height: 56,
+                            glyphScale: 0.85)
+                if model.isPreparing || model.isBuffering {
+                    ProgressView().tint(.white)
+                        .frame(width: 56, height: 56)
+                } else {
+                    EchoPlayPauseButton(
+                        isPlaying: model.isPlaying, hitSize: 56,
+                        symbolSize: 34, tintWhite: true) {
+                        echoHaptic()
+                        Task { await model.toggle() }
+                    }
+                }
+                skipControl(isNext: true, width: 48, height: 56,
+                            glyphScale: 0.85)
+            }
+            HStack(spacing: 24) {
+                bottomButton("quote.bubble", "歌词",
+                             selected: lyricsSelected, action: onLyrics)
+                bottomButton("list.bullet", "待播清单",
+                             selected: queueSelected, action: onQueue)
+                FavoriteStarButton(model: model, track: track)
+                moreMenu(track)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12).padding(.bottom, 10)
+        .frame(width: width)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 28,
+                                         style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(.white.opacity(0.16), lineWidth: 0.7)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func styledCompactContent(_ track: Track, size: CGSize,
+                                      topInset: CGFloat,
+                                      bottomInset: CGFloat) -> some View {
+        let width = max(0, min(size.width - 32, 520))
+        let controlsWidth = max(0, min(size.width - 48, 440))
+        let metrics = ControlMetrics(width: controlsWidth)
+        let page = compactPage
+        let availH = max(0, size.height - topInset - bottomInset - 42)
+        return ZStack(alignment: .bottom) {
+            if page != .cover {
+                // 歌词/队列：顶部小圆封面（沉浸）/小封面 + 面板占满，
+                // 控制悬浮底部，不再是经典的整列控制块。
+                VStack(spacing: 8) {
+                    HStack(spacing: 12) {
+                        CoverView(model: model, track: track,
+                                  cornerRadius: 999)
+                            .frame(width: 42, height: 42)
+                            .clipShape(Circle())
+                            .onTapGesture { goCover() }
+                            .accessibilityLabel("回到封面")
+                        metadataColumn(track)
+                        FavoriteStarButton(model: model, track: track)
+                        moreMenu(track)
+                    }
+                    .frame(width: controlsWidth)
+                    panel(track, page: page == .queue ? .queue : .lyrics,
+                          controlsVisible: !controlsCollapsed,
+                          bottomOverlayHeight: 190,
+                          closable: true, isVisible: true)
+                        .frame(width: width)
+                        .padding(.bottom, 176)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .top)
+                .padding(.top, topInset + 34)
+                floatingCapsule(track: track, width: controlsWidth,
+                                metrics: metrics,
+                                lyricsSelected: page == .lyrics,
+                                queueSelected: page == .queue,
+                                onLyrics: toggleLyricsCompact,
+                                onQueue: toggleQueueCompact)
+                    .padding(.bottom, bottomInset + 10)
+                    .opacity(controlsCollapsed ? 0 : 1)
+                    .allowsHitTesting(!controlsCollapsed)
+            } else if playerStyle == .vinyl {
+                // 黑胶：深色唱机台面整卡，唱片居中大圆旋转，
+                // 歌名在唱片下，圆钮播控，进度环绕唱片（无直线条）。
+                let disc = max(180, min(width - 56, availH * 0.52, 460))
+                VStack(spacing: 14) {
+                    EchoVinylCover(model: model, track: track,
+                                   side: disc, isCurrent: true)
+                        .onTapGesture { openLyrics() }
+                    centeredMetadata(track)
+                    if let message = model.playbackErrorMessage {
+                        PlaybackErrorBanner(model: model, message: message)
+                    }
+                    knobTransport(width: controlsWidth)
+                    bottomBar(width: controlsWidth,
+                              lyricsSelected: false, queueSelected: false,
+                              onLyrics: toggleLyricsCompact,
+                              onQueue: toggleQueueCompact)
+                        .frame(height: 44)
+                }
+                .padding(.vertical, 22).padding(.horizontal, 16)
+                .frame(width: width)
+                .background(
+                    LinearGradient(colors: [Color(white: 0.20),
+                                            Color(white: 0.09)],
+                                   startPoint: .top, endPoint: .bottom),
+                    in: RoundedRectangle(cornerRadius: 32,
+                                         style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 32, style: .continuous)
+                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.7)
+                }
+                .shadow(color: .black.opacity(0.55), radius: 24, y: 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, topInset + 30)
+                .padding(.bottom, bottomInset + 8)
+            } else if playerStyle == .minimal {
+                // 极简：全屏模糊封面（背景层），底部一条玻璃条。
+                VStack {
+                    Spacer()
+                    if let message = model.playbackErrorMessage {
+                        PlaybackErrorBanner(model: model, message: message)
+                            .padding(.bottom, 10)
+                    }
+                    minimalGlassBar(track: track, width: width,
+                                    metrics: metrics,
+                                    lyricsSelected: false,
+                                    queueSelected: false,
+                                    onLyrics: toggleLyricsCompact,
+                                    onQueue: toggleQueueCompact)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, bottomInset + 12)
+            } else {
+                // 沉浸封面态：小圆封面在顶，歌词入口占满中部。
+                VStack(spacing: 18) {
+                    CoverView(model: model, track: track, cornerRadius: 999)
+                        .frame(width: 84, height: 84)
+                        .clipShape(Circle())
+                        .overlay {
+                            Circle().strokeBorder(.white.opacity(0.25),
+                                                  lineWidth: 1)
+                        }
+                        .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
+                    centeredMetadata(track)
+                    Button { openLyrics() } label: {
+                        Label("打开歌词", systemImage: "quote.bubble.fill")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .frame(minHeight: 50)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .padding(.top, topInset + 52)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .top)
+                floatingCapsule(track: track, width: controlsWidth,
+                                metrics: metrics,
+                                lyricsSelected: false,
+                                queueSelected: false,
+                                onLyrics: toggleLyricsCompact,
+                                onQueue: toggleQueueCompact)
+                    .padding(.bottom, bottomInset + 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(controlReveal)
+    }
+
+    private func styledWideContent(_ track: Track, size: CGSize,
+                                   topInset: CGFloat, bottomInset: CGFloat,
+                                   leadingInset: CGFloat,
+                                   trailingInset: CGFloat) -> some View {
+        let layout = EchoAdaptiveLayout(size: size)
+        let phoneLandscape = size.height < 430
+        let gutter: CGFloat = phoneLandscape ? 24 : layout.playerColumnGutter
+        let leading = max(leadingInset, phoneLandscape ? 20 : layout.pagePadding)
+        let trailing = max(trailingInset, phoneLandscape ? 20 : layout.pagePadding)
+        let topPad = topInset + (phoneLandscape ? 12 : 34)
+        let bottomPad = bottomInset + 10
+        let availH = max(0, size.height - topPad - bottomPad)
+        let contentWidth = max(0, size.width - leading - trailing)
+        // 沉浸左栏收窄让歌词占大头；黑胶/极简左右近半。
+        let leftWidth = playerStyle == .immersive
+            ? min(340, contentWidth * 0.34)
+            : min(layout.playerLeftColumnMaxWidth, contentWidth * 0.48)
+        let rightWidth = max(0, contentWidth - gutter - leftWidth)
+        let controlsWidth = min(leftWidth, 440)
+        let metrics = ControlMetrics(width: controlsWidth)
+        let disc = max(140, min(leftWidth - 40, availH * 0.58, 480))
+        return HStack(alignment: .top, spacing: gutter) {
+            VStack(spacing: 14) {
+                if playerStyle == .vinyl {
+                    EchoVinylCover(model: model, track: track,
+                                   side: disc, isCurrent: true)
+                    centeredMetadata(track)
+                    knobTransport(width: controlsWidth)
+                } else if playerStyle == .minimal {
+                    Spacer()
+                    minimalGlassBar(
+                        track: track, width: leftWidth, metrics: metrics,
+                        lyricsSelected: panelPage == .lyrics,
+                        queueSelected: panelPage == .queue,
+                        onLyrics: { selectPanelWide(.lyrics) },
+                        onQueue: {
+                            selectPanelWide(panelPage == .queue
+                                            ? .lyrics : .queue)
+                        })
+                } else {
+                    CoverView(model: model, track: track, cornerRadius: 999)
+                        .frame(width: 72, height: 72)
+                        .clipShape(Circle())
+                    centeredMetadata(track)
+                    floatingCapsule(
+                        track: track, width: controlsWidth,
+                        metrics: metrics,
+                        lyricsSelected: panelPage == .lyrics,
+                        queueSelected: panelPage == .queue,
+                        onLyrics: { selectPanelWide(.lyrics) },
+                        onQueue: {
+                            selectPanelWide(panelPage == .queue
+                                            ? .lyrics : .queue)
+                        })
+                    Spacer()
+                }
+                if playerStyle == .vinyl {
+                    bottomBar(width: controlsWidth,
+                              lyricsSelected: panelPage == .lyrics,
+                              queueSelected: panelPage == .queue,
+                              onLyrics: { selectPanelWide(.lyrics) },
+                              onQueue: {
+                                  selectPanelWide(panelPage == .queue
+                                                  ? .lyrics : .queue)
+                              })
+                        .frame(height: 44)
+                }
+            }
+            .padding(playerStyle == .vinyl ? 18 : 0)
+            .frame(width: leftWidth, height: availH)
+            .background {
+                if playerStyle == .vinyl {
+                    RoundedRectangle(cornerRadius: 32, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(white: 0.20),
+                                     Color(white: 0.09)],
+                            startPoint: .top, endPoint: .bottom))
+                }
+            }
+            panel(track, page: panelPage, controlsVisible: true,
+                  bottomOverlayHeight: 0, closable: false)
+                .frame(width: rightWidth, height: availH)
+        }
+        .padding(.top, topPad).padding(.bottom, bottomPad)
+        .padding(.leading, leading).padding(.trailing, trailing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .opacity(controlReveal)
+    }
+
+
     private func headerAnimation(presented: Bool) -> Animation? {
         guard !reduceMotion else { return nil }
         return echoSmooth(duration: presented ? 0.40 : 0.24)
@@ -1727,7 +2166,25 @@ public struct PlayerView: View {
 
     // MARK: 双栏（大屏 / 折叠展开 / 手机横屏）
 
+    @ViewBuilder
     private func wideContent(_ track: Track, size: CGSize,
+                             topInset: CGFloat, bottomInset: CGFloat,
+                             leadingInset: CGFloat,
+                             trailingInset: CGFloat) -> some View {
+        if playerStyle == .classic {
+            classicWideContent(track, size: size, topInset: topInset,
+                               bottomInset: bottomInset,
+                               leadingInset: leadingInset,
+                               trailingInset: trailingInset)
+        } else {
+            styledWideContent(track, size: size, topInset: topInset,
+                              bottomInset: bottomInset,
+                              leadingInset: leadingInset,
+                              trailingInset: trailingInset)
+        }
+    }
+
+    private func classicWideContent(_ track: Track, size: CGSize,
                              topInset: CGFloat, bottomInset: CGFloat,
                              leadingInset: CGFloat,
                              trailingInset: CGFloat) -> some View {

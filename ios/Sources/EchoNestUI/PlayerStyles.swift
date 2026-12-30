@@ -32,9 +32,9 @@ enum EchoPlayerStyle: String, CaseIterable, Identifiable, Codable, Sendable {
     var subtitle: String {
         switch self {
         case .classic: return "大封面 · 完整控制"
-        case .vinyl: return "唱盘旋转 · 暂停停转"
-        case .minimal: return "大封面 · 少按钮"
-        case .immersive: return "流动背景 · 大歌词"
+        case .vinyl: return "唱机台面 · 大圆唱片"
+        case .minimal: return "全屏模糊 · 底部玻璃条"
+        case .immersive: return "歌词满屏 · 悬浮胶囊"
         }
     }
 
@@ -437,7 +437,7 @@ struct EchoPlayerStylePreview: View {
     @ViewBuilder
     private var previewCover: some View {
         if style.usesVinylCover, let track = model.currentTrack {
-            EchoMiniVinylCover(model: model, track: track, side: 46)
+            EchoMiniVinylCover(model: model, track: track, side: 52)
         } else if style.usesVinylCover {
             ZStack {
                 Circle().fill(Color(white: 0.1))
@@ -450,9 +450,13 @@ struct EchoPlayerStylePreview: View {
             .frame(width: 46, height: 46)
         } else {
             CoverView(model: model, track: model.currentTrack,
-                      cornerRadius: style == .minimal ? 12 : 9)
-                .frame(width: style == .immersive ? 34 : 46,
-                       height: style == .immersive ? 34 : 46)
+                      cornerRadius: style == .immersive ? 999
+                          : (style == .minimal ? 14 : 9))
+                .frame(width: style == .immersive ? 36 : 46,
+                       height: style == .immersive ? 36 : 46)
+                .clipShape(style == .immersive
+                           ? AnyShape(Circle())
+                           : AnyShape(RoundedRectangle(cornerRadius: 14)))
         }
     }
 }
