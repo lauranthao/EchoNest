@@ -116,4 +116,38 @@ struct EchoAmbient: View {
             .accessibilityHidden(true)
     }
 }
+
+/// 曲目行按压高亮。
+struct EchoRowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.09 : 0))
+                    .padding(.horizontal, -6)
+            }
+    }
+}
+
+/// 搜索中的占位行。
+struct EchoSearchSkeleton: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 8).frame(width: 48, height: 48)
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 4).frame(maxWidth: 200).frame(height: 13)
+                        RoundedRectangle(cornerRadius: 4).frame(maxWidth: 120).frame(height: 11)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .foregroundStyle(Color.primary.opacity(0.10))
+        .modifier(EchoPulse())
+        .accessibilityElement()
+        .accessibilityLabel("搜索中…")
+    }
+}
 #endif

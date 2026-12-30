@@ -96,6 +96,12 @@ struct MiniPlayerBar: View {
                     }
                         .frame(width: inline ? 32 : (embedded ? 38 : 48),
                                height: inline ? 32 : (embedded ? 38 : 48))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: playerStyle.usesVinylCover || playerStyle == .immersive
+                                                ? 24 : (playerStyle == .minimal ? 14 : (inline ? 8 : EchoRadius.row)),
+                                             style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.6)
+                        }
                         .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
                                 radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading
@@ -275,8 +281,9 @@ private struct EchoMiniControlButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .background(Circle().fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0)))
             .scaleEffect(configuration.isPressed && !reduceMotion
-                         ? 0.92 : 1)
+                         ? 0.86 : 1)
             .opacity(configuration.isPressed ? 0.62 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                        value: configuration.isPressed)

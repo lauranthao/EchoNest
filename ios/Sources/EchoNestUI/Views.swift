@@ -1402,24 +1402,22 @@ struct TrackCard: View {
 /// 当前曲播放柱（3 根，播放时动、暂停静止）。
 struct NowPlayingBars: View {
     let isPlaying: Bool
-    @State private var phase = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            ForEach(0..<3, id: \.self) { index in
-                Capsule()
-                    .fill(EchoTheme.accent)
-                    .frame(width: 3, height: barHeight(index))
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !isPlaying || reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(0..<4, id: \.self) { index in
+                    let wave = abs(sin(time * (3.1 + Double(index) * 0.9) + Double(index) * 1.7))
+                    Capsule()
+                        .fill(EchoTheme.accent)
+                        .frame(width: 3, height: isPlaying && !reduceMotion ? 4 + 12 * wave : [7, 12, 9, 6][index])
+                }
             }
+            .frame(width: 18, height: 16, alignment: .bottom)
         }
-        .frame(width: 16, height: 14, alignment: .bottom)
-        .onAppear { phase = true }
-        .animation(isPlaying
-                   ? .easeInOut(duration: 0.45).repeatForever(autoreverses: true)
-                   : .default, value: phase)
-    }
-    private func barHeight(_ index: Int) -> CGFloat {
-        guard isPlaying else { return [6, 10, 8][index] }
-        return phase ? [12, 6, 10][index] : [6, 12, 7][index]
+        .accessibilityHidden(true)
     }
 }
 
@@ -1450,8 +1448,11 @@ struct TrackRow: View {
                     if showCover {
                         CoverView(model: model, track: track,
                                   cornerRadius: detailStyle ? 8 : EchoRadius.row)
-                            .frame(width: detailStyle ? 48 : 44,
-                                   height: detailStyle ? 48 : 44)
+                            .frame(width: 48, height: 48)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: detailStyle ? 8 : EchoRadius.row, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                            }
                             .overlay {
                                 if isCurrent {
                                     ZStack {
@@ -1509,7 +1510,7 @@ struct TrackRow: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(DetailPressButtonStyle(enabled: detailStyle))
+            .buttonStyle(EchoRowPressStyle())
 
             if track.sourceID != model.localSource.id && model.isDownloaded(track) {
                 Image(systemName: "arrow.down.circle.fill")
@@ -1519,7 +1520,8 @@ struct TrackRow: View {
             case .duration:
                 if let duration = echoClock(track.durationSeconds) {
                     Text(duration).font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.tertiary)
+                        .frame(minWidth: 40, alignment: .trailing)
                         .padding(.trailing, 2)
                 }
             case .menu:
@@ -1548,6 +1550,7 @@ struct TrackRow: View {
                     .padding(.horizontal, -8)
             }
         }
+        .alignmentGuide(.listRowSeparatorLeading) { _ in showCover ? 60 : 40 }
         .contextMenu {
             TrackMenuItems(model: model, track: track,
                            onAddToPlaylist: { showAddToPlaylist = true },
@@ -6235,25 +6238,30 @@ struct SearchView: View {
         return (best?.0 ?? 0) >= 50 ? best?.1 : nil
     }
 
+    @Environment(\.echoNavigate) private var navigate
+
     private var browseSection: some View {
         Section {
-            browseLink(.songs, "歌曲", "\(model.allSongs.count) 首", "music.note", [.pink, .red])
-            browseLink(.albums, "专辑", "\(model.allAlbums.count) 张", "square.stack.fill", [.blue, .indigo])
-            browseLink(.artists, "歌手", "\(model.allArtists.count) 位", "music.mic", [.purple, .indigo])
-            browseLink(.playlists, "歌单", "\(model.playlists.count) 个", "music.note.list", [.orange, .pink])
-            browseLink(.favorites, "收藏", "\(model.favorites.count) 首", "star.fill", [.teal, .blue])
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: EchoSpace.m)], spacing: EchoSpace.m) {
+                browseTile(.songs, "歌曲", "\(model.allSongs.count) 首", "music.note", [.pink, .red])
+                browseTile(.albums, "专辑", "\(model.allAlbums.count) 张", "square.stack.fill", [.blue, .indigo])
+                browseTile(.artists, "歌手", "\(model.allArtists.count) 位", "music.mic", [.purple, .indigo])
+                browseTile(.playlists, "歌单", "\(model.playlists.count) 个", "music.note.list", [.orange, .pink])
+                browseTile(.favorites, "收藏", "\(model.favorites.count) 首", "star.fill", [.teal, .blue])
+            }
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
         } header: {
             Text("浏览").font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
         }
     }
 
-    private func browseLink(_ destination: EchoDestination, _ title: String, _ detail: String,
+    private func browseTile(_ destination: EchoDestination, _ title: String, _ detail: String,
                             _ icon: String, _ colors: [Color]) -> some View {
-        NavigationLink(value: destination) {
+        Button { navigate(destination) } label: {
             EchoColorCard(title: title, detail: detail, icon: icon, colors: colors)
         }
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
+        .buttonStyle(.borderless)
     }
 
     var body: some View {
@@ -6268,14 +6276,17 @@ struct SearchView: View {
                     .listRowInsets(EdgeInsets(top: 4, leading: EchoSpace.l,
                                               bottom: 4, trailing: EchoSpace.l))
                 if model.isSearching {
-                    HStack { ProgressView(); Text("搜索中…") }
-                        .frame(minHeight: 44)
+                    EchoSearchSkeleton()
+                        .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
                 if scope == .all, let topResult {
                     Section {
                         topResultRow(topResult)
+                            .padding(12)
+                            .background(EchoTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     } header: {
                         Text("最佳结果").listRowBackground(Color.clear)
                     }
@@ -6493,9 +6504,9 @@ struct SearchView: View {
                 ForEach(Array(model.searchArtists.prefix(scope == .all ? 5 : 50))) { artist in
                     NavigationLink(value: EchoDestination.artist(artist)) {
                         HStack(spacing: EchoSpace.m) {
-                            ArtistCoverView(model: model, artist: artist, cornerRadius: 22)
-                                .frame(width: 44, height: 44)
-                            Text(artist.name).lineLimit(1)
+                            ArtistCoverView(model: model, artist: artist, cornerRadius: 28)
+                                .frame(width: 56, height: 56)
+                            Text(artist.name).font(.body.weight(.semibold)).lineLimit(1)
                             Spacer()
                             sourceBadge(isLocal: artist.sourceID == model.localSource.id)
                         }
@@ -6511,7 +6522,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                         .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌手").listRowBackground(Color.clear) }
+            } header: { Text("歌手").font(.title2.bold()).foregroundStyle(.primary).textCase(nil) }
         }
     }
 
@@ -6544,7 +6555,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                         .listRowBackground(Color.clear)
                 }
-            } header: { Text("专辑").listRowBackground(Color.clear) }
+            } header: { Text("专辑").font(.title2.bold()).foregroundStyle(.primary).textCase(nil) }
         }
     }
 
@@ -6577,7 +6588,7 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                         .listRowBackground(Color.clear)
                 }
-            } header: { Text("歌单").listRowBackground(Color.clear) }
+            } header: { Text("歌单").font(.title2.bold()).foregroundStyle(.primary).textCase(nil) }
         }
     }
 
@@ -6649,26 +6660,23 @@ struct SettingsView: View {
         NavigationStack(path: $path) {
             Form {
                 Section {
-                    EchoColorCard(title: "EchoNest",
-                                  detail: "\(model.allSongs.count) 首歌曲 · \(model.serverAccounts.count) 台服务器",
-                                  icon: "waveform", colors: [EchoTheme.accent, .indigo])
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                }
-                Section {
                     HStack(spacing: EchoSpace.l) {
-                        AppLogoView(size: 60)
-                            .shadow(color: EchoTheme.accent.opacity(0.28), radius: 12, y: 5)
+                        AppLogoView(size: 68)
+                            .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("EchoNest").font(.echoRoundedTitle)
-                            Text("属于自己的音乐库")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                            Text("EchoNest").font(.title2.bold())
+                            Text("\(model.allSongs.count) 首歌曲 · \(model.serverAccounts.count) 台服务器")
+                                .font(.subheadline).opacity(0.85)
                         }
                         Spacer(minLength: 0)
                     }
-                    .padding(.vertical, EchoSpace.s)
+                    .foregroundStyle(.white)
+                    .padding(18)
+                    .background(LinearGradient(colors: [EchoTheme.accent, .indigo],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
                 }
                 Section("音乐来源") {
                     NavigationLink {
@@ -6860,7 +6868,7 @@ struct SettingsView: View {
     private func settingsRow(_ icon: String, _ title: String,
                              detail: String) -> some View {
         HStack(spacing: EchoSpace.m) {
-            EchoGlyphTile(systemName: icon, tint: settingsTint(icon))
+            EchoGlyphTile(systemName: icon, tint: settingsTint(icon), side: 32)
             Text(LocalizedStringKey(title))
                 .font(.body.weight(.medium))
             Spacer(minLength: EchoSpace.s)
@@ -6902,28 +6910,29 @@ struct AppearanceSettingsView: View {
                 .labelsHidden()
             }
             Section("强调色") {
-                Picker("主题色", selection: $model.themeAccent) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64))], spacing: 12) {
                     ForEach(ThemeAccent.allCases, id: \.self) { accent in
-                        HStack(spacing: 12) {
-                            Circle()
-                                .fill(Color(red: accent.rgb.red,
-                                            green: accent.rgb.green,
-                                            blue: accent.rgb.blue))
-                                .frame(width: 20, height: 20)
-                                .overlay {
-                                    Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1)
-                                }
-                                .shadow(color: Color(red: accent.rgb.red,
-                                                     green: accent.rgb.green,
-                                                     blue: accent.rgb.blue).opacity(0.4),
-                                        radius: 4, y: 2)
-                            Text(accent.displayName)
+                        let color = Color(red: accent.rgb.red, green: accent.rgb.green, blue: accent.rgb.blue)
+                        let selected = model.themeAccent == accent
+                        Button { model.themeAccent = accent } label: {
+                            VStack(spacing: 6) {
+                                Circle().fill(color)
+                                    .frame(width: 44, height: 44)
+                                    .overlay {
+                                        if selected {
+                                            Image(systemName: "checkmark").font(.headline.bold()).foregroundStyle(.white)
+                                        }
+                                    }
+                                Text(accent.displayName).font(.caption)
+                                    .foregroundStyle(selected ? .primary : .secondary)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .tag(accent)
+                        .buttonStyle(.borderless)
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
                     }
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+                .padding(.vertical, 8)
             }
             Section("播放器样式") {
                 // 实时预览：当前歌曲封面 + 播放状态，黑胶会转、
