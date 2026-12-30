@@ -1,23 +1,22 @@
 <p align="center">
-  <img src="docs/logo.png" alt="EchoNest" width="128">
+  <img src="docs/logo.png" alt="EchoNest" width="112">
 </p>
 
 <h1 align="center">EchoNest</h1>
 
 <p align="center">
-  <strong>Local files + music servers + cloud drives, merged into one library.</strong><br>
-  No account, no subscription, no tracking, and no built-in online catalog — what you can listen to depends on what is in your own files, servers, and cloud drives.
+  A music player for iOS. Local files, your own music servers, and your cloud drives, in one place.<br>
+  No account. No subscription. No tracking. No built-in online catalog.
 </p>
 
 <p align="center">
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="Version 0.1.0 build103" src="https://img.shields.io/badge/version-0.1.0%20build103-ff5f8f?style=flat-square"></a>
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="iOS 18+" src="https://img.shields.io/badge/iOS-18%2B-111827?style=flat-square&logo=apple&logoColor=white"></a>
-  <a href="LICENSE"><img alt="License MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-6d5cff?style=flat-square"></a>
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-native-f05138?style=flat-square&logo=swift&logoColor=white">
+  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="Version 0.1.0 build103" src="https://img.shields.io/badge/version-0.1.0%20build103-111827?style=flat-square"></a>
+  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="iOS 18+" src="https://img.shields.io/badge/iOS-18%2B-6b7280?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-6b7280?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><strong>⬇ Download the latest build103</strong></a>
+  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><strong>Download build103</strong></a>
   &nbsp;·&nbsp;
   <a href="https://lauranthao.github.io/EchoNest/en/">Website</a>
   &nbsp;·&nbsp;
@@ -26,102 +25,105 @@
 
 ---
 
-## Overview
+## Basics
 
 | Item | Details |
 | --- | --- |
-| Latest release | **0.1.0 build103** ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103)) |
-| Requirements | iOS 18 or later (iPhone / iPad, adaptive layout for large and foldable form factors) |
+| Latest version | 0.1.0 build103 ([download the IPA](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103)) |
+| Requirements | iOS 18 or later, iPhone / iPad |
 | Bundle ID | `com.haostudio.echonest` |
 | Publisher | HAo Studio |
 | Website | [English](https://lauranthao.github.io/EchoNest/en/) · [中文](https://lauranthao.github.io/EchoNest/) |
 | License | [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) |
 
-> EchoNest only plays content you are entitled to access: your local files, your own servers, and your own cloud drives. It does not bypass any membership, DRM, or access control.
+EchoNest only plays what you have access to: your local files, your servers, your cloud drives. It does not bypass memberships, DRM, or access controls.
 
 ## Features
 
-### 🎵 Library sources (connect several at once)
+### Sources
 
-- **Local music** — import single files or whole folders (mp3 / flac / ogg / opus / ape / wma / dsf / dff / wv / tta / mpc / aac / ac3 / dts / amr and more; formats the system cannot decode are transcoded automatically). Same-name lyrics files (`.lrc` / `.yrc` / `.qrc` / `.ttml` and more) are picked up automatically; you can edit title / artist / album, import lyrics, and set a custom cover. Files named “Artist - Title” get the artist parsed automatically.
-- **Music servers (multiple online at once)** — Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music (fnOS, unofficial private API), Songloft, Audiobookshelf (audiobooks / podcasts), and Plex (with your own account token). SMB / NFS shares are also supported read-only (SMB2, NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4; playback downloads the whole song to cache first). Each server keeps its own account; library and search merge concurrently, and playback, artwork, lyrics, and star sync route to the server a song belongs to. Deleting a server deletes its data too (index, favorites, recents, queue, caches, credentials).
-- **Apple Music** — authorize with MusicKit to search the subscription catalog and play your library and subscription songs (subscription required; playback uses the system player, so EQ / rate do not apply; self-signed builds may lack the MusicKit entitlement and fail authorization).
-- **WebDAV cloud drives (multiple accounts at once)** — Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, and generic WebDAV presets. Pick which folders to scan; only those are indexed.
-- **Chinese cloud drives, direct** — Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, and 123 Pan; sign in inside the app and credentials are captured automatically (manual token / cookie entry still works), with folder selection. Note: these services offer no public music API for third parties, so direct connections use unofficial interfaces that may break when they change, and may trigger account risk controls. Credentials stay in the on-device Keychain only — never uploaded, never logged. If that bothers you, use WebDAV or an AList bridge instead.
+Several sources can be connected at once. Songs show up together; playback, artwork, and lyrics come from the source each song belongs to.
 
-### ▶️ Playback & interface
+- **Local music** — import files or whole folders. mp3, flac, ogg, opus, ape, wma, dsf, dff, wv, tta, mpc, aac, ac3, dts, amr, and more; formats the system cannot decode are transcoded. Same-name lyrics files (`.lrc`, `.yrc`, `.qrc`, `.ttml`, etc.) are matched automatically. Title, artist, and cover can be edited; “Artist - Title” file names are parsed.
+- **Music servers** — Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music (fnOS, unofficial API), Songloft, Audiobookshelf, Plex (your own account token). Several servers can be online at once, each with its own account. Stars sync with the server. Deleting a server deletes its index, favorites, recents, queue, caches, and credentials.
+- **SMB / NFS shares** — read-only browsing and playback. SMB2 and NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4. Songs download to cache before playing.
+- **Apple Music** — with MusicKit authorization you can search the subscription catalog and play library and subscription songs. A subscription is required. Playback uses the system player, so EQ and rate do not apply. Self-signed builds may lack the MusicKit entitlement and fail authorization.
+- **WebDAV drives** — Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV. Several accounts at once; you choose which folders to scan, and only those are indexed.
+- **Chinese cloud drives** — Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan. Sign in inside the app and credentials are captured, or enter a token / cookie manually. Folders are selectable. These services have no public music API for third parties, so this uses unofficial interfaces: it may break when they change, and it may trigger account risk controls. Credentials stay in the on-device Keychain. They are not uploaded and not logged. If you would rather not, use WebDAV or an AList bridge.
 
-- Home / Discover / Library / Search, artist / album / playlist pages, and unified search across local files, all servers, and all cloud drives.
-- Full-screen player with artwork / lyrics / queue panes, tap artwork for lyrics, optional and full-screen lyrics, sleep timer and EQ right in the player, tap artist or album to jump, swipe to skip, swipe down to dismiss, system volume slider, and AirPlay; artist / album / playlist pages include in-page search, quick actions, and a top-tracks shelf.
-- Mini player, Lock Screen and Control Center Now Playing (artwork, progress, remote controls), background playback, pause on headphone removal, and audio-interruption handling.
-- Queue: play next, add to queue, drag to reorder, shuffle / repeat one / repeat all, playback rate; queue and progress are restored after relaunch.
-- Equalizer with presets (real audio processing), sleep timer with fade-out, crossfade, and gapless playback with next-track preloading.
-- Home and Lock Screen widgets are not included in the current build (the source stays in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension, and the UI says so).
-- Chinese / English interface switching, with a full iPad sidebar layout.
+### Playback
 
-### 🎤 Lyrics & metadata
+- Home, Discover, Library, Search. Artist, album, and playlist pages. Search covers local files, all servers, and all cloud drives.
+- Full-screen player with artwork, lyrics, and queue. Tap the artwork for lyrics; lyrics can be hidden or full-screen. Sleep timer and EQ are in the player. Tap an artist or album to go there. Swipe to skip, swipe down to close. System volume slider and AirPlay. Artist, album, and playlist pages have in-page search.
+- Mini player. Lock Screen and Control Center show artwork and progress, with remote controls. Background playback, pause when headphones are unplugged, audio interruption handling.
+- Queue: play next, add to queue, drag to reorder, shuffle, repeat one, repeat all, playback rate. Queue and progress survive a relaunch.
+- Equalizer and presets, sleep timer with fade-out, crossfade, gapless playback with the next track preloaded.
+- Chinese / English interface. Sidebar on iPad.
+- Widgets are not in the current build. The source is in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension, and the app says so.
 
-- Flowing artwork fills the player as a background with lyrics rendered on top; word-by-word karaoke highlighting follows source timing when available (YRC / QRC / TTML / enhanced LRC / structured server lyrics / embedded word-timed lyrics), otherwise words are spread evenly across each line. Word highlighting can be turned off.
-- Online lyrics / artwork / track-info matching runs in the background for imported songs, freshly scanned cloud songs, and songs missing lyrics or artwork at playback (public iTunes TW + US, Deezer, MusicBrainz, and LRCLIB endpoints as multi-source fallback; graded matching only applies confident matches, version words must agree, duration is not required, artwork is fetched first for unscraped songs, album artwork is reused, and older songs are backfilled after launch). “Match song” in the player menu lets you edit title / artist and pick a candidate manually.
+### Lyrics and track info
 
-### 🗂 Library management
+- The player background is the artwork, moving; lyrics sit on top. Word-timed lyrics (YRC, QRC, TTML, enhanced LRC, structured server lyrics, embedded word-timed lyrics) highlight word by word; line-only lyrics spread the highlight across the line. This can be turned off.
+- Songs missing lyrics or artwork are matched in the background: imported songs, freshly scanned cloud songs, and songs found missing during playback. It uses the public iTunes (TW and US), Deezer, MusicBrainz, and LRCLIB endpoints. A match is only applied when it is the same song; version words must agree. Duration is not required. Album artwork is reused. Older songs are backfilled after launch. “Match song” in the player menu lets you edit the title and artist and pick a result yourself.
 
-- Favorites synced with server stars, recently played, shuffle play, and offline downloads.
-- Two-level artwork cache (memory + disk) and an audio cache (played songs are cached to disk and replayed without re-streaming); size, toggles, and clearing live in Settings.
-- Listening statistics and reports recorded on-device (a play counts once at start; duration counts actual playback seconds only; week / month / year / all time, top songs / artists / albums), playlist import / export as `.m3u`, local and cloud folder browsing, and honest format / sample-rate / bitrate display.
-- Backup and restore (library, playlists, settings), multiple light / dark themes, offline-download management (real queue cancellation, downloaded items, storage use), and batch tag editing.
-- Wi-Fi transfer over your LAN: the app runs a local server and you upload through a browser using an access code (plain HTTP — only enable it on trusted networks).
-- An About page in Settings (version, website, source, publisher, privacy, open-source licenses, feedback, credits, changelog) plus update checks.
+### Library
 
-## Installation (self-signing)
+- Favorites (synced with server stars), recently played, shuffle play, offline downloads.
+- Artwork cache in memory and on disk. Played songs are cached on disk and replayed from there. Size, switches, and clearing are in Settings.
+- Listening stats are recorded on the device: one play when a song starts, duration counts actual playback seconds. Week, month, year, all time; top songs, artists, albums.
+- Playlist import / export as `.m3u`. Local and cloud folder browsing. Format, sample rate, and bitrate shown as they are.
+- Backup and restore (library, playlists, settings). Light and dark themes. Offline download management (cancel the queue, downloaded list, storage used). Batch tag editing.
+- Wi-Fi transfer: the app runs a local server; you upload from a browser with an access code. It is plain HTTP. Only turn it on on networks you trust.
+- About page in Settings: version, website, source, publisher, privacy, open-source licenses, feedback, credits, changelog. Update checks are there too.
 
-EchoNest is not on the App Store. Releases are unsigned IPAs that you sign yourself:
+## Installation
 
-1. Download `EchoNest-0.1.0-build103.ipa` from the [latest release (v0.1.0-build103)](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103).
-2. Sign and install it with your own Apple ID / developer certificate using any self-signing tool (such as AltStore, SideStore, Feather, or KSign).
-3. Free Apple IDs are limited to 7 days and a small number of simultaneous installs, after which you re-sign; paid developer accounts last longer. Apple's and your signing tool's rules apply.
+EchoNest is not on the App Store. Releases are unsigned IPAs. You sign them yourself.
+
+1. Download `EchoNest-0.1.0-build103.ipa` from [v0.1.0-build103](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103).
+2. Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool.
+3. A free Apple ID signs for 7 days, with a limit on simultaneous installs. Re-sign when it expires. Paid developer accounts last longer. Apple's and your signing tool's rules apply.
 
 ## Building
 
 You need macOS, Xcode, and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
-# Build an unsigned IPA (version / build number come from ios/project.yml;
-# output: ios/EchoNest-VERSION-buildNUMBER.ipa)
+# Unsigned IPA; version and build number come from ios/project.yml
 bash scripts/build-ipa.sh
 
-# Generate the Xcode project only
+# Xcode project only
 cd ios && xcodegen generate && open EchoNest.xcodeproj
 
-# Run tests
+# Tests
 swift test --package-path ios
 cd server && npm test
 ```
 
-### Repository layout
+### Layout
 
-| Path | Description |
+| Path | What it is |
 | --- | --- |
-| `ios/` | Swift Package (`PlaybackCore` playback and source adapters + `EchoNestUI` interface) and the app target; `project.yml` is the XcodeGen config |
-| `server/` | Dependency-free Node.js API (health check, remote config, playback-event acknowledgement); stores no credentials, media URLs, or telemetry |
-| `docs/` | Website (Chinese + English, published with GitHub Pages) |
+| `ios/` | Swift Package (`PlaybackCore` playback and source adapters, `EchoNestUI` interface) and the app target; `project.yml` is the XcodeGen config |
+| `server/` | Dependency-free Node.js API: health check, remote config, playback-event acknowledgement. Stores no credentials, media URLs, or telemetry |
+| `docs/` | Website, Chinese and English, published with GitHub Pages |
 | `dev-docs/` | Architecture, API, privacy, and deployment notes |
-| `scripts/build-ipa.sh` | Packaging script with self-checks for version, icon, launch screen, background audio, and more; no IPA is produced if a check fails |
+| `scripts/build-ipa.sh` | Packaging script. Checks version, icon, launch screen, background audio, and more; if a check fails, no IPA |
 
 ## Privacy
 
-- No EchoNest account, no subscription, no behavioral tracking, and no third-party analytics SDKs.
-- Server and cloud-drive accounts, passwords, tokens, and cookies live only in this device's Keychain and are never uploaded to any EchoNest server.
+- No EchoNest account, no subscription, no behavioral tracking, no third-party analytics SDKs.
+- Server and cloud accounts, passwords, tokens, and cookies stay in this device's Keychain. They are not uploaded.
 - Playback, artwork, and lyrics requests go directly between your device and your own servers / cloud drives.
-- Update checks only query a public update source for the latest version number and send no personal information.
+- Update checks only ask for the latest version number. No personal information is sent.
 
 ## License
 
-EchoNest is open source under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
+EchoNest is under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
 
-Why MPL-2.0: commercial use is allowed; its file-level copyleft means modified project files must stay open under MPL-2.0 when redistributed, while files you write yourself may remain closed and the whole product need not be open. It suits “open source + commercial” better than GPL, and protects contributed changes from being taken closed better than MIT.
+In short: commercial use is fine. If you redistribute modified project files, those files stay open under MPL-2.0. Files you write yourself can stay closed; the whole product does not have to be open.
 
-See [NOTICE](NOTICE) for protocol and trademark attribution, and “About → Open-source licenses” in the app for third-party component licenses. The server is dependency-free Node.js.
+See [NOTICE](NOTICE) for protocol and trademark attribution, and “About → Open-source licenses” in the app for third-party licenses. The server is dependency-free Node.js.
 
 ---
 
