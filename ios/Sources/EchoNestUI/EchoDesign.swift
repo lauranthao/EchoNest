@@ -154,13 +154,17 @@ struct EchoGlyphTile: View {
     var side: CGFloat = 28
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: side * 0.30,
+                                     style: .continuous)
         Image(systemName: systemName)
             .font(.system(size: side * 0.46, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: side, height: side)
-            .background(tint.gradient,
-                        in: RoundedRectangle(cornerRadius: side * 0.30,
-                                             style: .continuous))
+            .background(tint.gradient, in: shape)
+            .overlay {
+                shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+            }
+            .shadow(color: tint.opacity(0.24), radius: 4, x: 0, y: 2)
             .accessibilityHidden(true)
     }
 }
@@ -180,5 +184,9 @@ struct EchoPill: View {
             .padding(.vertical, 4)
             .background(filled ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(0.12)),
                         in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(tint.opacity(filled ? 0 : 0.18), lineWidth: 0.6)
+            }
     }
 }

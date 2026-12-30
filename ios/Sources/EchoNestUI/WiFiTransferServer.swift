@@ -293,6 +293,8 @@ private final class ConnectionHandler: @unchecked Sendable {
     /// 已排队发出过响应；NWConnection 的 send 是异步的，单靠
     /// finished（send 回调后才置位）挡不住同一连接上的第二次响应。
     private var responded = false
+    /// 请求头超限等致命错误后停止继续接收，避免 buffer 无限累积。
+    private var stopped = false
 
     init(connection: NWConnection, queue: DispatchQueue, accessCode: String,
          onFiles: @escaping ([URL]) -> Void,
@@ -323,9 +325,9 @@ private final class ConnectionHandler: @unchecked Sendable {
     private func receive() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) {
             [weak self] data, _, isComplete, error in
-            guard let self, !self.finished else { return }
+            guard let self, !self.finished, !self.stopped else { return }
             if let data, !data.isEmpty { self.consume(data) }
-            if self.finished { return }
+            if self.finished || self.stopped { return }
             if error != nil || isComplete {
                 // 上传中途断开：body 没收齐就丢弃，不存半截文件。
                 if self.headerParsed, self.bodyRemaining > 0 {
@@ -344,6 +346,8 @@ private final class ConnectionHandler: @unchecked Sendable {
             buffer.append(data)
             guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else {
                 if buffer.count > Self.maxHeaderBytes {
+                    buffer.removeAll()
+                    stopped = true
                     respond(status: 431, contentType: "text/plain; charset=utf-8",
                             body: Data("请求头太大".utf8))
                 }

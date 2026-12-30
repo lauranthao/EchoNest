@@ -6506,7 +6506,7 @@ struct SettingsView: View {
                         PlaybackSettingsView(model: model)
                     } label: {
                         settingsRow("play.circle", "播放设置",
-                                    detail: model.shuffle ? "随机开" : "随机关")
+                                    detail: playbackSummary)
                     }
                 }
                 Section("功能") {
@@ -6610,6 +6610,11 @@ struct SettingsView: View {
         return parts.isEmpty ? "未连接" : parts.joined(separator: " · ")
     }
 
+    private var playbackSummary: String {
+        let rate = model.playbackRate.formatted()
+        return model.shuffle ? "随机 · \(rate)×" : "\(rate)×"
+    }
+
     /// 设置项图标配色（iOS 设置风），深浅色一致。
     private func settingsTint(_ icon: String) -> Color {
         switch icon {
@@ -6689,11 +6694,6 @@ struct AppearanceSettingsView: View {
                 }
                 Text("切换后重启 App 生效。/ Restart the app to apply.")
                     .font(.footnote).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle(isOn: $model.offlineMode) {
-                    Label("离线模式", systemImage: "wifi.slash")
-                }
             }
         }
         .scrollContentBackground(.hidden)
