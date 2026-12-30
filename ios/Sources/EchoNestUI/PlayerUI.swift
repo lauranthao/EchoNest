@@ -1257,7 +1257,8 @@ public struct PlayerView: View {
                     Color.clear.frame(height: topInset + 28)
                     lyricsView(fullscreen: true, closable: true,
                                controlsVisible: true, bottomOverlayHeight: 0)
-                        .frame(maxWidth: 760, maxHeight: .infinity)
+                        .frame(maxWidth: EchoLyricsReadingWidth.max,
+                               maxHeight: .infinity)
                         .padding(.horizontal, 24)
                     Color.clear.frame(height: bottomInset + 16)
                 }
@@ -3107,6 +3108,7 @@ struct LyricsPage: View {
     }
     @State private var browsing = false
     @State private var showDisplaySettings = false
+    @State private var showTimingSettings = false
     /// 字号/行距倍率（持久化；字号静态+流动都生效，行距静态生效）。
     @AppStorage(EchoLyricsDisplay.fontScaleKey)
     private var lyricsFontScale = 1.0
@@ -3194,6 +3196,29 @@ struct LyricsPage: View {
                     model.lyricsTranslationEnabled.toggle()
                     echoHaptic()
                     onControlsInteract?()
+                }
+            }
+            if lyricsStage.hasDocument || model.lyrics?.isSynced == true {
+                toolbarButton("clock.arrow.circlepath", "歌词时间校准",
+                              selected: showTimingSettings
+                                  || abs(model.lyricsTimeOffset) > 0.01) {
+                    showTimingSettings.toggle()
+                    echoHaptic()
+                    onControlsInteract?()
+                }
+                .overlay(alignment: .topTrailing) {
+                    if abs(model.lyricsTimeOffset) > 0.01 {
+                        EchoLyricsOffsetBadge(offset: model.lyricsTimeOffset)
+                            .offset(x: 12, y: -2)
+                    }
+                }
+                .popover(isPresented: $showTimingSettings,
+                         arrowEdge: .top) {
+                    EchoLyricsTimingPanel(
+                        offset: $model.lyricsTimeOffset,
+                        position: model.position,
+                        hasLyrics: lyricsStage.hasDocument
+                            || model.lyrics?.lines.isEmpty == false)
                 }
             }
             toolbarButton("textformat.size", "歌词显示设置",
@@ -3454,7 +3479,11 @@ struct LyricsPage: View {
                         Color.clear.frame(
                             height: synced ? viewport.size.height * 0.64 : 120)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // 宽屏限制舒适阅读宽度并居中；左右留白同时容纳当前行光条。
+                    .frame(maxWidth: EchoLyricsReadingWidth.max,
+                           alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, EchoSpace.l)
                     .background {
                         Color.clear
                             .contentShape(Rectangle())
@@ -3645,6 +3674,9 @@ private struct LyricRowView: View, Equatable {
                     .foregroundStyle(.white.opacity(0.75))
                     .opacity(opacity)
             }
+        }
+        .overlay(alignment: .leading) {
+            EchoLyricActiveAccent(isActive: isActive)
         }
         .contentShape(Rectangle())
     }

@@ -103,8 +103,16 @@ private struct EchoCardModifier: ViewModifier {
             .background(EchoTheme.surface,
                         in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .overlay {
+                // 顶部微高光向下渐隐到细描边：深浅色下都给卡片一层玻璃质感。
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .strokeBorder(EchoTheme.hairline, lineWidth: 0.6)
+                    .strokeBorder(
+                        LinearGradient(colors: [
+                            scheme == .dark
+                                ? Color.white.opacity(0.16)
+                                : Color.white.opacity(0.75),
+                            EchoTheme.hairline
+                        ], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.7)
             }
             .shadow(color: EchoTheme.shadow(scheme), radius: 14, x: 0, y: 6)
     }

@@ -378,11 +378,14 @@ struct EchoFullscreenStageView: View {
     /// 文字/间奏点/页脚一起出画，流动背景不受影响；回歌词页
     /// 原框恢复，布局与滚动状态不变。
     private var effectiveLyricsFrame: CGRect? {
-        guard !showsLyrics else { return lyricsFrame }
-        let frame = lyricsFrame
-            ?? CGRect(x: 0, y: 0, width: 320, height: 480)
-        return CGRect(x: frame.minX, y: frame.minY - 10_000,
-                      width: frame.width, height: frame.height)
+        guard showsLyrics else {
+            let frame = lyricsFrame
+                ?? CGRect(x: 0, y: 0, width: 320, height: 480)
+            return CGRect(x: frame.minX, y: frame.minY - 10_000,
+                          width: frame.width, height: frame.height)
+        }
+        // 宽屏下把舞台歌词栏夹到舒适阅读宽度并居中，与静态歌词保持一致。
+        return EchoLyricsReadingWidth.clampedFrame(lyricsFrame)
     }
 
     private var lyricsConfiguration: LyricsConfiguration {

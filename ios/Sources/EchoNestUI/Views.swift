@@ -6640,10 +6640,12 @@ struct SettingsView: View {
         HStack(spacing: EchoSpace.m) {
             EchoGlyphTile(systemName: icon, tint: settingsTint(icon))
             Text(title)
+                .font(.body.weight(.medium))
             Spacer(minLength: EchoSpace.s)
             Text(detail).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 
