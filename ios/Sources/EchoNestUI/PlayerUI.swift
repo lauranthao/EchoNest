@@ -1006,6 +1006,22 @@ public struct PlayerView: View {
             let trailingInset = max(geo.safeAreaInsets.trailing, Self.windowInsets.right)
             let twoColumn = isTwoColumn(size: geo.size)
             let phoneLandscape = twoColumn && geo.size.height < 430
+            // 歌词舞台 frame 校正：占位区上报的 global 坐标可能带
+            // 缩放/位移动画残留（黑胶歌词偏左被切就是这么来的）。
+            // 单栏强制水平居中；双栏只夹回屏幕内，保留右栏位置。
+            let stageLyricsFrame: CGRect? = {
+                guard let frame = lyricsFrame,
+                      frame.width > 0, frame.height > 0 else {
+                    return lyricsFrame
+                }
+                let width = min(frame.width, geo.size.width)
+                let x = twoColumn
+                    ? min(max(frame.minX, 0),
+                          max(0, geo.size.width - width))
+                    : (geo.size.width - width) / 2
+                return CGRect(x: x, y: frame.minY,
+                              width: width, height: frame.height)
+            }()
             let autoHideEligible = !lyricsFullscreen
                 && ((!twoColumn && compactPage == .lyrics)
                     || (phoneLandscape && panelPage == .lyrics))
@@ -1015,7 +1031,7 @@ public struct PlayerView: View {
                 // 封面/队列页藏文字、背景继续流。占位区触摸穿透到舞台。
                 EchoFullscreenStageView(
                     bridge: lyricsStage,
-                    lyricsFrame: lyricsFrame,
+                    lyricsFrame: stageLyricsFrame,
                     showsLyrics: stageShowsLyrics(twoColumn: twoColumn),
                     isFullscreen: lyricsFullscreen,
                     autoScroll: lyricsAutoScroll,
@@ -1714,6 +1730,7 @@ public struct PlayerView: View {
 
             playbackControls(width: controlsWidth, metrics: metrics,
                              collapsible: page == .lyrics,
+                             overLyrics: page == .lyrics,
                              lyricsSelected: page == .lyrics,
                              queueSelected: page == .queue,
                              onLyrics: toggleLyricsCompact,
@@ -1937,6 +1954,16 @@ public struct PlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .top)
                 .padding(.top, topInset + 34)
+                // 底部渐变遮罩：歌词滚到胶囊上方先淡出，不穿胶囊。
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.45)],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 280)
+                    .allowsHitTesting(false)
+                    .opacity(controlsCollapsed ? 0 : 1)
+                    .animation(.easeInOut(duration: 0.24),
+                               value: controlsCollapsed)
                 floatingCapsule(track: track, width: controlsWidth,
                                 metrics: metrics,
                                 lyricsSelected: page == .lyrics,
@@ -2251,6 +2278,7 @@ public struct PlayerView: View {
                 if phoneLandscape {
                     playbackControls(width: controlsWidth, metrics: metrics,
                                      collapsible: panelPage == .lyrics,
+                                     overLyrics: panelPage == .lyrics,
                                      lyricsSelected: panelPage == .lyrics,
                                      queueSelected: panelPage == .queue,
                                      onLyrics: { selectPanelWide(.lyrics) },
@@ -2687,6 +2715,7 @@ public struct PlayerView: View {
 
     private func playbackControls(width: CGFloat, metrics: ControlMetrics,
                                   collapsible: Bool,
+                                  overLyrics: Bool = false,
                                   lyricsSelected: Bool, queueSelected: Bool,
                                   onLyrics: @escaping () -> Void,
                                   onQueue: @escaping () -> Void) -> some View {
@@ -2717,6 +2746,43 @@ public struct PlayerView: View {
             }
         }
         .frame(width: width)
+        // 歌词页控制区毛玻璃底：歌词不再穿过进度条/按钮。
+        // 上方渐变遮罩让歌词滚到控制区上方先淡出；控制自动
+        // 隐藏时整块底一起淡掉，不留空玻璃。
+        .background {
+            if overLyrics {
+                ZStack(alignment: .top) {
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.42)],
+                        startPoint: .top, endPoint: .bottom)
+                        .frame(height: 96)
+                        .padding(.horizontal, -16)
+                        .offset(y: -84)
+                    RoundedRectangle(cornerRadius: 28,
+                                     style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 28,
+                                             style: .continuous)
+                                .fill(.black.opacity(0.22))
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 28,
+                                             style: .continuous)
+                                .strokeBorder(.white.opacity(0.14),
+                                              lineWidth: 0.7)
+                        }
+                        .padding(.horizontal, -16)
+                        .padding(.vertical, -12)
+                }
+                .opacity(collapsed ? 0 : 1)
+                .animation(reduceMotion ? nil
+                           : .easeInOut(duration: 0.24),
+                           value: collapsed)
+                .allowsHitTesting(false)
+            }
+        }
+        .environment(\.colorScheme, .dark)
         // 触摸控制重置自动隐藏计时：只挂控制区自己的局部手势。
         // 旧实现往整个 window 挂长按识别器，会跟系统通知横幅的
         // 上划关闭等窗口级手势抢触摸，已删。
