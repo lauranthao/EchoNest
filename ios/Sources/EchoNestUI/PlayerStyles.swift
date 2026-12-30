@@ -34,7 +34,7 @@ enum EchoPlayerStyle: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .classic: return "大封面 · 完整控制"
         case .vinyl: return "唱机台面 · 大圆唱片"
-        case .minimal: return "全屏模糊 · 底部玻璃条"
+        case .minimal: return "大封面 · 底部玻璃条"
         case .immersive: return "歌词满屏 · 悬浮胶囊"
         }
     }
@@ -86,12 +86,6 @@ struct EchoVinylCover: View {
     }
 
     var body: some View {
-        // 角度由播放位置推导（时钟 tick 更新），不用 TimelineView
-        // 动画调度：切换样式时动画视图在 accessory/预览里残留是
-        // 闪退嫌疑，宁可去掉独立旋转调度。
-        let angle = isCurrent && clock.position.isFinite
-            ? (clock.position * 22).truncatingRemainder(dividingBy: 360)
-            : 0
         return ZStack {
                 Circle()
                     .stroke(.white.opacity(0.14), lineWidth: 3)
@@ -107,43 +101,14 @@ struct EchoVinylCover: View {
                         style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .padding(3)
-                ZStack {
-                    Circle()
-                        .fill(RadialGradient(
-                            colors: [Color(white: 0.18),
-                                     Color(white: 0.06),
-                                     Color(white: 0.12)],
-                            center: .center,
-                            startRadius: side * 0.08,
-                            endRadius: side * 0.46))
-                    ForEach([0.25, 0.33, 0.41, 0.46], id: \.self) { ratio in
-                        Circle()
-                            .strokeBorder(.white.opacity(0.055),
-                                          lineWidth: 0.6)
-                            .frame(width: side * ratio * 1.8,
-                                   height: side * ratio * 1.8)
-                    }
-                    CoverView(model: model, track: track,
-                              cornerRadius: side * 0.32)
-                        .frame(width: side * 0.58, height: side * 0.58)
-                        .clipShape(Circle())
-                        .overlay {
-                            Circle()
-                                .strokeBorder(.white.opacity(0.22),
-                                              lineWidth: 0.8)
-                        }
-                    Circle()
-                        .fill(Color(white: 0.08))
-                        .frame(width: side * 0.055, height: side * 0.055)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(.white.opacity(0.4),
-                                              lineWidth: 0.6)
-                        }
-                }
-                .frame(width: side * 0.88, height: side * 0.88)
-                .rotationEffect(.degrees(angle))
-                .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+                // 只有唱片本体进 TimelineView 平滑旋转，
+                // 进度环/唱臂仍走时钟 tick，不带全页重画。
+                EchoVinylDisc(model: model, track: track, side: side,
+                              isCurrent: isCurrent,
+                              isPlaying: model.isPlaying,
+                              position: clock.position)
+                    .shadow(color: .black.opacity(0.45),
+                            radius: 18, y: 8)
                 tonearm(progress: progress, side: side,
                         lifted: !isCurrent || !model.isPlaying)
             }
@@ -176,6 +141,112 @@ struct EchoVinylCover: View {
         .padding(side * 0.04)
         .rotationEffect(.degrees(angle), anchor: .topTrailing)
         .allowsHitTesting(false)
+    }
+}
+
+/// 黑胶唱片本体：TimelineView(.animation) 逐帧平滑旋转。
+/// 角度用锚点推导（锚点时刻 + 锚点角度 + 流逝×转速），
+/// 暂停时把当前角度定格为新锚点，恢复从原地继续不跳；
+/// 切歌/拖动进度（位置与预期差 >2 秒）重新对齐播放位置。
+/// 只包唱片小视图，暂停/非当前曲目时 TimelineView 停表，
+/// 不拖全页重画。转速 22.5°/秒（16 秒一圈）。
+private struct EchoVinylDisc: View {
+    @ObservedObject var model: AppModel
+    let track: PlaybackCore.Track
+    let side: CGFloat
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let position: Double
+    @State private var anchorDate = Date()
+    @State private var anchorAngle: Double = 0
+
+    private var spinning: Bool { isCurrent && isPlaying }
+
+    private func angle(at date: Date) -> Double {
+        guard spinning else { return anchorAngle }
+        let elapsed = max(0, date.timeIntervalSince(anchorDate))
+        return (anchorAngle + elapsed * 22.5)
+            .truncatingRemainder(dividingBy: 360)
+    }
+
+    private func reanchor(angle: Double) {
+        anchorAngle = angle.truncatingRemainder(dividingBy: 360)
+        anchorDate = Date()
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0,
+                                paused: !spinning)) { context in
+            disc.rotationEffect(.degrees(angle(at: context.date)))
+        }
+        .frame(width: side * 0.88, height: side * 0.88)
+        .onAppear {
+            reanchor(angle: isCurrent && position.isFinite
+                     ? position * 22.5 : 0)
+        }
+        .onChange(of: track.id) { _, newID in
+            _ = newID
+            reanchor(angle: isCurrent && position.isFinite
+                     ? position * 22.5 : 0)
+        }
+        .onChange(of: isPlaying) { _, playing in
+            // 暂停定格当前角度；恢复以定格角度为新锚点。
+            reanchor(angle: angle(at: Date()))
+            _ = playing
+        }
+        .onChange(of: position) { _, newPosition in
+            // 拖动进度/切歌后位置跳变：角度对齐新位置；
+            // 正常播放 tick 与预期接近，不打断平滑旋转。
+            guard isCurrent, newPosition.isFinite else { return }
+            let expected = anchorAngle
+                + (spinning
+                   ? max(0, Date().timeIntervalSince(anchorDate)) * 22.5
+                   : 0)
+            let target = newPosition * 22.5
+            var diff = (target - expected)
+                .truncatingRemainder(dividingBy: 360)
+            if diff > 180 { diff -= 360 }
+            if diff < -180 { diff += 360 }
+            if abs(diff) > 45 { reanchor(angle: target) }
+        }
+    }
+
+    private var disc: some View {
+        ZStack {
+            Circle()
+                .fill(RadialGradient(
+                    colors: [Color(white: 0.18),
+                             Color(white: 0.06),
+                             Color(white: 0.12)],
+                    center: .center,
+                    startRadius: side * 0.08,
+                    endRadius: side * 0.46))
+            ForEach([0.25, 0.33, 0.41, 0.46], id: \.self) { ratio in
+                Circle()
+                    .strokeBorder(.white.opacity(0.055),
+                                  lineWidth: 0.6)
+                    .frame(width: side * ratio * 1.8,
+                           height: side * ratio * 1.8)
+            }
+            CoverView(model: model, track: track,
+                      cornerRadius: side * 0.32)
+                .frame(width: side * 0.58, height: side * 0.58)
+                .clipShape(Circle())
+                .overlay {
+                    Circle()
+                        .strokeBorder(.white.opacity(0.22),
+                                      lineWidth: 0.8)
+                }
+            Circle()
+                .fill(Color(white: 0.08))
+                .frame(width: side * 0.055, height: side * 0.055)
+                .overlay {
+                    Circle()
+                        .strokeBorder(.white.opacity(0.4),
+                                      lineWidth: 0.6)
+                }
+        }
+        .frame(width: side * 0.88, height: side * 0.88)
     }
 }
 
@@ -244,10 +315,11 @@ struct EchoStyleBackdrop: View {
 
             case .minimal:
                 // 压暗取色渐变，只留一条主题色细线，安静克制。
+                // 轻压暗保白字，封面取色渐变透出来。
                 LinearGradient(
-                    colors: [Color(white: 0.14), Color(white: 0.08)],
+                    colors: [Color.black.opacity(0.18),
+                             Color.black.opacity(0.42)],
                     startPoint: .top, endPoint: .bottom)
-                    .opacity(0.62)
                 Rectangle()
                     .fill(LinearGradient(
                         colors: [.clear,

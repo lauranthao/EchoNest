@@ -1015,16 +1015,32 @@ public struct PlayerView: View {
             // 单栏强制水平居中；双栏只夹回屏幕内，保留右栏位置。
             let stageLyricsFrame: CGRect? = {
                 guard let frame = lyricsFrame,
-                      frame.width > 0, frame.height > 0 else {
-                    return lyricsFrame
+                      frame.width > 0, frame.height > 0,
+                      frame.minY.isFinite, frame.height.isFinite else {
+                    return nil
                 }
-                let width = min(frame.width, geo.size.width)
-                let x = twoColumn
-                    ? min(max(frame.minX, 0),
-                          max(0, geo.size.width - width))
-                    : (geo.size.width - width) / 2
-                return CGRect(x: x, y: frame.minY,
-                              width: width, height: frame.height)
+                // 单栏不信任上报的 x/宽：styled 布局下面板是条件
+                // 插入的，上报帧可能停留在插入动画/旧样式的坐标
+                // （黑胶歌词偏左只露右半，上一版按上报宽居中没
+                // 生效就是帧本身不可信）。x/宽按屏幕确定性给：
+                // 左右各 16，与 styled 面板同宽，四模式一致；
+                // y/高用上报值并夹回屏内。双栏保留右栏上报位置，
+                // 只夹回屏内防越界。
+                let y = min(max(frame.minY, 0),
+                            max(0, geo.size.height - 1))
+                let height = min(frame.height,
+                                 max(0, geo.size.height - y))
+                if twoColumn {
+                    let x = min(max(frame.minX, 0),
+                                max(0, geo.size.width - 1))
+                    let width = min(frame.width,
+                                    max(0, geo.size.width - x))
+                    return CGRect(x: x, y: y,
+                                  width: width, height: height)
+                }
+                return CGRect(x: 16, y: y,
+                              width: max(0, geo.size.width - 32),
+                              height: height)
             }()
             let autoHideEligible = !lyricsFullscreen
                 && ((!twoColumn && compactPage == .lyrics)
@@ -1127,6 +1143,9 @@ public struct PlayerView: View {
         // 切到沉浸歌词自动展开歌词页（流动背景+大歌词为主）；
         // 切回其他样式不强制改页，用户当前选择保留。
         .onChange(of: playerStyleRaw) { _, raw in
+            // 旧样式的歌词占位帧作废，等新布局重新上报，
+            // 免得舞台拿旧坐标渲染（歌词偏左被切）。
+            lyricsFrame = nil
             // 直接置状态不带动画：切换瞬间叠动画事务是闪退嫌疑。
             if EchoPlayerStyle(rawValue: raw)?.prefersLyrics == true,
                !carMode {
@@ -1247,12 +1266,11 @@ public struct PlayerView: View {
                                         Color.black],
                                startPoint: .top, endPoint: .bottom)
             } else if playerStyle == .minimal {
-                // 极简：深色渐变氛围底。不用全屏 blur(60) 封面：
-                // 播放页每 tick 重算 body 时全屏模糊重画是闪退嫌疑。
-                LinearGradient(colors: [Color(white: 0.20),
-                                        Color(white: 0.07),
-                                        Color.black],
-                               startPoint: .top, endPoint: .bottom)
+                // 极简：封面四象限取色静态渐变（与经典同源，
+                // 切歌交叉淡入在下层 previousBackgroundColors）。
+                // 不用全屏 blur 封面：每 tick 全屏模糊重画是
+                // 闪退嫌疑；静态渐变不随进度重绘。
+                backgroundGradient(backgroundColors)
             } else {
                 backgroundGradient(backgroundColors)
             }
@@ -1863,6 +1881,47 @@ public struct PlayerView: View {
         .environment(\.colorScheme, .dark))
     }
 
+    /// 极简上半屏：大封面居中（点进歌词）+ 封面下当前歌词一行。
+    /// AnyView 截断类型链防爆栈，与 styled 其余块一致。
+    private func minimalCoverBlock(track: Track, side: CGFloat,
+                                   width: CGFloat,
+                                   onTapCover: @escaping () -> Void)
+        -> AnyView {
+        // 当前歌词行：同步歌词才有，间奏/无歌词不显示假行，
+        // 但保留行高占位，歌词进出不跳版。
+        let line = model.lyrics?.activeLine(
+            at: model.position + model.lyricsTimeOffset)?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return AnyView(VStack(spacing: 18) {
+            CoverView(model: model, track: track, cornerRadius: 24)
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 24,
+                                            style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24,
+                                     style: .continuous)
+                        .strokeBorder(.white.opacity(0.14),
+                                      lineWidth: 0.7)
+                }
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                .contentShape(RoundedRectangle(cornerRadius: 24,
+                                               style: .continuous))
+                .onTapGesture { onTapCover() }
+                .accessibilityLabel("打开歌词")
+                .accessibilityAddTraits(.isButton)
+            Text(line?.isEmpty == false ? line! : " ")
+                .font(.headline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .multilineTextAlignment(.center)
+                .frame(width: width, height: 24)
+                .opacity(line?.isEmpty == false ? 1 : 0)
+                .accessibilityHidden(line?.isEmpty != false)
+        }
+        .frame(width: width))
+    }
+
     /// 极简底部玻璃条：只有歌名歌手 + 上下首/播放 + 小入口。
     private func minimalGlassBar(track: Track, width: CGFloat,
                                  metrics: ControlMetrics,
@@ -2021,12 +2080,19 @@ public struct PlayerView: View {
                 .padding(.top, topInset + 30)
                 .padding(.bottom, bottomInset + 8)
             } else if playerStyle == .minimal {
-                // 极简：全屏模糊封面（背景层），底部一条玻璃条。
-                VStack {
-                    Spacer()
+                // 极简：上半屏大封面 + 当前歌词一行，
+                // 底部一条玻璃条。封面按剩余高度收，
+                // 矮屏也不挤玻璃条。
+                let coverSide = max(160, min(width * 0.84,
+                                             availH - 300, 420))
+                VStack(spacing: 12) {
+                    Spacer(minLength: 0)
+                    minimalCoverBlock(track: track, side: coverSide,
+                                      width: width,
+                                      onTapCover: openLyrics)
+                    Spacer(minLength: 0)
                     if let message = model.playbackErrorMessage {
                         PlaybackErrorBanner(model: model, message: message)
-                            .padding(.bottom, 10)
                     }
                     minimalGlassBar(track: track, width: width,
                                     metrics: metrics,
@@ -2036,6 +2102,7 @@ public struct PlayerView: View {
                                     onQueue: toggleQueueCompact)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, topInset + 30)
                 .padding(.bottom, bottomInset + 12)
             } else {
                 // 沉浸封面态：小圆封面在顶，歌词入口占满中部。
@@ -2105,6 +2172,12 @@ public struct PlayerView: View {
                     centeredMetadata(track)
                     knobTransport(width: controlsWidth)
                 } else if playerStyle == .minimal {
+                    minimalCoverBlock(
+                        track: track,
+                        side: max(140, min(leftWidth - 24,
+                                           availH * 0.44, 360)),
+                        width: leftWidth,
+                        onTapCover: { selectPanelWide(.lyrics) })
                     Spacer()
                     minimalGlassBar(
                         track: track, width: leftWidth, metrics: metrics,
