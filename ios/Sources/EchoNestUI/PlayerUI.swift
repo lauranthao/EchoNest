@@ -37,6 +37,9 @@ struct MiniPlayerBar: View {
     var inline = false
     var namespace: Namespace.ID?
     let open: () -> Void
+    /// 播放器样式（与播放页/外观设置同一份偏好，联动）。
+    @AppStorage(EchoPlayerStyle.storageKey)
+    private var playerStyle = EchoPlayerStyle.classic
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency)
     private var reduceTransparency
@@ -91,8 +94,17 @@ struct MiniPlayerBar: View {
                 HStack(alignment: .center, spacing: 10) {
                     // 暂停时封面缩到 0.86（和播放页封面一致），
                     // 框尺寸不变，条不跳。
-                    CoverView(model: model, track: track,
-                              cornerRadius: inline ? 8 : EchoRadius.row)
+                    Group {
+                        if playerStyle.usesVinylCover {
+                            // 黑胶：迷你条封面圆形旋转，与播放页同步停转。
+                            EchoMiniVinylCover(
+                                model: model, track: track,
+                                side: inline ? 30 : 38)
+                        } else {
+                            CoverView(model: model, track: track,
+                                      cornerRadius: inline ? 8 : EchoRadius.row)
+                        }
+                    }
                         .frame(width: inline ? 30 : 38,
                                height: inline ? 30 : 38)
                         .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
@@ -111,9 +123,16 @@ struct MiniPlayerBar: View {
                             .lineLimit(1)
                             .frame(maxWidth: .infinity,
                                    alignment: .leading)
-                        Text(isLoading ? "加载中…" : track.artist)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(isLoading ? "加载中…" : track.artist)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            // 沉浸歌词：迷你条带律动频谱，与播放状态联动。
+                            if playerStyle == .immersive, !inline {
+                                EchoStyleSpectrum(
+                                    isPlaying: model.isPlaying)
+                            }
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -161,7 +180,7 @@ struct MiniPlayerBar: View {
                         Task { await model.previous() }
                     }
                 })
-            if !inline {
+            if !inline, !playerStyle.hidesSecondaryControls {
                 Button {
                     lastControlTapAt = Date()
                     echoHaptic()
@@ -209,7 +228,7 @@ struct MiniPlayerBar: View {
             .buttonStyle(EchoMiniControlButtonStyle())
             .accessibilityLabel(isLoading ? "正在加载"
                                 : (model.isPlaying ? "暂停" : "播放"))
-            if !inline {
+            if !inline, !playerStyle.hidesSecondaryControls {
                 Button {
                     lastControlTapAt = Date()
                     echoHaptic()
@@ -707,6 +726,9 @@ public struct PlayerView: View {
 
     /// 记住封面/歌词选择（队列不记）。
     @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
+    /// 播放器样式（外观设置一处切换，播放页/迷你条同步，重启保留）。
+    @AppStorage(EchoPlayerStyle.storageKey)
+    private var playerStyle = EchoPlayerStyle.classic
     @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
     /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
@@ -1072,6 +1094,17 @@ public struct PlayerView: View {
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
+        // 切到沉浸歌词自动展开歌词页（流动背景+大歌词为主）；
+        // 切回其他样式不强制改页，用户当前选择保留。
+        .onChange(of: playerStyle) { _, style in
+            if style.prefersLyrics, !carMode { openLyrics() }
+        }
+        .onAppear {
+            if playerStyle.prefersLyrics, !carMode {
+                panelPage = .lyrics
+                showsLyrics = true
+            }
+        }
         .onChange(of: voiceOverEnabled) { _ in registerControlsActivity() }
         .onChange(of: hasLyricsLines) { has in
             guard autoHidePageActive else { return }
@@ -1182,6 +1215,12 @@ public struct PlayerView: View {
             RadialGradient(
                 colors: [.white.opacity(0.10), .clear],
                 center: .top, startRadius: 0, endRadius: 420)
+            // 样式层：黑胶细纹/进度光带、极简压暗、沉浸呼吸光晕；
+            // 经典为空层，保持现在的样子。
+            EchoStyleBackdrop(style: playerStyle,
+                              colors: backgroundColors,
+                              clock: playbackClock,
+                              isPlaying: model.isPlaying)
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.12), location: 0),
@@ -1561,7 +1600,9 @@ public struct PlayerView: View {
         // 「接下来播放」条：矮屏最多 2 行、高屏最多 3 行，按剩余高度算行数，
         // 封面相应让出条高，不把控制区挤出屏幕。
         let stripRows: Int = {
-            guard availableHeight > 420, !upNext.isEmpty else { return 0 }
+            // 极简：收起接下来播放条，封面占满让出的高度。
+            guard !playerStyle.hidesSecondaryControls,
+                  availableHeight > 420, !upNext.isEmpty else { return 0 }
             let cap = availableHeight < 700 ? 2 : 3
             let spacingBudget = metrics.totalHeight + headerHeight + 32 + 26 + 240
             let fit = Int((availableHeight - spacingBudget) / Self.upNextRowHeight)
@@ -1576,7 +1617,7 @@ public struct PlayerView: View {
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
                 topHeader(track, width: controlsWidth,
-                          coverSide: 56)
+                          coverSide: playerStyle == .immersive ? 44 : 56)
                     .offset(y: page == .cover && !reduceMotion ? 40 : 0)
                     .opacity(page == .cover ? 0 : 1)
                     .animation(headerAnimation(presented: page != .cover),
@@ -1830,11 +1871,22 @@ public struct PlayerView: View {
                 // 封面本体直接画在 pager 里居中，不走测框覆盖层定位
                 // （preference 框与 overlay 坐标系对不齐，刚进播放页
                 // 封面会偏左半截）。
-                let radius = compact
-                    ? 12 : min(18, max(6, side * 18 / 340))
+                let radius = playerStyle == .minimal
+                    ? 24 : (compact
+                        ? 12 : min(18, max(6, side * 18 / 340)))
                 let pausedScale: CGFloat = isCurrent && !model.isPlaying
                     ? (compact ? 0.74 : 0.95) : 1
-                CoverView(model: model, track: track, cornerRadius: radius)
+                Group {
+                    if playerStyle.usesVinylCover {
+                        // 黑胶：圆形唱片旋转，暂停停在当前角度；
+                        // 前后预览页不转（isCurrent 才转）。
+                        EchoVinylCover(model: model, track: track,
+                                       side: side, isCurrent: isCurrent)
+                    } else {
+                        CoverView(model: model, track: track,
+                                  cornerRadius: radius)
+                    }
+                }
                 .frame(width: side, height: side)
                     .scaleEffect(pausedScale
                                  * (compact && isCurrent ? coverBounce : 1))
@@ -2065,6 +2117,13 @@ public struct PlayerView: View {
             Divider()
             Button { enterCarMode() } label: {
                 Label("车载模式", systemImage: "car.fill")
+            }
+            // 极简样式底栏收起睡眠/均衡器，入口留在更多菜单不丢。
+            Button { showSleepTimer = true } label: {
+                Label("睡眠定时", systemImage: "moon.zzz")
+            }
+            Button { showEQ = true } label: {
+                Label("均衡器", systemImage: "slider.vertical.3")
             }
             Divider()
             Button {
@@ -2572,12 +2631,17 @@ public struct PlayerView: View {
 
     @ViewBuilder
     private func volumeRow(metrics: ControlMetrics) -> some View {
+        if playerStyle.hidesSecondaryControls {
+            // 极简：音量行收起（高度保留，封面/控制节奏不跳）。
+            Color.clear.frame(height: metrics.volumeHeight)
+        } else {
         #if os(iOS) && canImport(MediaPlayer) && canImport(AVFoundation)
         EchoVolumeRow(trackHeight: metrics.trackHeight)
             .frame(height: metrics.volumeHeight)
         #else
         Color.clear.frame(height: metrics.volumeHeight)
         #endif
+        }
     }
 
     /// 底栏：左 AirPlay，右组 车载 / 歌词 / 睡眠定时 / 均衡器 / 队列。
@@ -2589,7 +2653,21 @@ public struct PlayerView: View {
         // 极窄控制宽（<300，如折叠屏窄栏）键边长收到 40，
         // 六键+间距仍放得下，不裁掉任何入口。
         let side: CGFloat = width >= 300 ? 44 : 40
-        return HStack(spacing: 0) {
+        if playerStyle.hidesSecondaryControls {
+            // 极简：底栏只留歌词/队列两个入口，次要功能收起
+            // （车载/睡眠/均衡器仍可在更多菜单与设置里进，不丢功能）。
+            return AnyView(HStack(spacing: 24) {
+                Spacer(minLength: 0)
+                bottomButton("quote.bubble", "歌词",
+                             selected: lyricsSelected,
+                             side: side, action: onLyrics)
+                bottomButton("list.bullet", "待播清单",
+                             selected: queueSelected,
+                             side: side, action: onQueue)
+                Spacer(minLength: 0)
+            })
+        }
+        return AnyView(HStack(spacing: 0) {
             #if os(iOS) && canImport(AVKit)
             EchoAirPlayButton()
                 .frame(width: side, height: 44)
@@ -2629,7 +2707,7 @@ public struct PlayerView: View {
                 bottomButton("list.bullet", "待播清单", selected: queueSelected,
                              side: side, action: onQueue)
             }
-        }
+        })
     }
 
     private func bottomButton(_ icon: String, _ label: String, selected: Bool,

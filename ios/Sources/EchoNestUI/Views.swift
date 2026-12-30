@@ -6812,6 +6812,9 @@ struct SettingsView: View {
 
 struct AppearanceSettingsView: View {
     @ObservedObject var model: AppModel
+    /// 播放器样式（与播放页/迷你条同一份偏好，一处切换全同步）。
+    @AppStorage(EchoPlayerStyle.storageKey)
+    private var playerStyle = EchoPlayerStyle.classic
     @AppStorage("echonest.theme") private var theme = "system"
     @AppStorage("echonest.language") private var language = "system"
     var body: some View {
@@ -6848,6 +6851,14 @@ struct AppearanceSettingsView: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+            }
+            Section("播放器样式") {
+                // 实时预览：当前歌曲封面 + 播放状态，黑胶会转、
+                // 沉浸频谱会跳，与播放页/迷你条同步。
+                EchoPlayerStylePreview(model: model, style: playerStyle)
+                EchoPlayerStyleSelector(selection: $playerStyle)
+                Text("切换后播放页和迷你播放器立即同步，重启保留。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Section("语言 / Language") {
                 Picker("界面语言", selection: $language) {
