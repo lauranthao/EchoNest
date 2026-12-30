@@ -3,93 +3,88 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EchoNest（回声巢）— 本地与自有服务器音乐播放器</title>
-<meta name="description" content="EchoNest：把本地歌曲、自己的音乐服务器和云盘合并成一个曲库。无账号、无订阅、无跟踪，MPL-2.0 开源。">
+<title>EchoNest（回声巢）— iOS 音乐播放器</title>
+<meta name="description" content="EchoNest 是 iOS 音乐播放器。本地文件、自己的音乐服务器和云盘，放在一起听。没有账号，没有订阅，不做跟踪。">
 <link rel="icon" href="logo.png">
 <style>
-:root{color-scheme:light dark;--fg:#171321;--muted:#5f5a72;--bg:#fbf9ff;--card:#ffffff;--line:#e9e2f5;--pink:#ff5f8f;--violet:#6d5cff;--blue:#2f8cff;--shadow:0 20px 50px rgba(84,55,160,.14)}
-@media(prefers-color-scheme:dark){:root{--fg:#f5f2ff;--muted:#b8b1cf;--bg:#0d0a18;--card:#171226;--line:#2b2145;--shadow:0 20px 50px rgba(0,0,0,.45)}}
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--fg);background:var(--bg);line-height:1.65}
-a{color:inherit}.wrap{max-width:1080px;margin:0 auto;padding:0 22px}
-header{position:sticky;top:0;z-index:10;backdrop-filter:blur(16px);background:color-mix(in srgb,var(--bg) 82%,transparent);border-bottom:1px solid var(--line)}
-.nav{display:flex;align-items:center;gap:18px;padding:13px 0}.brand{display:flex;align-items:center;gap:10px;font-weight:800;text-decoration:none}.brand img{width:34px;height:34px;border-radius:9px}.nav .links{margin-left:auto;display:flex;gap:18px;align-items:center;font-size:15px}.nav a{text-decoration:none}.nav .links a:hover{color:var(--violet)}.lang{border:1px solid var(--line);padding:5px 13px;border-radius:999px;background:var(--card)}
-.hero{position:relative;overflow:hidden;text-align:center;padding:84px 0 72px}
-.hero::before,.hero::after{content:"";position:absolute;border-radius:50%;filter:blur(70px);opacity:.5;pointer-events:none}.hero::before{width:480px;height:480px;background:#ffb3c9;top:-220px;left:-120px}.hero::after{width:520px;height:520px;background:#b9a7ff;top:-180px;right:-160px}
-.hero .wrap{position:relative;z-index:1}.hero img.logo{width:132px;height:132px;border-radius:30px;box-shadow:var(--shadow)}
-.eyebrow{display:inline-block;margin:24px 0 10px;padding:5px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--muted);font-size:14px;font-weight:600}
-h1{font-size:clamp(42px,7vw,68px);line-height:1.08;margin:8px 0 14px;letter-spacing:-.02em}.grad{background:linear-gradient(90deg,var(--pink),var(--violet),var(--blue));-webkit-background-clip:text;background-clip:text;color:transparent}
-.tagline{font-size:clamp(17px,2.6vw,21px);color:var(--muted);max-width:720px;margin:0 auto}
-.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-top:32px}.btn{display:inline-block;padding:14px 30px;border-radius:999px;text-decoration:none;font-weight:700;transition:transform .18s,box-shadow .18s}.btn:hover{transform:translateY(-2px)}.btn.primary{color:#fff;background:linear-gradient(90deg,var(--pink),var(--violet));box-shadow:0 12px 28px rgba(140,80,220,.35)}.btn.secondary{background:var(--card);border:1px solid var(--line)}
-.note{color:var(--muted);font-size:14px;margin-top:16px}.pills{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:26px}.pill{padding:6px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:14px;font-weight:600}
-section{padding:58px 0 8px}h2{font-size:clamp(28px,4vw,38px);margin:0 0 8px;letter-spacing:-.01em}.sub{color:var(--muted);margin:0 0 28px;max-width:680px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:18px}.card{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px;box-shadow:0 6px 24px rgba(84,55,160,.06);transition:transform .18s,box-shadow .18s}.card:hover{transform:translateY(-4px);box-shadow:var(--shadow)}.icon{font-size:30px;line-height:1}.card h3{margin:14px 0 8px;font-size:19px}.card p{margin:0;color:var(--muted)}
-.chips{display:flex;flex-wrap:wrap;gap:10px}.chip{padding:8px 16px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-weight:600;font-size:15px}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}.step{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:26px}.step .num{display:inline-flex;width:36px;height:36px;align-items:center;justify-content:center;border-radius:50%;color:#fff;font-weight:800;background:linear-gradient(135deg,var(--pink),var(--violet))}.step h3{margin:14px 0 8px}.step p{margin:0;color:var(--muted)}.step a{color:var(--violet);font-weight:700}
-.banner{margin:58px 0 8px;padding:38px;border-radius:26px;color:#fff;background:linear-gradient(120deg,#3a2566,#6d5cff 55%,#ff5f8f);box-shadow:var(--shadow)}.banner h2{color:#fff}.banner p{margin:0;max-width:760px;opacity:.94}
-footer{margin-top:72px;padding:34px 0 46px;border-top:1px solid var(--line);color:var(--muted);text-align:center;font-size:14px}footer a{color:var(--violet);text-decoration:none;font-weight:600}
-@media(max-width:640px){.nav .links a:not(.lang){display:none}.hero{padding:56px 0 52px}.banner{padding:28px 24px}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f;background:#fff;-webkit-font-smoothing:antialiased}
+a{text-decoration:none}.wrap{max-width:1024px;margin:0 auto;padding:0 22px}
+header{position:sticky;top:0;z-index:10;background:rgba(22,22,23,.82);backdrop-filter:saturate(180%) blur(20px)}
+.nav{display:flex;align-items:center;height:48px;font-size:12px;color:#f5f5f7}.nav a{color:#f5f5f7;opacity:.88}.nav a:hover{opacity:1}.brand{font-size:14px;font-weight:600;letter-spacing:.01em}.nav .links{margin-left:auto;display:flex;gap:34px;align-items:center}
+.hero{text-align:center;padding:96px 0 88px}.hero .ver{font-size:17px;color:#b64400;margin:0 0 8px}
+h1{font-size:clamp(44px,7vw,80px);line-height:1.05;font-weight:700;letter-spacing:-.015em;margin:0}
+.hero .sub{font-size:clamp(21px,3.4vw,28px);line-height:1.35;color:#1d1d1f;margin:16px auto 0;max-width:680px}
+.hero .links{margin-top:20px;font-size:19px;display:flex;gap:34px;justify-content:center;flex-wrap:wrap}.hero .links a{color:#0066cc}.hero .links a:hover{text-decoration:underline}
+.btn{display:inline-block;margin-top:28px;padding:11px 24px;border-radius:980px;background:#0071e3;color:#fff;font-size:17px}.btn:hover{background:#0077ed}
+.hero img.logo{display:block;width:min(220px,52vw);height:auto;margin:64px auto 0;border-radius:48px;box-shadow:0 24px 60px rgba(0,0,0,.18)}
+.hero .note{margin-top:36px;font-size:14px;color:#6e6e73}
+section{padding:110px 0;text-align:center}section.grey{background:#f5f5f7}
+h2{font-size:clamp(34px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing:-.015em;margin:0}
+.lead{font-size:clamp(19px,2.8vw,24px);line-height:1.45;color:#6e6e73;max-width:720px;margin:20px auto 0}
+.lead strong{color:#1d1d1f;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:56px 44px;margin-top:72px;text-align:left}
+.item{border-top:1px solid #d2d2d7;padding-top:22px}.item h3{font-size:21px;font-weight:600;margin:0 0 8px}.item p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}
+.sources{margin:56px auto 0;max-width:820px;font-size:19px;line-height:2;color:#1d1d1f}.sources span{white-space:nowrap}.sources i{font-style:normal;color:#d2d2d7;margin:0 10px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:44px;margin-top:72px;text-align:left}
+.step .num{font-size:15px;color:#6e6e73}.step h3{font-size:21px;font-weight:600;margin:10px 0 8px}.step p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}.step a{color:#0066cc}.step a:hover{text-decoration:underline}
+footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:36px 0 44px}footer .row{display:flex;gap:18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:20px;margin-top:20px}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
+@media(max-width:640px){.nav .links a:not(.lang){display:none}.hero{padding:64px 0 64px}section{padding:72px 0}.grid,.steps{margin-top:48px}}
 </style>
 </head>
 <body>
 <header><div class="wrap nav">
-<a class="brand" href="./"><img src="logo.png" alt="">EchoNest</a>
-<nav class="links"><a href="#features">功能</a><a href="#sources">曲库来源</a><a href="#install">安装</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="en/">English</a></nav>
+<a class="brand" href="./">EchoNest</a>
+<nav class="links"><a href="#features">功能</a><a href="#sources">来源</a><a href="#install">安装</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="en/">English</a></nav>
 </div></header>
 
-<section class="hero"><div class="wrap">
-<img class="logo" src="logo.png" alt="EchoNest 回声巢图标">
-<div><span class="eyebrow">最新版本 0.1.0 · build103</span></div>
-<h1>EchoNest（回声巢）<br><span class="grad">你的音乐，一个曲库</span></h1>
-<p class="tagline">本地 + 音乐服务器 + 云盘音乐播放器。把你自己的本地歌曲、音乐服务器和云盘合并成一个曲库来听——没有账号、没有订阅、不做跟踪，也不提供在线曲库。</p>
-<div class="cta">
-<a class="btn primary" href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">⬇ 下载最新版 IPA（build103）</a>
-<a class="btn secondary" href="https://github.com/lauranthao/EchoNest">GitHub 开源仓库</a>
+<div class="hero"><div class="wrap">
+<p class="ver">0.1.0 build103</p>
+<h1>EchoNest（回声巢）</h1>
+<p class="sub">本地文件、自己的音乐服务器和云盘。<br>放在一起听。</p>
+<div><a class="btn" href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">下载 build103</a></div>
+<div class="links"><a href="https://github.com/lauranthao/EchoNest">查看源码 &gt;</a><a href="#install">安装方法 &gt;</a></div>
+<img class="logo" src="logo.png" alt="EchoNest 图标">
+<p class="note">iOS 18 或更高版本 · 未签名 IPA，需自签安装 · MPL-2.0 开源</p>
+</div></div>
+
+<section id="features"><div class="wrap">
+<h2>歌在哪，就从哪听。</h2>
+<p class="lead">本地、服务器、云盘可以同时连。歌曲合并显示，搜索一次全覆盖。<strong>没有账号，没有订阅，也不提供在线曲库。</strong></p>
+<div class="grid">
+<div class="item"><h3>本地文件</h3><p>导入文件或整个文件夹。常见格式都支持，系统解不了的自动转码。同名歌词文件自动关联。</p></div>
+<div class="item"><h3>音乐服务器</h3><p>多台同时在线，每台单独保存账号。星标和服务器同步，删服务器时它的数据一起删。</p></div>
+<div class="item"><h3>云盘</h3><p>WebDAV 多个账号同时在线，只扫描你选的目录。国内云盘也可以直连。</p></div>
+<div class="item"><h3>逐字歌词</h3><p>有逐字时间的歌词按字扫光。缺歌词或封面的歌，后台自动匹配补齐。</p></div>
+<div class="item"><h3>播放</h3><p>队列和进度重启后恢复。均衡器、睡眠定时、交叉淡入淡出、无缝播放。锁屏可以控制。</p></div>
+<div class="item"><h3>曲库</h3><p>收藏、最近播放、离线下载、听歌统计、歌单导入导出、备份恢复。局域网可以传歌。</p></div>
 </div>
-<p class="note">iOS 18+ · 未签名 IPA，需自签安装 · MPL-2.0 开源</p>
-<div class="pills"><span class="pill">🎵 本地文件</span><span class="pill">🖥 音乐服务器</span><span class="pill">☁️ 云盘</span><span class="pill">🔒 无跟踪</span></div>
 </div></section>
 
-<main class="wrap">
-<section id="features">
-<h2>为自己的曲库而设计</h2>
-<p class="sub">能听什么，取决于你自己的文件、服务器和云盘里有什么。EchoNest 只播放你有权访问的内容，不绕过任何会员、DRM 或访问控制。</p>
-<div class="grid">
-<div class="card"><div class="icon">🎵</div><h3>多来源，一个曲库</h3><p>本地文件、多台音乐服务器、多个云盘账号同时在线，统一搜索、统一播放，歌曲自动路由到它所属的来源。</p></div>
-<div class="card"><div class="icon">🎤</div><h3>逐字歌词</h3><p>流动封面背景上渲染歌词，源带逐字时间时按源时间扫光；缺歌词或封面的歌会在后台自动匹配补齐。</p></div>
-<div class="card"><div class="icon">▶️</div><h3>完整播放体验</h3><p>队列与进度重启恢复、均衡器与音效预设、睡眠定时、交叉淡入淡出与无缝播放、锁屏与控制中心控制。</p></div>
-<div class="card"><div class="icon">🗂</div><h3>曲库管理</h3><p>收藏与服务器星标同步、离线下载、音频与封面缓存、听歌统计与报告、歌单导入导出、备份与恢复。</p></div>
-<div class="card"><div class="icon">📶</div><h3>局域网传歌</h3><p>App 内起服务，浏览器打开带访问码的地址即可上传歌曲进曲库（明文 HTTP，只在可信网络开启）。</p></div>
-<div class="card"><div class="icon">🌗</div><h3>中英双语与主题</h3><p>中文 / 英文界面切换、多套浅色与深色主题、iPad 侧边栏完整适配，大屏与折叠形态自适应布局。</p></div>
-</div>
-</section>
+<section class="grey" id="sources"><div class="wrap">
+<h2>支持的来源</h2>
+<p class="lead">只播放你有权访问的内容。不绕过会员、DRM 或访问控制。</p>
+<p class="sources"><span>本地文件</span><i>|</i><span>Navidrome / Subsonic</span><i>|</i><span>Jellyfin</span><i>|</i><span>Emby</span><i>|</i><span>飞牛音乐</span><i>|</i><span>Songloft</span><i>|</i><span>Audiobookshelf</span><i>|</i><span>Plex</span><i>|</i><span>SMB / NFS</span><i>|</i><span>Apple Music</span><i>|</i><span>WebDAV</span><i>|</i><span>国内云盘直连</span></p>
+</div></section>
 
-<section id="sources">
-<h2>曲库来源</h2>
-<p class="sub">多个来源可同时连接；每台服务器、每个云盘账号单独保存，删除来源时其索引、收藏、缓存与凭证一并删除。</p>
-<div class="chips">
-<span class="chip">本地文件与文件夹</span><span class="chip">Navidrome / Subsonic</span><span class="chip">Jellyfin</span><span class="chip">Emby</span><span class="chip">飞牛音乐</span><span class="chip">Songloft</span><span class="chip">Audiobookshelf</span><span class="chip">Plex</span><span class="chip">SMB / NFS</span><span class="chip">Apple Music</span><span class="chip">WebDAV 云盘</span><span class="chip">国内云盘直连</span>
-</div>
-</section>
-
-<section id="install">
-<h2>安装（自签）</h2>
-<p class="sub">EchoNest 不上架 App Store，发布的是未签名 IPA，需要用你自己的 Apple ID / 开发者证书签名安装。</p>
+<section id="install"><div class="wrap">
+<h2>安装</h2>
+<p class="lead">EchoNest 不在 App Store 上架。下载 IPA，自己签名安装。</p>
 <div class="steps">
-<div class="step"><span class="num">1</span><h3>下载 IPA</h3><p>从 <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">最新 Release（build103）</a> 下载 <code>EchoNest-0.1.0-build103.ipa</code>。</p></div>
-<div class="step"><span class="num">2</span><h3>自签安装</h3><p>用任意自签工具（如 AltStore、SideStore、Feather、KSign 等）签名后安装到 iOS 18+ 设备。</p></div>
-<div class="step"><span class="num">3</span><h3>到期续签</h3><p>免费 Apple ID 自签有 7 天有效期和同时安装数量限制，到期重新签名即可；付费开发者账号有效期更长。</p></div>
+<div class="step"><div class="num">第一步</div><h3>下载</h3><p>从 <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">最新 Release</a> 下载 <code>EchoNest-0.1.0-build103.ipa</code>。</p></div>
+<div class="step"><div class="num">第二步</div><h3>签名</h3><p>用自己的 Apple ID 或开发者证书，通过 AltStore、SideStore、Feather、KSign 等工具签名安装。</p></div>
+<div class="step"><div class="num">第三步</div><h3>过期重签</h3><p>免费 Apple ID 签的包 7 天过期，重新签一次即可。付费开发者账号时间更长。</p></div>
 </div>
-</section>
+</div></section>
 
-<div class="banner">
-<h2>隐私，从设计开始</h2>
-<p>没有 EchoNest 账号，没有订阅，不做行为跟踪，不内置第三方统计 SDK。服务器与云盘的凭证只存在这台设备的钥匙串（Keychain）里；播放、封面、歌词请求直接在你的设备与你自己的服务器 / 云盘之间进行。</p>
-</div>
-</main>
+<section class="grey"><div class="wrap">
+<h2>隐私</h2>
+<p class="lead">没有账号。没有订阅。不做跟踪。没有第三方统计。</p>
+<p class="lead">服务器和云盘的凭证只存在这台设备的钥匙串里。播放、封面、歌词请求，直接在你的设备和你自己的服务器之间进行。</p>
+</div></section>
 
 <footer><div class="wrap">
-<p><strong>EchoNest 回声巢</strong> · HAo Studio · 0.1.0 build103</p>
-<p><a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">下载 build103</a> · <a href="https://github.com/lauranthao/EchoNest">GitHub</a> · <a href="en/">English</a> · <a href="https://github.com/lauranthao/EchoNest/blob/main/LICENSE">MPL-2.0 许可</a></p>
+<p>EchoNest 只播放你有权访问的内容：本地文件、你自己的服务器和云盘。国内云盘直连使用非官方接口，可能随对方改版失效，也可能触发账号风控；介意的话请使用 WebDAV 或 AList 桥接。</p>
+<div class="row"><span>EchoNest 回声巢 · HAo Studio · 0.1.0 build103</span><span class="right"><a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">下载 build103</a> &nbsp;|&nbsp; <a href="https://github.com/lauranthao/EchoNest">GitHub</a> &nbsp;|&nbsp; <a href="en/">English</a> &nbsp;|&nbsp; <a href="https://github.com/lauranthao/EchoNest/blob/main/LICENSE">MPL-2.0</a></span></div>
 </div></footer>
 </body>
 </html>
