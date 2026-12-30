@@ -112,6 +112,7 @@ struct MiniPlayerBar: View {
                                    value: model.isPlaying)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
+                            .modifier(EchoSongChange(id: track.id))
                             .font(inline ? .caption.weight(.semibold)
                                          : .system(size: 13,
                                                    weight: .semibold))
@@ -1013,6 +1014,7 @@ public struct PlayerView: View {
                        if lyricsFrame != frame { lyricsFrame = frame }
                    },
                    onMatchLyrics: { showMatch = true })
+            .modifier(EchoLyricsFrame())
             .id(playerStyleRaw)
     }
 
@@ -1560,6 +1562,7 @@ public struct PlayerView: View {
                              compact: Bool) -> some View {
         VStack(alignment: alignment, spacing: 6) {
             Text(track.title)
+                .modifier(EchoSongChange(id: track.id))
                 .font(.system(size: compact ? 26 : 32, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(2)
@@ -1629,7 +1632,7 @@ public struct PlayerView: View {
                             .tint(.black)
                     } else {
                         Image(systemName: model.isPlaying
-                              ? "pause.fill" : "play.fill")
+                              ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
                             .font(.system(size: playDiameter * 0.42,
                                           weight: .bold))
                             .foregroundStyle(.black)
@@ -1830,6 +1833,7 @@ public struct PlayerView: View {
     private func centeredMetadata(_ track: Track) -> AnyView {
         AnyView(VStack(spacing: 6) {
             Text(track.title)
+                .modifier(EchoSongChange(id: track.id))
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
                 .lineLimit(1).minimumScaleFactor(0.75)
@@ -1976,6 +1980,7 @@ public struct PlayerView: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
+                        .modifier(EchoSongChange(id: track.id))
                         .font(.headline).foregroundStyle(.white)
                         .lineLimit(1)
                     Button {
@@ -2632,6 +2637,7 @@ public struct PlayerView: View {
     private func metadataColumn(_ track: Track) -> AnyView {
         AnyView(VStack(alignment: .leading, spacing: 2) {
             Text(track.title)
+                .modifier(EchoSongChange(id: track.id))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -3720,6 +3726,7 @@ private struct UpNextStripRow: View {
                 CoverView(model: model, track: track, cornerRadius: 4)
                     .frame(width: 30, height: 30)
                 Text(track.title)
+                    .modifier(EchoSongChange(id: track.id))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.94))
                     .lineLimit(1)
@@ -3749,10 +3756,15 @@ struct QueueRow: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
-                CoverView(model: model, track: track, cornerRadius: 5)
+                CoverView(model: model, track: track, cornerRadius: 8)
                     .frame(width: 48, height: 48)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
+                    }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(track.title)
+                        .modifier(EchoSongChange(id: track.id))
                         .font(.body.weight(.medium))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(1)

@@ -452,7 +452,7 @@ struct EchoPlayerStylePreview: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").contentTransition(.symbolEffect(.replace))
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)

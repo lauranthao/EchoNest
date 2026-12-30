@@ -294,7 +294,8 @@ public struct RootView: View {
                    value: model.importNotice)
         .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
         .tint(Color(red: model.themeAccent.rgb.red, green: model.themeAccent.rgb.green, blue: model.themeAccent.rgb.blue))
-        .sheet(isPresented: $showSettings) { SettingsView(model: model, initialPage: Self.screenshotPage) }
+        .sheet(isPresented: $showSettings) { SettingsView(model: model, initialPage: Self.screenshotPage)
+            .presentationSizing(.page) }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(model: model, showSettings: $showSettings)
         }
@@ -1187,6 +1188,7 @@ struct EchoShelf<Content: View>: View {
                 .padding(.horizontal, pagePadding)
             }
         }
+        .modifier(EchoRise())
     }
     @ViewBuilder
     private var header: some View {
@@ -1891,7 +1893,7 @@ struct TrackInfoSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { dismiss() }.accessibilityLabel("关闭设置")
                 }
             }
         }
@@ -2553,32 +2555,28 @@ struct LibraryView: View {
         ScrollView {
             Group {
                 if layout.libraryTwoColumn {
-                    // wide 双栏：左入口/来源（限宽 360），右置顶/最近/本地，
-                    // 中间 48 gutter 避开折叠中缝。
-                    HStack(alignment: .top, spacing: 48) {
-                        VStack(alignment: .leading, spacing: EchoSpace.xl) {
-                            entrySection(layout)
+                    HStack(alignment: .top, spacing: 40) {
+                        VStack(alignment: .leading, spacing: EchoSpace.xxl) {
+                            EchoLibraryShortcuts(model: model)
                             if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
                                 sourcesSection
                             }
                         }
-                        .frame(width: 360, alignment: .leading)
-                        VStack(alignment: .leading, spacing: EchoSpace.xl) {
+                        .frame(width: 320, alignment: .leading)
+                        VStack(alignment: .leading, spacing: EchoSpace.xxl) {
                             if !pinnedItems.isEmpty { pinnedSection(layout) }
-                            if !model.albums.isEmpty && !model.offlineMode {
-                                recentlyAddedSection(layout)
-                            }
+                            EchoLibraryBrowser(model: model)
+                            if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
                             if !model.localTracks.isEmpty { localSection }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
-                    VStack(alignment: .leading, spacing: EchoSpace.xl) {
+                    VStack(alignment: .leading, spacing: EchoSpace.xxl) {
+                        EchoLibraryShortcuts(model: model)
                         if !pinnedItems.isEmpty { pinnedSection(layout) }
-                        entrySection(layout)
-                        if !model.albums.isEmpty && !model.offlineMode {
-                            recentlyAddedSection(layout)
-                        }
+                        EchoLibraryBrowser(model: model)
+                        if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
                         if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
                             sourcesSection
                         }
@@ -3698,7 +3696,8 @@ struct DetailActionRow<More: View>: View {
                     .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity).frame(minHeight: 50)
                     .foregroundStyle(Color.white)
-                    .background(EchoTheme.accent, in: Capsule())
+                    .background(EchoTheme.accent.gradient, in: Capsule())
+                    .shadow(color: EchoTheme.accent.opacity(0.35), radius: 12, y: 6)
                     .contentShape(Capsule())
             }
             .buttonStyle(DetailPressButtonStyle(scale: 0.98))
@@ -3858,6 +3857,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .modifier(EchoHeroParallax())
                 .accessibilityHidden(true)
 
             Group {
@@ -6267,8 +6267,9 @@ struct SearchView: View {
     var body: some View {
         List {
             if trimmed.isEmpty {
-                historySection
                 browseSection
+                EchoSearchPicks(model: model)
+                historySection
             } else {
                 scopeBar
                     .listRowBackground(Color.clear)
@@ -6341,12 +6342,15 @@ struct SearchView: View {
         .headerProminence(.increased)
         .environment(\.defaultMinListRowHeight, 52)
         .echoPage(maxWidth: 760)
-        .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
-        .onSubmit(of: .search) {
+        .scrollDismissesKeyboard(.immediately)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            EchoSearchField(text: $query) {
             // 回车：立即搜并记历史；随后到点的防抖任务看到同一个词会直接跳过。
             guard !trimmed.isEmpty else { return }
             recordHistory(trimmed)
             startSearch(trimmed, force: true)
+            }
+            .frame(maxWidth: .infinity)
         }
         .task(id: query) {
             if trimmed.isEmpty {
@@ -6656,170 +6660,157 @@ struct SettingsView: View {
     @AppStorage("echonest.theme") private var theme = "system"
     @State private var path: [String] = []
 
+    @State private var selection = "sources"
+
     var body: some View {
-        NavigationStack(path: $path) {
-            Form {
-                Section {
-                    HStack(spacing: EchoSpace.l) {
-                        AppLogoView(size: 68)
-                            .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("EchoNest").font(.title2.bold())
-                            Text("\(model.allSongs.count) 首歌曲 · \(model.serverAccounts.count) 台服务器")
-                                .font(.subheadline).opacity(0.85)
-                        }
-                        Spacer(minLength: 0)
+        GeometryReader { geo in
+            if geo.size.width >= 700 {
+                HStack(spacing: 0) {
+                    ScrollView { hub(wide: true) }
+                        .frame(width: 340)
+                    Divider()
+                    NavigationStack {
+                        page(selection)
+                            .toolbar { closeButton }
                     }
-                    .foregroundStyle(.white)
-                    .padding(18)
-                    .background(LinearGradient(colors: [EchoTheme.accent, .indigo],
-                                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
+                    .id(selection)
                 }
-                Section("音乐来源") {
-                    NavigationLink {
-                        SourcesSettingsView(model: model)
-                    } label: {
-                        settingsRow("server.rack", "服务器与云盘",
-                                    detail: sourcesDetail)
-                    }
-                    HStack(spacing: EchoSpace.m) {
-                        EchoGlyphTile(systemName: "folder.fill",
-                                      tint: Color(red: 0.20, green: 0.60, blue: 0.90))
-                        Text("本地歌曲")
-                        Spacer()
-                        Text("\(model.localTracks.count) 首").foregroundStyle(.secondary)
-                    }
+                .background(EchoPageBackdrop())
+            } else {
+                NavigationStack(path: $path) {
+                    ScrollView { hub(wide: false) }
+                        .echoPage(maxWidth: 760)
+                        .navigationTitle("设置")
+                        .toolbar { closeButton }
+                        .navigationDestination(for: String.self) { page($0) }
                 }
-                Section("应用") {
-                    NavigationLink {
-                        AppearanceSettingsView(model: model)
-                    } label: {
-                        settingsRow("paintbrush", "外观",
-                                    detail: theme == "light" ? "浅色"
-                                        : theme == "dark" ? "深色" : "跟随系统")
-                    }
-                    Toggle(isOn: $model.offlineMode) {
-                        HStack(spacing: EchoSpace.m) {
-                            EchoGlyphTile(systemName: "wifi.slash",
-                                          tint: Color(red: 0.96, green: 0.58, blue: 0.16))
-                            Text("离线模式")
-                        }
-                    }
-                    Text("离线模式只显示和播放本地与已下载内容。")
-                        .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .preferredColorScheme(theme == "light" ? .light : theme == "dark" ? .dark : nil)
+        .task {
+            if let initialPage, ["about", "eq", "stats"].contains(initialPage), path.isEmpty {
+                selection = initialPage
+                path = [initialPage]
+            }
+            await model.refreshCoverCacheSize()
+            await model.refreshAudioCacheSize()
+        }
+    }
+
+    @ToolbarContentBuilder private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("完成") { dismiss() }
+        }
+    }
+
+    private var groups: [(title: String, items: [EchoSettingsItem])] {
+        func item(_ id: String, _ title: String, _ icon: String, _ detail: String, _ tint: Color) -> EchoSettingsItem {
+            EchoSettingsItem(id: id, title: title, icon: icon, detail: detail, tint: tint)
+        }
+        return [
+            ("资料与外观", [item("sources", "服务器与云盘", "server.rack", sourcesDetail, .blue),
+                       item("appearance", "外观", "paintbrush.fill",
+                            theme == "light" ? "浅色" : theme == "dark" ? "深色" : "跟随系统", .purple)]),
+            ("播放", [item("playback", "播放设置", "play.fill", playbackSummary, .pink),
+                    item("eq", "均衡器", "slider.horizontal.3", model.eqSettings.presetName, .orange),
+                    item("sleep", "睡眠定时", "moon.zzz.fill", sleepSummary, .indigo)]),
+            ("功能", [item("stats", "听歌报告", "chart.bar.fill", "\(model.statsStore.totalPlayCount) 次", .green),
+                    item("folders", "文件夹浏览", "folder.fill", "\(model.localTracks.count) 首", .teal),
+                    item("downloads", "离线下载", "arrow.down", "\(model.downloadedTracks.count) 首", .blue),
+                    item("batch", "批量编辑标签", "tag.fill", "", .brown),
+                    item("backup", "导入导出与备份", "square.and.arrow.up", "m3u", .gray),
+                    item("metadata", "在线封面/歌词匹配", "sparkles", "", .mint),
+                    item("wifi", "Wi-Fi 传歌", "wifi", "局域网", .cyan)]),
+            ("其他", [item("storage", "存储管理", "internaldrive.fill",
+                         ByteCountFormatter.string(fromByteCount: model.coverCacheBytes + model.audioCacheBytes,
+                                                   countStyle: .file), .gray),
+                    item("about", "关于 EchoNest", "info",
+                         "v\(AboutView.currentVersion) (\(AboutView.currentBuild))", .blue)])
+        ]
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(EchoTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func hub(wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 14) {
+                AppLogoView(size: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("EchoNest").font(.title2.bold())
+                    Text("\(model.allSongs.count) 首歌曲 · \(model.serverAccounts.count) 台服务器")
+                        .font(.subheadline).opacity(0.85)
                 }
-                Section("播放") {
-                    Toggle(isOn: $model.lyricsTranslationEnabled) {
-                        HStack(spacing: EchoSpace.m) {
-                            EchoGlyphTile(systemName: "translate",
-                                          tint: Color(red: 0.40, green: 0.36, blue: 0.92))
-                            Text("歌词翻译")
-                        }
-                    }
-                    Text("外文歌词译成简体中文，中文歌词译成英文，显示在原文下面。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    NavigationLink {
-                        PlaybackSettingsView(model: model)
-                    } label: {
-                        settingsRow("play.circle", "播放设置",
-                                    detail: playbackSummary)
-                    }
-                }
-                Section("功能") {
-                    NavigationLink { EQSettingsView(model: model) } label: {
-                        settingsRow("slider.horizontal.3", "均衡器", detail: model.eqSettings.presetName)
-                    }
-                    NavigationLink { SleepTimerView(model: model) } label: {
-                        settingsRow("moon.zzz", "睡眠定时", detail: sleepSummary)
-                    }
-                    NavigationLink { StatsView(model: model) } label: {
-                        settingsRow("chart.bar", "听歌报告", detail: "\(model.statsStore.totalPlayCount) 次")
-                    }
-                    NavigationLink { FolderBrowseView(model: model) } label: {
-                        settingsRow("folder", "文件夹浏览", detail: "\(model.localTracks.count) 首")
-                    }
-                    NavigationLink { DownloadsManageView(model: model) } label: {
-                        settingsRow("arrow.down.circle", "离线下载", detail: "\(model.downloadedTracks.count) 首")
-                    }
-                    NavigationLink { BatchEditView(model: model) } label: {
-                        settingsRow("tag", "批量编辑标签",
-                                    detail: "\(model.localTracks.count) 首")
-                    }
-                    NavigationLink { BackupM3UView(model: model) } label: {
-                        settingsRow("square.and.arrow.up.on.square", "导入导出与备份", detail: "m3u")
-                    }
-                    NavigationLink { OnlineMetadataView(model: model) } label: {
-                        settingsRow("sparkles", "在线封面/歌词匹配", detail: "封面 · 歌词")
-                    }
-                    NavigationLink { WiFiTransferView(model: model) } label: {
-                        settingsRow("wifi", "Wi-Fi 传歌", detail: "局域网")
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white)
+            .padding(18)
+            .background(LinearGradient(colors: [EchoTheme.accent, .indigo],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            card {
+                Toggle(isOn: $model.offlineMode) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("离线模式")
+                        Text("离线模式只显示和播放本地与已下载内容。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Section("存储") {
-                    NavigationLink {
-                        StorageSettingsView(model: model)
-                    } label: {
-                        settingsRow("internaldrive", "存储管理",
-                                    detail: ByteCountFormatter.string(
-                                        fromByteCount: model.coverCacheBytes
-                                            + model.audioCacheBytes,
-                                        countStyle: .file))
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                Divider().padding(.leading, 14)
+                Toggle(isOn: $model.lyricsTranslationEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("歌词翻译")
+                        Text("外文歌词译成简体中文，中文歌词译成英文，显示在原文下面。").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Section("关于") {
-                    NavigationLink {
-                        AboutSettingsView(model: model)
-                    } label: {
-                        HStack(spacing: EchoSpace.m) {
-                            AppLogoView(size: 28)
-                            Text("关于 EchoNest")
-                            Spacer()
-                            Text("v\(AboutView.currentVersion) (\(AboutView.currentBuild))")
-                                .font(.footnote.weight(.medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
+            ForEach(groups, id: \.title) { group in
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(LocalizedStringKey(group.title)).font(.title3.bold())
+                    card {
+                        ForEach(group.items) { item in
+                            if wide {
+                                Button { selection = item.id } label: {
+                                    EchoSettingsRowLabel(item: item, selected: selection == item.id)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selection == item.id ? [.isSelected] : [])
+                            } else {
+                                NavigationLink(value: item.id) { EchoSettingsRowLabel(item: item) }
+                                    .buttonStyle(.plain)
+                            }
+                            if item.id != group.items.last?.id { Divider().padding(.leading, 62) }
                         }
                     }
                 }
-                if let error = model.errorMessage {
-                    Section { Text(error).foregroundStyle(.red) }
-                }
             }
-            .scrollContentBackground(.hidden)
-            .echoPage()
-            .navigationTitle("设置")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                            .font(.title2)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("关闭设置")
-                }
+            if let error = model.errorMessage {
+                Text(error).font(.footnote).foregroundStyle(.red)
             }
-            .navigationDestination(for: String.self) { page in
-                switch page {
-                case "about": AboutSettingsView(model: model)
-                case "eq": EQSettingsView(model: model)
-                case "stats": StatsView(model: model)
-                default: EmptyView()
-                }
-            }
-            .task {
-                if let initialPage, ["about", "eq", "stats"].contains(initialPage), path.isEmpty {
-                    path = [initialPage]
-                }
-                await model.refreshCoverCacheSize()
-                await model.refreshAudioCacheSize()
-            }
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder private func page(_ id: String) -> some View {
+        switch id {
+        case "sources": SourcesSettingsView(model: model)
+        case "appearance": AppearanceSettingsView(model: model)
+        case "playback": PlaybackSettingsView(model: model)
+        case "eq": EQSettingsView(model: model)
+        case "sleep": SleepTimerView(model: model)
+        case "stats": StatsView(model: model)
+        case "folders": FolderBrowseView(model: model)
+        case "downloads": DownloadsManageView(model: model)
+        case "batch": BatchEditView(model: model)
+        case "backup": BackupM3UView(model: model)
+        case "metadata": OnlineMetadataView(model: model)
+        case "wifi": WiFiTransferView(model: model)
+        case "storage": StorageSettingsView(model: model)
+        default: AboutSettingsView(model: model)
         }
     }
 

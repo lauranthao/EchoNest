@@ -150,4 +150,62 @@ struct EchoSearchSkeleton: View {
         .accessibilityLabel("搜索中…")
     }
 }
+
+/// 全 App 动效曲线。
+enum EchoMotion {
+    static let quick = Animation.easeOut(duration: 0.18)
+    static let standard = Animation.spring(response: 0.38, dampingFraction: 0.82)
+}
+
+/// 弹窗统一大圆角与拖动条；不在弹窗里时系统会忽略。
+struct EchoSheetStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .presentationCornerRadius(32)
+            .presentationDragIndicator(.visible)
+    }
+}
+
+/// 详情页头图：下拉放大，上滑收缩淡出。
+struct EchoHeroParallax: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let still = reduceMotion
+        return content.visualEffect { view, proxy in
+            let y = proxy.frame(in: .scrollView).minY
+            let height = max(proxy.size.height, 1)
+            let up = still ? 0 : min(max(-y / height, 0), 1)
+            let pull = still ? 0 : min(max(y, 0) / 700, 0.18)
+            return view
+                .scaleEffect(1 + pull - up * 0.14, anchor: .bottom)
+                .opacity(1 - up * 0.55)
+        }
+    }
+}
+
+/// 首页、发现的货架进入屏幕时上浮淡入。
+struct EchoRise: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let still = reduceMotion
+        return content.scrollTransition(.animated(EchoMotion.standard), axis: .vertical) { view, phase in
+            view.opacity(phase == .bottomTrailing && !still ? 0.35 : 1)
+                .offset(y: phase == .bottomTrailing && !still ? 24 : 0)
+        }
+    }
+}
+
+/// 切歌时文字淡换。
+struct EchoSongChange: ViewModifier {
+    let id: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .contentTransition(.opacity)
+            .animation(reduceMotion ? nil : EchoMotion.standard, value: id)
+    }
+}
 #endif

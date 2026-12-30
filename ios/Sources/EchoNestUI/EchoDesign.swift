@@ -134,6 +134,7 @@ extension View {
             .headerProminence(.increased)
             .environment(\.defaultMinListRowHeight, 52)
             .echoPage(maxWidth: 760)
+            .modifier(EchoSheetStyle())
     }
 }
 
