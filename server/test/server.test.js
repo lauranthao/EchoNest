@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createServer, parsePort, shutdownServer } from "../src/server.js";
+import { createRateLimiter, createServer, parsePort, shutdownServer } from "../src/server.js";
 
 async function withServer(run, options = {}) {
   const server = createServer({ configRevision: "test-revision", logger: () => {}, ...options });
@@ -195,9 +195,23 @@ test("parsePort accepts valid values and rejects junk with a friendly message", 
   assert.equal(parsePort(undefined), 8787);
   assert.equal(parsePort(""), 8787);
   assert.equal(parsePort("8899"), 8899);
-  for (const bad of ["abc", "0", "-1", "65536", "87.5", "8787x"]) {
+  assert.equal(parsePort(" 8899 "), 8899);
+  assert.equal(parsePort(8899), 8899);
+  for (const bad of ["abc", "0", "-1", "65536", "87.5", "8787x",
+    "0x10", "1e3", "+8787", "8787.0", "0b1000"]) {
     assert.throws(() => parsePort(bad), /Invalid PORT/, bad);
   }
+});
+
+test("rate limiter caps tracked IPs even when no bucket has expired", () => {
+  const now = 1_000_000;
+  const check = createRateLimiter({ max: 100, windowMs: 60_000, maxTrackedIPs: 3 });
+  check("ip-a", now);
+  check("ip-b", now + 1);
+  check("ip-c", now + 2);
+  check("ip-d", now + 3);
+  // Oldest bucket (ip-a) was evicted, so it gets a fresh full quota.
+  assert.equal(check("ip-a", now + 4).allowed, true);
 });
 
 test("shutdownServer closes a listening server", async () => {
