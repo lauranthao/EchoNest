@@ -1,44 +1,60 @@
-<p align="center">
-  <img src="docs/logo.png" alt="EchoNest" width="96">
-</p>
+<div align="center">
 
-<h1 align="center">EchoNest</h1>
+<img src="docs/logo.png" alt="EchoNest" width="120">
 
-<p align="center">
-  <strong>Local files, your own music servers, and your cloud drives, in one place.</strong><br>
-  A music player for iOS. No account. No subscription. No tracking. No built-in online catalog.
-</p>
+# EchoNest
 
-<p align="center">
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="Version 0.1.0 build103" src="https://img.shields.io/badge/version-0.1.0%20build103-111827?style=flat-square"></a>
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><img alt="iOS 18+" src="https://img.shields.io/badge/iOS-18%2B-6b7280?style=flat-square"></a>
-  <img alt="Swift" src="https://img.shields.io/badge/Swift-native-6b7280?style=flat-square">
-  <a href="LICENSE"><img alt="License MPL-2.0" src="https://img.shields.io/badge/license-MPL--2.0-6b7280?style=flat-square"></a>
-</p>
+**Local files, your own music servers, and your cloud drives, in one place.**
 
-<p align="center">
-  <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103"><strong>Download build103</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://lauranthao.github.io/EchoNest/en/">Website</a>
-  &nbsp;·&nbsp;
-  <a href="README.md">简体中文</a>
-</p>
+A music player for iOS. No account. No subscription. No tracking. No built-in online catalog.
 
-<p align="center">
-  <img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="Discover" width="230">
-  &nbsp;
-  <img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="Home" width="260">
-  &nbsp;
-  <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="Immersive lyrics" width="230">
-</p>
+[![Version](https://img.shields.io/badge/version-0.1.0%20build103-111827?style=flat-square)](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103)
+[![iOS](https://img.shields.io/badge/iOS-18%2B-6b7280?style=flat-square)](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103)
+[![Swift](https://img.shields.io/badge/Swift-native-6b7280?style=flat-square)](#building)
+[![License](https://img.shields.io/badge/license-MPL--2.0-6b7280?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/lauranthao/EchoNest?style=flat-square&color=6b7280)](https://github.com/lauranthao/EchoNest/stargazers)
 
-<p align="center">
-  <a href="#basics">Basics</a> · <a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#installation">Installation</a> · <a href="#building">Building</a> · <a href="#questions">Questions</a> · <a href="#privacy">Privacy</a> · <a href="#license">License</a>
-</p>
+[**Download build103**](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103) · [Website](https://lauranthao.github.io/EchoNest/en/) · [简体中文](README.md) · [Issues](https://github.com/lauranthao/EchoNest/issues)
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="Discover" width="240"></td>
+    <td align="center"><img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="Home" width="270"></td>
+    <td align="center"><img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="Immersive lyrics" width="240"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Discover</sub></td>
+    <td align="center"><sub>Home</sub></td>
+    <td align="center"><sub>Immersive lyrics</sub></td>
+  </tr>
+</table>
+
+</div>
 
 ---
 
-## Basics
+## Contents
+
+- [Why EchoNest](#why-echonest)
+- [Screenshots](#screenshots)
+- [Features](#features)
+- [Installation](#installation)
+- [Building](#building)
+- [Questions](#questions)
+- [Privacy](#privacy)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Why EchoNest
+
+Your songs live in a few places: files on your phone, a server at home, a cloud drive. EchoNest connects them into one library. One search covers everything, and playback, artwork, and lyrics come from the source each song belongs to.
+
+| | |
+| --- | --- |
+| **Several sources at once** | Local files, multiple music servers, and multiple cloud accounts, all connected |
+| **Word-by-word lyrics** | Word-timed lyrics highlight as they are sung; missing lyrics and artwork are matched in the background |
+| **No account** | No sign-up, no subscription, no tracking. Credentials stay in this device's Keychain |
+| **Only your music** | Your local files, your servers, your cloud drives. No bypassing memberships, DRM, or access controls |
 
 | Item | Details |
 | --- | --- |
@@ -48,8 +64,6 @@
 | Publisher | HAo Studio |
 | Website | [English](https://lauranthao.github.io/EchoNest/en/) · [中文](https://lauranthao.github.io/EchoNest/) |
 | License | [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) |
-
-EchoNest only plays what you have access to: your local files, your servers, your cloud drives. It does not bypass memberships, DRM, or access controls.
 
 ## Screenshots
 
@@ -65,66 +79,68 @@ EchoNest only plays what you have access to: your local files, your servers, you
 
 ### Players
 
+Four looks: Minimal, Classic, Vinyl, Immersive lyrics.
+
 | Minimal | Classic | Vinyl | Immersive lyrics |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/3DFC4A1E-971D-4E44-9537-69FD6DB7C60F-photo-F71FE32D-AEAE-483A-B529-1586856E7CCD.jpg" alt="Minimal player" width="200"> | <img src="docs/screenshots/48FDE6FD-3D08-4A8A-89F2-F71D4E292697-photo-60E2D77B-3D0A-4CDD-BEFE-6C733474EB46.jpg" alt="Classic player" width="200"> | <img src="docs/screenshots/F8EBB025-7A08-4815-A47B-338F30BED13B-photo-E90A2C5C-B766-4019-B621-FD7032875A1D.jpg" alt="Vinyl player" width="200"> | <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="Immersive lyrics" width="200"> |
 
 ## Features
 
-### Sources at a glance
-
-Several sources can be connected at once. Songs show up together, and one search covers everything. Playback, artwork, and lyrics come from the source each song belongs to.
+### Sources
 
 | Source | Details |
 | --- | --- |
-| Local music | Import files or folders; common formats, transcoding when the system cannot decode |
-| Music servers | Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music, Songloft, Audiobookshelf, Plex; several online at once |
-| SMB / NFS | Read-only shared folders, SMB2 and NFSv3 |
-| Apple Music | MusicKit authorization, subscription catalog and library; subscription required |
-| WebDAV drives | Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV; several accounts, folders selectable |
-| Chinese cloud drives | Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan; unofficial interfaces |
+| **Local music** | Import single files or whole folders. mp3, flac, ogg, opus, ape, wma, dsf, dff, wv, tta, mpc, aac, ac3, dts, amr, and more; formats the system cannot decode are transcoded. Same-name lyrics files (`.lrc`, `.yrc`, `.qrc`, `.ttml`, etc.) match automatically. Title, artist, and cover can be edited; “Artist - Title” file names are parsed |
+| **Music servers** | Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music (fnOS, unofficial API), Songloft, Audiobookshelf, Plex (your own account token). Several online at once, each with its own account; stars sync with the server. Delete a server and its index, favorites, recents, queue, caches, and credentials go with it |
+| **SMB / NFS** | Read-only browsing and playback from shared folders. SMB2 and NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4. Songs download to cache before playing |
+| **Apple Music** | With MusicKit authorization, search the subscription catalog and play library and subscription songs. A subscription is required. Playback uses the system player, so EQ and rate do not apply. Self-signed builds may lack the MusicKit entitlement and fail authorization |
+| **WebDAV drives** | Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV. Several accounts at once; you choose which folders to scan, and only those are indexed |
+| **Chinese cloud drives** | Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan. Sign in inside the app and credentials are captured, or enter a token / cookie manually. Folders are selectable. See the note below |
 
-### Sources
-
-- **Local music** — import files or whole folders. mp3, flac, ogg, opus, ape, wma, dsf, dff, wv, tta, mpc, aac, ac3, dts, amr, and more; formats the system cannot decode are transcoded. Same-name lyrics files (`.lrc`, `.yrc`, `.qrc`, `.ttml`, etc.) are matched automatically. Title, artist, and cover can be edited; “Artist - Title” file names are parsed.
-- **Music servers** — Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music (fnOS, unofficial API), Songloft, Audiobookshelf, Plex (your own account token). Several servers can be online at once, each with its own account. Stars sync with the server. Deleting a server deletes its index, favorites, recents, queue, caches, and credentials.
-- **SMB / NFS shares** — read-only browsing and playback. SMB2 and NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4. Songs download to cache before playing.
-- **Apple Music** — with MusicKit authorization you can search the subscription catalog and play library and subscription songs. A subscription is required. Playback uses the system player, so EQ and rate do not apply. Self-signed builds may lack the MusicKit entitlement and fail authorization.
-- **WebDAV drives** — Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV. Several accounts at once; you choose which folders to scan, and only those are indexed.
-- **Chinese cloud drives** — Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan. Sign in inside the app and credentials are captured, or enter a token / cookie manually. Folders are selectable. These services have no public music API for third parties, so this uses unofficial interfaces: it may break when they change, and it may trigger account risk controls. Credentials stay in the on-device Keychain. They are not uploaded and not logged. If you would rather not, use WebDAV or an AList bridge.
+> [!NOTE]
+> These services have no public music API for third parties, so direct connections use unofficial interfaces: they may break when the services change, and may trigger account risk controls. Credentials stay in the on-device Keychain, are not uploaded, and are not logged. If you would rather not, use WebDAV or an AList bridge.
 
 ### Playback
 
-- Home, Discover, Library, Search. Artist, album, and playlist pages. Search covers local files, all servers, and all cloud drives.
-- Full-screen player with artwork, lyrics, and queue. Tap the artwork for lyrics; lyrics can be hidden or full-screen. Sleep timer and EQ are in the player. Tap an artist or album to go there. Swipe to skip, swipe down to close. System volume slider and AirPlay. Artist, album, and playlist pages have in-page search.
-- Mini player. Lock Screen and Control Center show artwork and progress, with remote controls. Background playback, pause when headphones are unplugged, audio interruption handling.
-- Queue: play next, add to queue, drag to reorder, shuffle, repeat one, repeat all, playback rate. Queue and progress survive a relaunch.
-- Equalizer and presets, sleep timer with fade-out, crossfade, gapless playback with the next track preloaded.
-- Chinese / English interface. Sidebar on iPad.
-- Widgets are not in the current build. The source is in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension, and the app says so.
+| Feature | Details |
+| --- | --- |
+| Pages | Home, Discover, Library, Search; artist, album, and playlist pages with in-page search |
+| Player | Artwork, lyrics, and queue. Tap the artwork for lyrics; lyrics can be hidden or full-screen. Swipe to skip, swipe down to close. Tap an artist or album to go there |
+| Queue | Play next, add to queue, drag to reorder. Shuffle, repeat one, repeat all, playback rate. Queue and progress survive a relaunch |
+| Sound | Equalizer and presets, sleep timer with fade-out, crossfade, gapless playback with the next track preloaded |
+| System | Mini player; artwork and progress on the Lock Screen and in Control Center, with remote controls; background playback; pause when headphones are unplugged; audio interruption handling; AirPlay |
+| Interface | Chinese / English, sidebar on iPad. Format, sample rate, and bitrate shown as they are |
 
 ### Lyrics and track info
 
-- The player background is the artwork, moving; lyrics sit on top. Word-timed lyrics (YRC, QRC, TTML, enhanced LRC, structured server lyrics, embedded word-timed lyrics) highlight word by word; line-only lyrics spread the highlight across the line. This can be turned off.
-- Songs missing lyrics or artwork are matched in the background: imported songs, freshly scanned cloud songs, and songs found missing during playback. It uses the public iTunes (TW and US), Deezer, MusicBrainz, and LRCLIB endpoints. A match is only applied when it is the same song; version words must agree. Duration is not required. Album artwork is reused. Older songs are backfilled after launch. “Match song” in the player menu lets you edit the title and artist and pick a result yourself.
+| Feature | Details |
+| --- | --- |
+| Word by word | The artwork moves behind the lyrics. Word-timed lyrics (YRC, QRC, TTML, enhanced LRC, structured server lyrics, embedded word-timed lyrics) highlight word by word; line-only lyrics spread the highlight across the line. It can be turned off |
+| Matched for you | Songs missing lyrics or artwork are filled in in the background: imported songs, freshly scanned cloud songs, and songs found missing during playback. Public iTunes (TW and US), Deezer, MusicBrainz, and LRCLIB endpoints; a match is only applied when it is the same song, version words must agree, duration is not required, album artwork is reused, older songs are backfilled after launch |
+| Matched by hand | “Match song” in the player menu: edit the title and artist, then pick from the candidates yourself |
 
 ### Library
 
-- Favorites (synced with server stars), recently played, shuffle play, offline downloads.
-- Artwork cache in memory and on disk. Played songs are cached on disk and replayed from there. Size, switches, and clearing are in Settings.
-- Listening stats are recorded on the device: one play when a song starts, duration counts actual playback seconds. Week, month, year, all time; top songs, artists, albums.
-- Playlist import / export as `.m3u`. Local and cloud folder browsing. Format, sample rate, and bitrate shown as they are.
-- Backup and restore (library, playlists, settings). Light and dark themes. Offline download management (cancel the queue, downloaded list, storage used). Batch tag editing.
-- Wi-Fi transfer: the app runs a local server; you upload from a browser with an access code. It is plain HTTP. Only turn it on on networks you trust.
-- About page in Settings: version, website, source, publisher, privacy, open-source licenses, feedback, credits, changelog. Update checks are there too.
+| Feature | Details |
+| --- | --- |
+| Favorites & downloads | Favorites sync with server stars; recently played, shuffle play; offline downloads, with a cancellable download queue |
+| Caches | Artwork in memory and on disk; played songs are cached on disk and replayed from there. Size, switches, and clearing are in Settings |
+| Listening stats | Recorded on the device: one play when a song starts, duration counts actual playback seconds. Week / month / year / all time, top songs, artists, albums |
+| Playlists & backup | Playlist import / export as `.m3u`; backup and restore for library, playlists, and settings; batch tag editing; local and cloud folder browsing |
+| Wi-Fi transfer | The app runs a local server; you upload from a browser with an access code. Plain HTTP — only on networks you trust |
+| Themes & About | Light and dark themes. The About page lists version, website, source, publisher, privacy, open-source licenses, and changelog; update checks are there too |
+
+> [!NOTE]
+> Widgets are not in the current build. The source is in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension, and the app says so.
 
 ## Installation
 
 EchoNest is not on the App Store. Releases are unsigned IPAs. You sign them yourself.
 
 1. Download `EchoNest-0.1.0-build103.ipa` from [v0.1.0-build103](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103).
-2. Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool.
-3. A free Apple ID signs for 7 days, with a limit on simultaneous installs. Re-sign when it expires; your data stays. Paid developer accounts last longer. Apple's and your signing tool's rules apply.
+2. Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool, on iOS 18 or later.
+3. A free Apple ID signs for 7 days, with a limit on simultaneous installs. Sign again when it expires; your data stays. Paid developer accounts last longer. Apple's and your signing tool's rules apply.
 
 ## Building
 
@@ -154,33 +170,54 @@ cd server && npm test
 
 ## Questions
 
-**Why is it not on the App Store?**
+<details>
+<summary><strong>Why is it not on the App Store?</strong></summary>
 
 Releases are unsigned IPAs. You sign them with your own Apple ID or developer certificate. See [Installation](#installation).
 
-**My signature expired. Is my data gone?**
+</details>
+
+<details>
+<summary><strong>My signature expired. Is my data gone?</strong></summary>
 
 No. Sign and install again; your library, playlists, and settings stay. You can also back up in the app first.
 
-**Apple Music authorization fails.**
+</details>
+
+<details>
+<summary><strong>Apple Music authorization fails.</strong></summary>
 
 Self-signed builds may lack the MusicKit entitlement, and authorization fails without it. Apple Music requires a subscription, and playback uses the system player, so EQ and rate do not apply.
 
-**Are direct Chinese cloud connections safe?**
+</details>
+
+<details>
+<summary><strong>Are direct Chinese cloud connections safe?</strong></summary>
 
 Credentials stay in the on-device Keychain, are not uploaded, and are not logged. But these connections use unofficial interfaces, which may break and may trigger account risk controls. If you would rather not, use WebDAV or an AList bridge.
 
-**Where are my accounts and passwords stored?**
+</details>
+
+<details>
+<summary><strong>Where are my accounts and passwords stored?</strong></summary>
 
 Only in this device's Keychain. There is no EchoNest account, no tracking, and no third-party analytics.
 
-**Are there widgets?**
+</details>
+
+<details>
+<summary><strong>Are there widgets?</strong></summary>
 
 Not in the current build. The source is in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension.
 
-**How do I update?**
+</details>
+
+<details>
+<summary><strong>How do I update?</strong></summary>
 
 Check for updates in Settings. New versions are on [GitHub Releases](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103); download and sign again.
+
+</details>
 
 ## Privacy
 
@@ -188,6 +225,10 @@ Check for updates in Settings. New versions are on [GitHub Releases](https://git
 - Server and cloud accounts, passwords, tokens, and cookies stay in this device's Keychain. They are not uploaded.
 - Playback, artwork, and lyrics requests go directly between your device and your own servers / cloud drives.
 - Update checks only ask for the latest version number. No personal information is sent.
+
+## Contributing
+
+Open an [issue](https://github.com/lauranthao/EchoNest/issues) for bugs and suggestions. Read the architecture and API notes in `dev-docs/` before changing code.
 
 ## License
 
@@ -199,6 +240,12 @@ See [NOTICE](NOTICE) for protocol and trademark attribution, and “About → Op
 
 ---
 
-<p align="center">
-  <sub>EchoNest · HAo Studio · <a href="https://lauranthao.github.io/EchoNest/en/">Website</a> · <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">Download build103</a></sub>
-</p>
+<div align="center">
+
+<img src="docs/logo.png" alt="EchoNest" width="40">
+
+**EchoNest** · HAo Studio
+
+[Download build103](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103) · [Website](https://lauranthao.github.io/EchoNest/en/) · [简体中文](README.md)
+
+</div>
