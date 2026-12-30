@@ -2,39 +2,53 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>EchoNest — Music player for iOS</title>
 <meta name="description" content="EchoNest is a music player for iOS. Local files, your own music servers, and your cloud drives, in one place. No account, no subscription, no tracking.">
 <link rel="icon" href="../logo.png">
 <style>
-*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Arial,sans-serif;color:#1d1d1f;background:#fff;-webkit-font-smoothing:antialiased}
-a{text-decoration:none}.wrap{max-width:1024px;margin:0 auto;padding:0 22px}
+*,*::before,*::after{box-sizing:border-box}
+html,body{width:100%;max-width:100%;overflow-x:hidden}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;position:relative;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Arial,sans-serif;color:#1d1d1f;background:#fff;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
+img,video{max-width:100%;height:auto}
+a{text-decoration:none;overflow-wrap:anywhere}code{overflow-wrap:anywhere;word-break:break-all}
+.wrap{width:100%;max-width:1024px;margin:0 auto;padding-left:22px;padding-right:22px}
+header,.hero,section,footer{width:100%;max-width:100%}
 header{position:sticky;top:0;z-index:10;background:rgba(22,22,23,.82);backdrop-filter:saturate(180%) blur(20px)}
-.nav{display:flex;align-items:center;height:48px;font-size:12px;color:#f5f5f7}.nav a{color:#f5f5f7;opacity:.88}.nav a:hover{opacity:1}.brand{font-size:14px;font-weight:600;letter-spacing:.01em}.nav .links{margin-left:auto;display:flex;gap:34px;align-items:center}
+.nav{display:flex;align-items:center;gap:16px;min-height:48px;font-size:12px;color:#f5f5f7}.nav a{color:#f5f5f7;opacity:.88;white-space:nowrap}.nav a:hover{opacity:1}.brand{font-size:14px;font-weight:600;letter-spacing:.01em}.nav .links{margin-left:auto;display:flex;gap:34px;align-items:center;min-width:0}
 .hero{text-align:center;padding:96px 0 88px}.hero .ver{font-size:17px;color:#b64400;margin:0 0 8px}
-h1{font-size:clamp(44px,7vw,80px);line-height:1.05;font-weight:700;letter-spacing:-.015em;margin:0}
-.hero .sub{font-size:clamp(21px,3.4vw,28px);line-height:1.35;color:#1d1d1f;margin:16px auto 0;max-width:680px}
+h1{font-size:clamp(40px,7vw,80px);line-height:1.05;font-weight:700;letter-spacing:-.015em;margin:0;overflow-wrap:anywhere}
+.hero .sub{font-size:clamp(20px,3.4vw,28px);line-height:1.35;color:#1d1d1f;margin:16px auto 0;max-width:min(680px,100%)}
 .hero .links{margin-top:20px;font-size:19px;display:flex;gap:34px;justify-content:center;flex-wrap:wrap}.hero .links a{color:#0066cc}.hero .links a:hover{text-decoration:underline}
-.btn{display:inline-block;margin-top:28px;padding:11px 24px;border-radius:980px;background:#0071e3;color:#fff;font-size:17px}.btn:hover{background:#0077ed}
-.hero img.logo{display:block;width:min(220px,52vw);height:auto;margin:64px auto 0;border-radius:48px;box-shadow:0 24px 60px rgba(0,0,0,.18)}
+.btn{display:inline-block;max-width:100%;margin-top:28px;padding:11px 24px;border-radius:980px;background:#0071e3;color:#fff;font-size:17px;text-align:center}.btn:hover{background:#0077ed}
+.hero img.logo{display:block;width:min(220px,60vw);max-width:100%;height:auto;margin:64px auto 0;border-radius:48px;box-shadow:0 24px 60px rgba(0,0,0,.18)}
 .hero .note{margin-top:36px;font-size:14px;color:#6e6e73}
 section{padding:110px 0;text-align:center}section.grey{background:#f5f5f7}
-h2{font-size:clamp(34px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing:-.015em;margin:0}
-.lead{font-size:clamp(19px,2.8vw,24px);line-height:1.45;color:#6e6e73;max-width:720px;margin:20px auto 0}
+h2{font-size:clamp(32px,5vw,56px);line-height:1.1;font-weight:700;letter-spacing:-.015em;margin:0;overflow-wrap:anywhere}
+.lead{font-size:clamp(18px,2.8vw,24px);line-height:1.45;color:#6e6e73;max-width:min(720px,100%);margin:20px auto 0}
 .lead strong{color:#1d1d1f;font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:56px 44px;margin-top:72px;text-align:left}
-.item{border-top:1px solid #d2d2d7;padding-top:22px}.item h3{font-size:21px;font-weight:600;margin:0 0 8px}.item p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}
-.sources{margin:56px auto 0;max-width:820px;font-size:19px;line-height:2;color:#1d1d1f}.sources span{white-space:nowrap}.sources i{font-style:normal;color:#d2d2d7;margin:0 10px}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:44px;margin-top:72px;text-align:left}
-.step .num{font-size:15px;color:#6e6e73}.step h3{font-size:21px;font-weight:600;margin:10px 0 8px}.step p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}.step a{color:#0066cc}.step a:hover{text-decoration:underline}
-footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:36px 0 44px}footer .row{display:flex;gap:18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:20px;margin-top:20px}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
-@media(max-width:640px){.nav .links a:not(.lang){display:none}.hero{padding:64px 0 64px}section{padding:72px 0}.grid,.steps{margin-top:48px}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:56px 44px;margin-top:72px;text-align:left}
+.item{min-width:0;border-top:1px solid #d2d2d7;padding-top:22px}.item h3{font-size:21px;font-weight:600;margin:0 0 8px;overflow-wrap:anywhere}.item p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}
+.rows{margin:64px auto 0;max-width:min(860px,100%);text-align:left}
+.rowitem{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:16px 44px;border-top:1px solid #d2d2d7;padding:26px 0}.rowitem:last-child{border-bottom:1px solid #d2d2d7}
+.rowitem h3{font-size:20px;font-weight:600;margin:0;overflow-wrap:anywhere}.rowitem p{font-size:16px;line-height:1.6;color:#6e6e73;margin:0}.rowitem p strong{color:#1d1d1f;font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:44px;margin-top:72px;text-align:left}
+.step{min-width:0}.step .num{font-size:15px;color:#6e6e73}.step h3{font-size:21px;font-weight:600;margin:10px 0 8px}.step p{font-size:16px;line-height:1.55;color:#6e6e73;margin:0}.step a{color:#0066cc}.step a:hover{text-decoration:underline}
+.faq{margin:56px auto 0;max-width:min(760px,100%);text-align:left}
+.faq details{border-top:1px solid #d2d2d7;padding:20px 0}.faq details:last-child{border-bottom:1px solid #d2d2d7}
+.faq summary{font-size:18px;font-weight:600;cursor:pointer;list-style:none;overflow-wrap:anywhere}.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";float:right;color:#6e6e73;font-weight:400}.faq details[open] summary::after{content:"–"}
+.faq p{font-size:16px;line-height:1.6;color:#6e6e73;margin:12px 0 0}.faq a{color:#0066cc}
+footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:36px 0 44px}footer .row{display:flex;gap:12px 18px;flex-wrap:wrap;align-items:center;border-top:1px solid #d2d2d7;padding-top:20px;margin-top:20px}footer .row>*{min-width:0}footer a{color:#424245}footer a:hover{text-decoration:underline}footer .right{margin-left:auto}
+@media(max-width:640px){.wrap{padding-left:20px;padding-right:20px}.nav .links{gap:18px}.nav .links a:not(.lang){display:none}.hero{padding:60px 0 64px}.hero .sub{font-size:21px}.hero .links{gap:16px 24px;font-size:17px}.hero img.logo{width:min(200px,68vw);margin-top:48px;border-radius:40px}section{padding:68px 0}.lead{font-size:19px}.grid,.steps{grid-template-columns:minmax(0,1fr);gap:36px;margin-top:48px}.rows{margin-top:44px}.rowitem{grid-template-columns:minmax(0,1fr);gap:8px;padding:22px 0}.faq{margin-top:40px}footer .right{margin-left:0}}
+@media(max-width:380px){.wrap{padding-left:16px;padding-right:16px}h1{font-size:36px}h2{font-size:30px}.btn{padding:11px 20px;font-size:16px}.hero .links{flex-direction:column;gap:10px;align-items:center}}
 </style>
 </head>
 <body>
 <header><div class="wrap nav">
 <a class="brand" href="./">EchoNest</a>
-<nav class="links"><a href="#features">Features</a><a href="#sources">Sources</a><a href="#install">Install</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="../">简体中文</a></nav>
+<nav class="links"><a href="#sources">Sources</a><a href="#playback">Playback</a><a href="#lyrics">Lyrics</a><a href="#install">Install</a><a href="#faq">FAQ</a><a href="https://github.com/lauranthao/EchoNest">GitHub</a><a class="lang" href="../">简体中文</a></nav>
 </div></header>
 
 <div class="hero"><div class="wrap">
@@ -47,7 +61,7 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 <p class="note">iOS 18 or later · Unsigned IPA, self-sign to install · Open source, MPL-2.0</p>
 </div></div>
 
-<section id="features"><div class="wrap">
+<section><div class="wrap">
 <h2>Your songs. Wherever they live.</h2>
 <p class="lead">Connect local files, servers, and cloud drives at the same time. One library, one search. <strong>No account, no subscription, no built-in catalog.</strong></p>
 <div class="grid">
@@ -62,24 +76,78 @@ footer{background:#f5f5f7;color:#6e6e73;font-size:13px;line-height:1.7;padding:3
 
 <section class="grey" id="sources"><div class="wrap">
 <h2>Sources</h2>
-<p class="lead">EchoNest only plays what you have access to. It does not bypass memberships, DRM, or access controls.</p>
-<p class="sources"><span>Local files</span><i>|</i><span>Navidrome / Subsonic</span><i>|</i><span>Jellyfin</span><i>|</i><span>Emby</span><i>|</i><span>Feiniu Music</span><i>|</i><span>Songloft</span><i>|</i><span>Audiobookshelf</span><i>|</i><span>Plex</span><i>|</i><span>SMB / NFS</span><i>|</i><span>Apple Music</span><i>|</i><span>WebDAV</span><i>|</i><span>Chinese cloud drives</span></p>
+<p class="lead">Several sources at once. Playback, artwork, and lyrics come from the source each song belongs to.<br>EchoNest only plays what you have access to. It does not bypass memberships, DRM, or access controls.</p>
+<div class="rows">
+<div class="rowitem"><h3>Local music</h3><p>Import single files or whole folders. <strong>mp3, flac, ogg, opus, ape, wma, dsf, dff, wv, tta, mpc, aac, ac3, dts, amr</strong>, and more; formats the system cannot decode are transcoded. Same-name lyrics files match automatically. Title, artist, and cover can be edited.</p></div>
+<div class="rowitem"><h3>Music servers</h3><p><strong>Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music, Songloft, Audiobookshelf, Plex.</strong> Several online at once, each with its own account. Stars sync with the server. Delete a server and its index, favorites, queue, caches, and credentials go with it.</p></div>
+<div class="rowitem"><h3>SMB / NFS</h3><p>Read-only browsing and playback from shared folders. SMB2 and NFSv3; no SMB1, SMB3 encryption, forced signing, Kerberos, DFS, or NFSv4. Songs download to cache before playing.</p></div>
+<div class="rowitem"><h3>Apple Music</h3><p>With MusicKit authorization, search the subscription catalog and play library and subscription songs. A subscription is required. Playback uses the system player, so EQ and rate do not apply. Self-signed builds may lack the MusicKit entitlement and fail authorization.</p></div>
+<div class="rowitem"><h3>WebDAV drives</h3><p><strong>Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV.</strong> Several accounts at once. You choose which folders to scan, and only those are indexed.</p></div>
+<div class="rowitem"><h3>Chinese cloud drives</h3><p><strong>Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan.</strong> Sign in inside the app and credentials are captured, or enter a token / cookie manually. These services have no public music API for third parties, so this uses unofficial interfaces: it may break, and it may trigger account risk controls. If you would rather not, use WebDAV or AList.</p></div>
+</div>
 </div></section>
 
-<section id="install"><div class="wrap">
+<section id="playback"><div class="wrap">
+<h2>Playback</h2>
+<p class="lead">Home, Discover, Library, Search. Artist, album, and playlist pages.<br>Search covers local files, all servers, and all cloud drives.</p>
+<div class="grid">
+<div class="item"><h3>The player</h3><p>Artwork, lyrics, and queue. Tap the artwork for lyrics; lyrics can be hidden or full-screen. Swipe to skip, swipe down to close. Tap an artist or album to go there.</p></div>
+<div class="item"><h3>Queue</h3><p>Play next, add to queue, drag to reorder. Shuffle, repeat one, repeat all, playback rate. Queue and progress survive a relaunch.</p></div>
+<div class="item"><h3>Sound</h3><p>Equalizer and presets, sleep timer with fade-out, crossfade, gapless playback with the next track preloaded.</p></div>
+<div class="item"><h3>Lock Screen &amp; background</h3><p>Mini player, artwork and progress on the Lock Screen and in Control Center. Background playback, pause when headphones are unplugged, audio interruption handling. AirPlay, too.</p></div>
+</div>
+</div></section>
+
+<section class="grey" id="lyrics"><div class="wrap">
+<h2>Lyrics</h2>
+<p class="lead">The artwork moves behind the lyrics.</p>
+<div class="grid">
+<div class="item"><h3>Word by word</h3><p>Word-timed lyrics highlight as they are sung: YRC, QRC, TTML, enhanced LRC, structured server lyrics, embedded word-timed lyrics. Line-only lyrics spread the highlight across the line. It can be turned off.</p></div>
+<div class="item"><h3>Matched for you</h3><p>Songs missing lyrics or artwork are filled in in the background. A match is only applied when it is the same song; version words must agree. Album artwork is reused, and older songs are backfilled after launch.</p></div>
+<div class="item"><h3>Matched by hand</h3><p>“Match song” in the player menu. Edit the title and artist, then pick from the candidates yourself.</p></div>
+</div>
+</div></section>
+
+<section id="library"><div class="wrap">
+<h2>Library</h2>
+<p class="lead">Favorites, downloads, caches, and stats stay on this device.</p>
+<div class="grid">
+<div class="item"><h3>Favorites &amp; downloads</h3><p>Favorites sync with server stars. Recently played, shuffle play. Download for offline listening; the download queue can be cancelled.</p></div>
+<div class="item"><h3>Caches</h3><p>Artwork in memory and on disk. Played songs are cached on disk and replayed from there. Size, switches, and clearing are in Settings.</p></div>
+<div class="item"><h3>Listening stats</h3><p>Recorded on the device. One play when a song starts; duration counts actual playback seconds. Week, month, year, all time. Top songs, artists, albums.</p></div>
+<div class="item"><h3>Playlists &amp; backup</h3><p>Playlist import and export as .m3u. Backup and restore for the library, playlists, and settings. Batch tag editing.</p></div>
+<div class="item"><h3>Wi-Fi transfer</h3><p>The app runs a local server; you upload from a browser with an access code. It is plain HTTP. Only turn it on on networks you trust.</p></div>
+<div class="item"><h3>Themes &amp; language</h3><p>Light and dark themes. Chinese / English interface. A sidebar on iPad. Format, sample rate, and bitrate shown as they are.</p></div>
+</div>
+</div></section>
+
+<section class="grey" id="install"><div class="wrap">
 <h2>Install</h2>
 <p class="lead">EchoNest is not on the App Store. Download the IPA and sign it yourself.</p>
 <div class="steps">
-<div class="step"><div class="num">Step 1</div><h3>Download</h3><p>Get <code>EchoNest-0.1.0-build103.ipa</code> from the <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">latest release</a>.</p></div>
-<div class="step"><div class="num">Step 2</div><h3>Sign</h3><p>Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool.</p></div>
-<div class="step"><div class="num">Step 3</div><h3>Re-sign</h3><p>A free Apple ID signs for 7 days. Sign again when it expires. Paid developer accounts last longer.</p></div>
+<div class="step"><div class="num">Step 1</div><h3>Download</h3><p>Get <code>EchoNest-0.1.0-build103.ipa</code> from the <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">latest release (build103)</a>.</p></div>
+<div class="step"><div class="num">Step 2</div><h3>Sign</h3><p>Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool, on iOS 18 or later.</p></div>
+<div class="step"><div class="num">Step 3</div><h3>Re-sign</h3><p>A free Apple ID signs for 7 days, with a limit on simultaneous installs. Sign again when it expires; your data stays. Paid developer accounts last longer.</p></div>
+</div>
+</div></section>
+
+<section id="faq"><div class="wrap">
+<h2>Questions</h2>
+<div class="faq">
+<details><summary>Why is it not on the App Store?</summary><p>EchoNest is released as an unsigned IPA. You sign it with your own Apple ID or developer certificate. See <a href="#install">Install</a>.</p></details>
+<details><summary>My signature expired. Is my data gone?</summary><p>No. Sign and install again; your library, playlists, and settings stay. You can also back up in the app and restore from the backup.</p></details>
+<details><summary>Apple Music authorization fails.</summary><p>Self-signed builds may lack the MusicKit entitlement, and authorization fails without it. Apple Music also requires a subscription, and playback uses the system player, so EQ and rate do not apply.</p></details>
+<details><summary>Are direct Chinese cloud connections safe?</summary><p>Credentials stay in this device's Keychain. They are not uploaded and not logged. But these connections use unofficial interfaces, which may break when the services change and may trigger account risk controls. If you would rather not, use WebDAV or an AList bridge.</p></details>
+<details><summary>Where are my accounts and passwords stored?</summary><p>Only in this device's Keychain. There is no EchoNest account, no tracking, and no third-party analytics. Playback, artwork, and lyrics go directly between your device and your own servers and cloud drives.</p></details>
+<details><summary>Are there widgets?</summary><p>Not in the current build. The source is in <code>ios/Widget/</code>; self-signed builds do not enable the App Group or widget extension.</p></details>
+<details><summary>How do I update?</summary><p>Check for updates in Settings. New versions are on <a href="https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103">GitHub Releases</a>; download and sign again.</p></details>
 </div>
 </div></section>
 
 <section class="grey"><div class="wrap">
 <h2>Privacy</h2>
 <p class="lead">No account. No subscription. No tracking. No third-party analytics.</p>
-<p class="lead">Server and cloud credentials stay in this device's Keychain. Playback, artwork, and lyrics go directly between your device and your own servers.</p>
+<p class="lead">Server and cloud credentials stay in this device's Keychain. Update checks only ask for the latest version number.</p>
 </div></section>
 
 <footer><div class="wrap">
