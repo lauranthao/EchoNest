@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="#basics">Basics</a> · <a href="#features">Features</a> · <a href="#installation">Installation</a> · <a href="#building">Building</a> · <a href="#questions">Questions</a> · <a href="#privacy">Privacy</a> · <a href="#license">License</a>
+  <a href="#basics">Basics</a> · <a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#installation">Installation</a> · <a href="#building">Building</a> · <a href="#questions">Questions</a> · <a href="#privacy">Privacy</a> · <a href="#license">License</a>
 </p>
 
 ---
@@ -41,6 +41,24 @@
 | License | [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) |
 
 EchoNest only plays what you have access to: your local files, your servers, your cloud drives. It does not bypass memberships, DRM, or access controls.
+
+## Screenshots
+
+### Interface
+
+| Home | Discover | Library | Search |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/556A82E1-9741-4FB5-AF1B-3A63B3A5927C-photo-626D674C-9E77-4672-ACBC-04F4CE8DED6E.jpg" alt="Home" width="200"> | <img src="docs/screenshots/97BC4D05-B631-4A15-B253-27474AB8E532-photo-61F46637-BCDF-4072-9F66-B2D13A68CC10.jpg" alt="Discover" width="200"> | <img src="docs/screenshots/40F44258-8153-473E-873A-0453DB523BBE-photo-26F2E6B4-FC53-4DAA-96B3-B44ED3BB8CF6.jpg" alt="Library" width="200"> | <img src="docs/screenshots/FD037586-87DD-4538-9B6B-1A13C13B9646-photo-4BF94776-7E7B-4AB3-9E5B-8AC376852032.jpg" alt="Search" width="200"> |
+
+| Artist | Album | Settings | Servers & cloud |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/FDE50574-7A2E-45AF-AF32-95A439C2311E-photo-A5C656EB-3943-42D6-824E-A94D47F8CA59.jpg" alt="Artist page" width="200"> | <img src="docs/screenshots/0C6121F8-F6B2-48AE-B861-120F525A41C8-photo-C3A732B9-59C9-475A-B05C-3140B00F9406.jpg" alt="Album page" width="200"> | <img src="docs/screenshots/6F43F1F2-BA75-471D-B66C-689378D6B331-photo-2AB61EC0-D79C-42D8-94B9-96C6358E464F.jpg" alt="Settings" width="200"> | <img src="docs/screenshots/9DF959C4-39C8-4D55-9BC0-7660477EC6E6-photo-B2BACD83-1587-4469-B24D-E7FC5B4FD227.jpg" alt="Servers and cloud drives" width="200"> |
+
+### Players
+
+| Minimal | Classic | Vinyl | Immersive lyrics |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/3DFC4A1E-971D-4E44-9537-69FD6DB7C60F-photo-F71FE32D-AEAE-483A-B529-1586856E7CCD.jpg" alt="Minimal player" width="200"> | <img src="docs/screenshots/48FDE6FD-3D08-4A8A-89F2-F71D4E292697-photo-60E2D77B-3D0A-4CDD-BEFE-6C733474EB46.jpg" alt="Classic player" width="200"> | <img src="docs/screenshots/F8EBB025-7A08-4815-A47B-338F30BED13B-photo-E90A2C5C-B766-4019-B621-FD7032875A1D.jpg" alt="Vinyl player" width="200"> | <img src="docs/screenshots/F97582C8-CAFE-4572-98F8-E83E29C63239-photo-112B73AB-212F-42B7-80DC-0D64466756E9.jpg" alt="Immersive lyrics" width="200"> |
 
 ## Features
 
@@ -121,7 +139,7 @@ cd server && npm test
 | --- | --- |
 | `ios/` | Swift Package (`PlaybackCore` playback and source adapters, `EchoNestUI` interface) and the app target; `project.yml` is the XcodeGen config |
 | `server/` | Dependency-free Node.js API: health check, remote config, playback-event acknowledgement. Stores no credentials, media URLs, or telemetry |
-| `docs/` | Website, Chinese and English, published with GitHub Pages |
+| `docs/` | Website, Chinese and English, published with GitHub Pages; `docs/screenshots/` holds the app screenshots |
 | `dev-docs/` | Architecture, API, privacy, and deployment notes |
 | `scripts/build-ipa.sh` | Packaging script. Checks version, icon, launch screen, background audio, and more; if a check fails, no IPA |
 
