@@ -196,12 +196,14 @@ public struct RootView: View {
     @State private var showSettings = false
     @State private var showOnboarding = false
     @State private var updateAlert: (tag: String, notes: String?, url: URL)?
+    @State private var showCrashAlert = false
+    @State private var showCrashLog = false
     @AppStorage("echonest.theme") private var theme = "system"
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Namespace private var playerNamespace
-    public init() {}
+    public init() { EchoCrashLog.install() }
 
     /// CI 截图：-echonest-screenshot <home|discover|library|search|player|settings|about|eq|stats>
     static var screenshotPage: String? {
@@ -312,6 +314,15 @@ public struct RootView: View {
                      ?? updateAlert.tag)
             }
         }
+        .alert("上次异常退出", isPresented: $showCrashAlert) {
+            Button("查看崩溃日志") { showCrashLog = true }
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("上次运行没有正常结束（可能是闪退、被系统杀或手动划掉）。日志在设置→关于→崩溃日志，可分享出来定位。")
+        }
+        .sheet(isPresented: $showCrashLog) {
+            NavigationStack { CrashLogView() }
+        }
         .task(id: model.importNotice) {
             guard let notice = model.importNotice else { return }
             let seconds: UInt64 = (notice.contains("失败")
@@ -332,6 +343,7 @@ public struct RootView: View {
                 }
                 return
             }
+            if EchoCrashLog.previousAbnormalExit { showCrashAlert = true }
             await model.restore()
             // 启动恢复后补拉：启动那一遍失败/云盘索引过期不用等下拉。
             await model.autoRefreshIfNeeded()
@@ -350,7 +362,11 @@ public struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             // 回前台自动补拉（空/过期才拉，内部合并并发）。
             if phase == .active {
+                EchoCrashLog.markRunning()
                 Task { await model.autoRefreshIfNeeded() }
+            }
+            if phase == .background {
+                EchoCrashLog.markCleanExit()
             }
             // 退后台立刻落盘断点，被系统杀掉重开也能接着听。
             if phase == .background || phase == .inactive {
@@ -6820,7 +6836,10 @@ struct AppearanceSettingsView: View {
     }
     private var playerStyleBinding: Binding<EchoPlayerStyle> {
         Binding(get: { playerStyle },
-                set: { playerStyleRaw = $0.rawValue })
+                set: {
+                    EchoCrashLog.breadcrumb("切换播放器样式 -> \($0.rawValue)")
+                    playerStyleRaw = $0.rawValue
+                })
     }
     @AppStorage("echonest.theme") private var theme = "system"
     @AppStorage("echonest.language") private var language = "system"
@@ -6990,6 +7009,47 @@ struct StorageSettingsView: View {
     }
 }
 
+/// 崩溃日志页：看 crash.log 全文，可分享、可清空。
+struct CrashLogView: View {
+    @State private var text = ""
+    var body: some View {
+        Form {
+            Section {
+                if text.isEmpty {
+                    Text("暂无记录。").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        Text(text)
+                            .font(.footnote.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 320)
+                }
+            } footer: {
+                Text("记录未捕获异常、异常退出和样式切换。闪退后把这份日志分享出来即可定位。")
+            }
+            Section {
+                ShareLink(item: EchoCrashLog.fileURL) {
+                    Label("分享崩溃日志", systemImage: "square.and.arrow.up")
+                }
+                .disabled(text.isEmpty)
+                Button(role: .destructive) {
+                    EchoCrashLog.clear()
+                    text = ""
+                } label: {
+                    Label("清空日志", systemImage: "trash")
+                }
+                .disabled(text.isEmpty)
+            }
+        }
+        .echoFormBackdrop()
+        .navigationTitle("崩溃日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { text = EchoCrashLog.read() }
+    }
+}
+
 struct AboutSettingsView: View {
     @ObservedObject var model: AppModel
     @State private var showWelcome = false
@@ -7009,6 +7069,13 @@ struct AboutSettingsView: View {
                 }
             }
             UpdateCheckSection()
+            Section("诊断") {
+                NavigationLink {
+                    CrashLogView()
+                } label: {
+                    Label("崩溃日志", systemImage: "doc.text.magnifyingglass")
+                }
+            }
             Section("欢迎页") {
                 Button {
                     showWelcome = true

@@ -1638,16 +1638,19 @@ public struct PlayerView: View {
 
     // MARK: 紧凑单栏（手机竖屏）
 
-    @ViewBuilder
+    // 类型擦除截断：styled 布局 opaque 类型嵌套过深，运行时解码
+    // 类型元数据递归爆栈（build94 EXC_BAD_ACCESS stack guard，
+    // 堆栈 swift Demangle decodeMangledType/decodeGenericArgs）。
+    // AnyView 在此截断泛型链，布局与功能不变。
     private func compactContent(_ track: Track, size: CGSize,
-                                topInset: CGFloat, bottomInset: CGFloat) -> some View {
+                                topInset: CGFloat, bottomInset: CGFloat) -> AnyView {
         if playerStyle == .classic {
-            classicCompactContent(track, size: size, topInset: topInset,
-                                  bottomInset: bottomInset)
-        } else {
-            styledCompactContent(track, size: size, topInset: topInset,
-                                 bottomInset: bottomInset)
+            return AnyView(classicCompactContent(
+                track, size: size, topInset: topInset,
+                bottomInset: bottomInset))
         }
+        return styledCompactContent(track, size: size, topInset: topInset,
+                                    bottomInset: bottomInset)
     }
 
     private func classicCompactContent(_ track: Track, size: CGSize,
@@ -1757,8 +1760,8 @@ public struct PlayerView: View {
     // 经典走 classicCompactContent/classicWideContent 原样不动。
 
     /// 居中歌名/歌手（歌手可点）+ 收藏/更多，黑胶与沉浸共用。
-    private func centeredMetadata(_ track: Track) -> some View {
-        VStack(spacing: 6) {
+    private func centeredMetadata(_ track: Track) -> AnyView {
+        AnyView(VStack(spacing: 6) {
             Text(track.title)
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
@@ -1781,13 +1784,13 @@ public struct PlayerView: View {
                 moreMenu(track)
             }
         }
-        .multilineTextAlignment(.center)
+        .multilineTextAlignment(.center))
     }
 
     /// 唱机风圆钮播控：金属圆钮，播放键最大。
-    private func knobTransport(width: CGFloat) -> some View {
+    private func knobTransport(width: CGFloat) -> AnyView {
         let unit = min(width / 5, 76)
-        return HStack(spacing: 0) {
+        return AnyView(HStack(spacing: 0) {
             transportButton(icon: "shuffle", label: "随机播放",
                             size: 15, width: unit, height: 64,
                             active: model.shuffle, disabled: false) {
@@ -1825,7 +1828,7 @@ public struct PlayerView: View {
                 echoHaptic(); model.cycleRepeatMode()
             }
         }
-        .frame(width: width)
+        .frame(width: width))
     }
 
     /// 悬浮玻璃胶囊控制（沉浸）：进度 + 播控 + 歌词/队列。
@@ -1834,8 +1837,8 @@ public struct PlayerView: View {
                                  lyricsSelected: Bool,
                                  queueSelected: Bool,
                                  onLyrics: @escaping () -> Void,
-                                 onQueue: @escaping () -> Void) -> some View {
-        VStack(spacing: 2) {
+                                 onQueue: @escaping () -> Void) -> AnyView {
+        AnyView(VStack(spacing: 2) {
             progress(metrics: metrics)
             transport(width: width - 32, height: 58)
             HStack(spacing: 28) {
@@ -1857,7 +1860,7 @@ public struct PlayerView: View {
                 .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
         }
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, .dark))
     }
 
     /// 极简底部玻璃条：只有歌名歌手 + 上下首/播放 + 小入口。
@@ -1866,8 +1869,8 @@ public struct PlayerView: View {
                                  lyricsSelected: Bool,
                                  queueSelected: Bool,
                                  onLyrics: @escaping () -> Void,
-                                 onQueue: @escaping () -> Void) -> some View {
-        VStack(spacing: 4) {
+                                 onQueue: @escaping () -> Void) -> AnyView {
+        AnyView(VStack(spacing: 4) {
             progress(metrics: metrics)
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1925,18 +1928,18 @@ public struct PlayerView: View {
                 .strokeBorder(.white.opacity(0.16), lineWidth: 0.7)
         }
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, .dark))
     }
 
     private func styledCompactContent(_ track: Track, size: CGSize,
                                       topInset: CGFloat,
-                                      bottomInset: CGFloat) -> some View {
+                                      bottomInset: CGFloat) -> AnyView {
         let width = max(0, min(size.width - 32, 520))
         let controlsWidth = max(0, min(size.width - 48, 440))
         let metrics = ControlMetrics(width: controlsWidth)
         let page = compactPage
         let availH = max(0, size.height - topInset - bottomInset - 42)
-        return ZStack(alignment: .bottom) {
+        return AnyView(ZStack(alignment: .bottom) {
             if page != .cover {
                 // 歌词/队列：顶部小圆封面（沉浸）/小封面 + 面板占满，
                 // 控制悬浮底部，不再是经典的整列控制块。
@@ -2070,13 +2073,13 @@ public struct PlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(controlReveal)
+        .opacity(controlReveal))
     }
 
     private func styledWideContent(_ track: Track, size: CGSize,
                                    topInset: CGFloat, bottomInset: CGFloat,
                                    leadingInset: CGFloat,
-                                   trailingInset: CGFloat) -> some View {
+                                   trailingInset: CGFloat) -> AnyView {
         let layout = EchoAdaptiveLayout(size: size)
         let phoneLandscape = size.height < 430
         let gutter: CGFloat = phoneLandscape ? 24 : layout.playerColumnGutter
@@ -2094,7 +2097,7 @@ public struct PlayerView: View {
         let controlsWidth = min(leftWidth, 440)
         let metrics = ControlMetrics(width: controlsWidth)
         let disc = max(140, min(leftWidth - 40, availH * 0.58, 480))
-        return HStack(alignment: .top, spacing: gutter) {
+        return AnyView(HStack(alignment: .top, spacing: gutter) {
             VStack(spacing: 14) {
                 if playerStyle == .vinyl {
                     EchoVinylCover(model: model, track: track,
@@ -2159,7 +2162,7 @@ public struct PlayerView: View {
         .padding(.top, topPad).padding(.bottom, bottomPad)
         .padding(.leading, leading).padding(.trailing, trailing)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .opacity(controlReveal)
+        .opacity(controlReveal))
     }
 
 
@@ -2202,22 +2205,21 @@ public struct PlayerView: View {
 
     // MARK: 双栏（大屏 / 折叠展开 / 手机横屏）
 
-    @ViewBuilder
     private func wideContent(_ track: Track, size: CGSize,
                              topInset: CGFloat, bottomInset: CGFloat,
                              leadingInset: CGFloat,
-                             trailingInset: CGFloat) -> some View {
+                             trailingInset: CGFloat) -> AnyView {
         if playerStyle == .classic {
-            classicWideContent(track, size: size, topInset: topInset,
-                               bottomInset: bottomInset,
-                               leadingInset: leadingInset,
-                               trailingInset: trailingInset)
-        } else {
-            styledWideContent(track, size: size, topInset: topInset,
-                              bottomInset: bottomInset,
-                              leadingInset: leadingInset,
-                              trailingInset: trailingInset)
+            return AnyView(classicWideContent(
+                track, size: size, topInset: topInset,
+                bottomInset: bottomInset,
+                leadingInset: leadingInset,
+                trailingInset: trailingInset))
         }
+        return styledWideContent(track, size: size, topInset: topInset,
+                                 bottomInset: bottomInset,
+                                 leadingInset: leadingInset,
+                                 trailingInset: trailingInset)
     }
 
     private func classicWideContent(_ track: Track, size: CGSize,
@@ -2308,11 +2310,10 @@ public struct PlayerView: View {
     }
 
     /// 右栏/面板列内容：歌词或队列，交叉淡入。
-    @ViewBuilder
     private func panel(_ track: Track, page: PanelPage,
                        controlsVisible: Bool, bottomOverlayHeight: CGFloat,
-                       closable: Bool, isVisible: Bool = true) -> some View {
-        ZStack {
+                       closable: Bool, isVisible: Bool = true) -> AnyView {
+        AnyView(ZStack {
             if page == .queue {
                 queuePage.transition(.opacity)
             } else {
@@ -2324,7 +2325,7 @@ public struct PlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: page)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: page))
     }
 
     // MARK: 封面三页预览横滑
@@ -2510,8 +2511,8 @@ public struct PlayerView: View {
 
     // MARK: 歌名 / 歌手 / 状态行（title3 / 白0.62，点歌手跳歌手页）
 
-    private func metadataColumn(_ track: Track) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func metadataColumn(_ track: Track) -> AnyView {
+        AnyView(VStack(alignment: .leading, spacing: 2) {
             Text(track.title)
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
@@ -2541,7 +2542,7 @@ public struct PlayerView: View {
                     .accessibilityLabel("播放状态：\(status)")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading))
     }
 
     /// 当前歌曲状态行文案（无内容返回 nil，不留空行）。
@@ -2605,8 +2606,8 @@ public struct PlayerView: View {
 
     /// 裸 ellipsis 菜单（框40，tint 白 + 深色）：歌词时间调节 /
     /// 去歌手/去专辑/加入歌单/分享/信息/倍速。
-    private func moreMenu(_ track: Track) -> some View {
-        Menu {
+    private func moreMenu(_ track: Track) -> AnyView {
+        AnyView(Menu {
             lyricsTimingControls
             Divider()
             Button { enterCarMode() } label: {
@@ -2683,7 +2684,7 @@ public struct PlayerView: View {
         .buttonStyle(.plain)
         .tint(.white)
         .preferredColorScheme(.dark)
-        .accessibilityLabel("更多选项")
+        .accessibilityLabel("更多选项"))
     }
 
     /// 歌词时间调节：-0.2 / 还原 / +0.2，连点不关菜单。
@@ -2825,7 +2826,7 @@ public struct PlayerView: View {
                        value: collapsed)
     }
 
-    private func progress(metrics: ControlMetrics) -> some View {
+    private func progress(metrics: ControlMetrics) -> AnyView {
         // 时长未知（直播流 / 还没探测出总长）：不画占比、不可拖，
         // 右端显「--:--」。旧实现用 max(duration, 1) 当总量，一点进度条
         // 或无障碍调节就把进度落到 0–1 秒，歌直接跳回开头。
@@ -2835,7 +2836,7 @@ public struct PlayerView: View {
         let known = shown.canScrub
         let total = shown.total ?? 1
         let value = shown.elapsed
-        return VStack(spacing: 5) {
+        return AnyView(VStack(spacing: 5) {
             EchoSlider(
                 fraction: shown.fraction,
                 trackHeight: metrics.trackHeight,
@@ -2924,14 +2925,14 @@ public struct PlayerView: View {
                 delta: direction == .increment ? 10 : -10,
                 duration: model.duration) else { return }
             Task { await model.seek(to: target) }
-        }
+        })
     }
 
     /// 传输五键等宽：随机17 / 上一首28 / 播放40 / 下一首28 / 循环17。
-    private func transport(width: CGFloat, height: CGFloat) -> some View {
+    private func transport(width: CGFloat, height: CGFloat) -> AnyView {
         let glyphScale = min(1, width / 280)
         let buttonWidth = width / 5
-        return HStack(spacing: 0) {
+        return AnyView(HStack(spacing: 0) {
             transportButton(icon: "shuffle", label: "随机播放",
                             size: 17 * glyphScale, width: buttonWidth,
                             height: height, active: model.shuffle,
@@ -2972,7 +2973,7 @@ public struct PlayerView: View {
                 echoHaptic()
                 model.cycleRepeatMode()
             }
-        }
+        })
     }
 
     /// 进度气泡：拖动时在滑块正上方显示目标秒数（滑块到两端时贴边不裁切）。

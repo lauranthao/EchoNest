@@ -1,3 +1,4 @@
+import Foundation
 import PlaybackCore
 import SwiftUI
 
@@ -423,5 +424,81 @@ struct EchoPlayerStyleSelector: View {
         }
         .pickerStyle(.inline)
         .labelsHidden()
+    }
+}
+
+// MARK: - 崩溃/卡死记录（诊断）
+
+/// App 内崩溃记录：未捕获异常写 Documents/crash.log；
+/// 前台运行标记未清就再次启动 = 上次异常退出（被系统杀/卡死/
+/// 手动划掉），启动时提示，设置→关于→崩溃日志可看可分享。
+enum EchoCrashLog {
+    private static var installed = false
+    private static let runningKey = "echonest.crashlog.running"
+    private(set) static var previousAbnormalExit = false
+
+    static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory,
+                                 in: .userDomainMask)[0]
+            .appendingPathComponent("crash.log")
+    }
+
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: runningKey) {
+            previousAbnormalExit = true
+            append("上次异常退出（无异常记录，疑似被系统杀/卡死/手动划掉）"
+                   + " 当时样式="
+                   + (defaults.string(forKey: EchoPlayerStyle.storageKey)
+                      ?? "classic"))
+        }
+        defaults.set(true, forKey: runningKey)
+        NSSetUncaughtExceptionHandler { exception in
+            EchoCrashLog.append(
+                "未捕获异常 \(exception.name.rawValue)"
+                + " 原因=\(exception.reason ?? "无")\n"
+                + exception.callStackSymbols.joined(separator: "\n"))
+        }
+        append("启动 样式="
+               + (defaults.string(forKey: EchoPlayerStyle.storageKey)
+                  ?? "classic"))
+    }
+
+    /// 退到后台视为正常收尾，清标记；回前台重新置标记。
+    static func markCleanExit() {
+        UserDefaults.standard.set(false, forKey: runningKey)
+    }
+    static func markRunning() {
+        UserDefaults.standard.set(true, forKey: runningKey)
+    }
+
+    static func breadcrumb(_ message: String) { append(message) }
+
+    static func append(_ message: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(stamp)] \(message)\n"
+        let url = fileURL
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            // 日志封顶约 512KB，超了截断重写，避免无限长。
+            if (try? handle.offset()) ?? 0 > 512_000 {
+                try? handle.truncate(atOffset: 0)
+            }
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+
+    static func read() -> String {
+        (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: fileURL)
+        previousAbnormalExit = false
     }
 }
