@@ -6,35 +6,40 @@ import SwiftUI
 
 enum EchoTheme {
     /// 卡片 / 面板圆角（大卡、分组卡）。
-    static let radiusCard: CGFloat = 20
+    static let radiusCard: CGFloat = 16
     /// 小卡片、磁贴圆角。
-    static let radiusTile: CGFloat = 16
+    static let radiusTile: CGFloat = 12
     /// 胶囊按钮内部的图标底。
-    static let radiusGlyph: CGFloat = 9
+    static let radiusGlyph: CGFloat = 8
+
+    /// 品牌强调色：默认青（与 logo 一致）；用户选过主题色则跟随其选择。
+    /// 直用 EchoTheme.accent 会绕过主题、显示系统蓝，全 App 统一走这里。
+    static var accent: Color {
+        switch UserDefaults.standard.string(forKey: "echonest.accent") {
+        case "blue": return Color(red: 0.04, green: 0.52, blue: 1.00)
+        case "purple": return Color(red: 0.69, green: 0.32, blue: 0.87)
+        case "pink": return Color(red: 1.00, green: 0.22, blue: 0.37)
+        case "orange": return Color(red: 1.00, green: 0.62, blue: 0.04)
+        case "green": return Color(red: 0.19, green: 0.82, blue: 0.35)
+        default: return Color(red: 0.04, green: 0.52, blue: 1.00)
+        }
+    }
 
     /// 卡片表面色（深色略亮于页面底，浅色纯白）。
     static let surface: Color = {
         #if canImport(UIKit)
-        return Color(uiColor: UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor(red: 0.135, green: 0.135, blue: 0.165, alpha: 1)
-                : UIColor(red: 1, green: 1, blue: 1, alpha: 1)
-        })
+        return Color(uiColor: .secondarySystemBackground)
         #else
-        return Color(red: 0.135, green: 0.135, blue: 0.165)
+        return Color(white: 0.11)
         #endif
     }()
 
     /// 页面底色（浅色带一点冷灰，深色带一点蓝黑，和纯黑拉开层次）。
     static let pageBase: Color = {
         #if canImport(UIKit)
-        return Color(uiColor: UIColor { trait in
-            trait.userInterfaceStyle == .dark
-                ? UIColor(red: 0.045, green: 0.047, blue: 0.065, alpha: 1)
-                : UIColor(red: 0.955, green: 0.960, blue: 0.975, alpha: 1)
-        })
+        return Color(uiColor: .systemBackground)
         #else
-        return Color(red: 0.045, green: 0.047, blue: 0.065)
+        return Color.black
         #endif
     }()
 
@@ -53,21 +58,21 @@ enum EchoTheme {
 
     /// 悬浮元素阴影。
     static func shadow(_ scheme: ColorScheme) -> Color {
-        Color.black.opacity(scheme == .dark ? 0.32 : 0.10)
+        Color.black.opacity(scheme == .dark ? 0.30 : 0.06)
     }
 
     /// 封面阴影（比卡片阴影轻）。
     static func coverShadow(_ scheme: ColorScheme) -> Color {
-        Color.black.opacity(scheme == .dark ? 0.34 : 0.16)
+        Color.black.opacity(scheme == .dark ? 0.40 : 0.14)
     }
 }
 
 extension Font {
     /// 圆体大标题：用于空状态、设置页头部。
-    static let echoRoundedLarge = Font.system(.title, design: .rounded, weight: .bold)
-    static let echoRoundedTitle = Font.system(.title2, design: .rounded, weight: .bold)
-    static let echoRoundedHeadline = Font.system(.headline, design: .rounded, weight: .bold)
-    static let echoRoundedSection = Font.system(.title3, design: .rounded, weight: .bold)
+    static let echoRoundedLarge = Font.system(.title, weight: .bold)
+    static let echoRoundedTitle = Font.system(.title2, weight: .bold)
+    static let echoRoundedHeadline = Font.system(.headline, weight: .bold)
+    static let echoRoundedSection = Font.system(.title3, weight: .bold)
 }
 
 /// 页面背景：底色 + 两团主题色柔光，随强调色和深浅色自动变化。
@@ -77,14 +82,8 @@ struct EchoPageBackdrop: View {
     var body: some View {
         ZStack {
             EchoTheme.pageBase
-            RadialGradient(
-                colors: [Color.accentColor.opacity(scheme == .dark ? 0.26 : 0.16),
-                         Color.clear],
-                center: .topLeading, startRadius: 0, endRadius: 460)
-            RadialGradient(
-                colors: [Color.accentColor.opacity(scheme == .dark ? 0.14 : 0.08),
-                         Color.clear],
-                center: .topTrailing, startRadius: 0, endRadius: 380)
+            LinearGradient(colors: [EchoTheme.accent.opacity(scheme == .dark ? 0.10 : 0.05), .clear],
+                           startPoint: .top, endPoint: .center)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -106,7 +105,7 @@ private struct EchoCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: radius, style: .continuous)
                     .strokeBorder(EchoTheme.hairline, lineWidth: 0.6)
             }
-            .shadow(color: EchoTheme.shadow(scheme), radius: 14, x: 0, y: 6)
+            .shadow(color: EchoTheme.shadow(scheme), radius: 10, x: 0, y: 4)
     }
 }
 
@@ -123,44 +122,47 @@ extension View {
 
     /// 表单页（设置、均衡器、睡眠定时、统计…）统一底色：
     /// 隐藏系统分组背景，换成 EchoPageBackdrop 的柔光渐变。
+    /// 整页背景 + 大屏限宽。
+    func echoPage(maxWidth: CGFloat = 1080) -> some View {
+        frame(maxWidth: maxWidth)
+            .frame(maxWidth: .infinity)
+            .background(EchoPageBackdrop())
+    }
     func echoFormBackdrop() -> some View {
         self
             .scrollContentBackground(.hidden)
-            .background(EchoPageBackdrop())
+            .headerProminence(.increased)
+            .environment(\.defaultMinListRowHeight, 52)
+            .echoPage(maxWidth: 760)
     }
 }
 
 /// 货架标题右侧的「全部」胶囊（>10 项才出现）。
 struct EchoSeeAllLabel: View {
     var body: some View {
-        HStack(spacing: 2) {
-            Text("全部")
-                .font(.footnote.weight(.semibold))
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.bold))
-        }
-        .foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.accentColor.opacity(0.12), in: Capsule())
-        .accessibilityHidden(true)
+        Image(systemName: "chevron.right")
+            .font(.headline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
     }
 }
 
-/// 设置 / 资料库入口的彩色图标块（圆角方 + 白色 SF Symbol）。
 struct EchoGlyphTile: View {
     let systemName: String
-    var tint: Color = .accentColor
+    var tint: Color = EchoTheme.accent
     var side: CGFloat = 28
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: side * 0.30,
+                                     style: .continuous)
         Image(systemName: systemName)
             .font(.system(size: side * 0.46, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: side, height: side)
-            .background(tint.gradient,
-                        in: RoundedRectangle(cornerRadius: side * 0.30,
-                                             style: .continuous))
+            .background(tint, in: shape)
+            .overlay {
+                shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+            }
             .accessibilityHidden(true)
     }
 }
@@ -168,7 +170,7 @@ struct EchoGlyphTile: View {
 /// 实心 / 浅底胶囊小标签（音质、状态、数量）。
 struct EchoPill: View {
     let text: String
-    var tint: Color = .accentColor
+    var tint: Color = EchoTheme.accent
     var filled = false
 
     var body: some View {
@@ -180,5 +182,9 @@ struct EchoPill: View {
             .padding(.vertical, 4)
             .background(filled ? AnyShapeStyle(tint) : AnyShapeStyle(tint.opacity(0.12)),
                         in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(tint.opacity(filled ? 0 : 0.18), lineWidth: 0.6)
+            }
     }
 }

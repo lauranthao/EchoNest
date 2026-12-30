@@ -436,7 +436,7 @@ public final class AppModel: ObservableObject {
     @Published public var autoMixEnabled: Bool = true { didSet { UserDefaults.standard.set(autoMixEnabled, forKey: "echonest.autoMix") } }
     /// 当前过渡计划说明（队列页显示，让用户知道这次怎么混）。
     @Published public private(set) var autoMixSummary: String?
-    @Published public var themeAccent: ThemeAccent = .teal { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
+    @Published public var themeAccent: ThemeAccent = .blue { didSet { UserDefaults.standard.set(themeAccent.rawValue, forKey: "echonest.accent") } }
     @Published public var downloadQueueTracks: [Track] = []
     @Published public var downloadsPaused = false
     @Published public var statsRevision = 0
@@ -534,6 +534,34 @@ public final class AppModel: ObservableObject {
     /// 随机播放本轮已经播过的歌 id。不选重复模式时，一轮播完就停，
     /// 与顺序播放走到队尾的行为一致；只有 repeatMode == .all 才洗牌重来。
     private var shufflePlayed: Set<String> = []
+    private var plannedNextID: String?
+
+    /// 下一首：预览与 next() 共用。随机时先抽好并保持不变。
+    public var upcomingTrack: Track? {
+        guard !queue.isEmpty, queue.indices.contains(queueIndex) else { return nil }
+        let currentID = queue[queueIndex].id
+        if shuffle && queue.count > 1 {
+            var remaining = queue.map(\.id).filter { $0 != currentID && !shufflePlayed.contains($0) }
+            if remaining.isEmpty {
+                guard repeatMode == .all else { return nil }
+                remaining = queue.map(\.id).filter { $0 != currentID }
+            }
+            if plannedNextID.map({ !remaining.contains($0) }) ?? true {
+                plannedNextID = remaining.randomElement()
+            }
+            return queue.first { $0.id == plannedNextID }
+        }
+        if queue.indices.contains(queueIndex + 1) { return queue[queueIndex + 1] }
+        return repeatMode == .all && queue.count > 1 ? queue.first : nil
+    }
+
+    /// 上一首：预览与 skipToPrevious() 共用。
+    public var historyTrack: Track? {
+        for id in playHistory.reversed() where id != currentTrack?.id {
+            if let track = queue.first(where: { $0.id == id }) { return track }
+        }
+        return queue.indices.contains(queueIndex - 1) ? queue[queueIndex - 1] : nil
+    }
     private var pauseWhenReady = false
     /// Apple Music 系统播放器进度轮询任务。
     private var appleMusicPollTask: Task<Void, Never>?
@@ -628,7 +656,7 @@ public final class AppModel: ObservableObject {
         crossfadeSeconds = defaults.double(forKey: "echonest.crossfade")
         gaplessEnabled = defaults.object(forKey: "echonest.gapless") as? Bool ?? true
         autoMixEnabled = defaults.object(forKey: "echonest.autoMix") as? Bool ?? true
-        themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .teal
+        themeAccent = ThemeAccent(rawValue: defaults.string(forKey: "echonest.accent") ?? "") ?? .blue
     }
     func saveEQ() {
         if let data = try? JSONEncoder().encode(eqSettings) {
@@ -3248,6 +3276,7 @@ public final class AppModel: ObservableObject {
     public func next(startAt: Double = 0, manual: Bool = true) async {
         if manual { consecutiveFailureCount = 0 }
         guard !queue.isEmpty else { return }
+        let planned = upcomingTrack?.id
         if let current = currentTrack { playHistory.append(current.id) }
         if shuffle && queue.count > 1 {
             // 一轮内不重复（不含当前歌）。这一轮都播过了：
@@ -3263,11 +3292,13 @@ public final class AppModel: ObservableObject {
                 shufflePlayed.removeAll()
                 remaining = queue.map(\.id).filter { $0 != currentTrack?.id }
             }
-            guard let nextID = remaining.randomElement() else {
+            guard let nextID = planned.flatMap({ remaining.contains($0) ? $0 : nil })
+                    ?? remaining.randomElement() else {
                 playHistory.removeLast()
                 return
             }
             shufflePlayed.insert(nextID)
+            plannedNextID = nil
             setQueue(queue, currentID: nextID)
         } else if playbackQueue.advance(repeatAll: repeatMode == .all) != nil {
             syncQueue()
@@ -3281,6 +3312,12 @@ public final class AppModel: ObservableObject {
     public func previous() async {
         consecutiveFailureCount = 0
         if position > 3 { await seek(to: 0); return }
+        await skipToPrevious()
+    }
+
+    /// 手势专用：不管播到哪里都回到上一首。
+    public func skipToPrevious() async {
+        consecutiveFailureCount = 0
         // 上一首按实际播放历史回退（随机时也对），没有历史退回队列顺序。
         while let lastID = playHistory.popLast() {
             if lastID == currentTrack?.id { continue }

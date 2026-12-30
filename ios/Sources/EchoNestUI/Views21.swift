@@ -110,16 +110,19 @@ struct StatsView: View {
     /// 总览统计块：彩色图标 + 圆体数字 + 说明文字。
     private func statTile(_ icon: String, _ tint: Color,
                           _ value: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            EchoGlyphTile(systemName: icon, tint: tint, side: 26)
-            Text(value)
-                .font(.system(.title3, design: .rounded, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+        HStack(spacing: 10) {
+            EchoGlyphTile(systemName: icon, tint: tint, side: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(value)
+                    .font(.system(.title2, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -143,13 +146,16 @@ struct StatsView: View {
             ? (customRange.map(rangeLabel) ?? "自定义时间段")
             : period.displayName
         Form {
-            Section {
+            Section("周期") {
                 Picker("周期", selection: $period) {
                     ForEach(StatsPeriod.allCases, id: \.self) { item in
                         Text(item.displayName).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Section {
                 Toggle("自定义时间段", isOn: $useCustom.animation(.easeInOut(duration: 0.2)))
                 if useCustom {
                     DatePicker("开始日期", selection: $customStart,
@@ -198,6 +204,7 @@ struct StatsView: View {
             }
         }
         .echoFormBackdrop()
+        .contentMargins(.top, 16, for: .scrollContent)
         .navigationTitle("听歌报告").navigationBarTitleDisplayMode(.inline)
         .id(model.statsRevision)
         .onChange(of: chartIdentity) { _ in
@@ -237,6 +244,7 @@ struct StatsView: View {
                          "\(summary.distinctArtists) 位", "听过的歌手")
                 statTile("calendar", Color(red: 0.97, green: 0.64, blue: 0.16),
                          "\(summary.activeDays) 天", "听歌天数")
+                    .gridCellColumns(2)
             }
             .padding(.vertical, 4)
             .listRowBackground(Color.clear)
@@ -370,8 +378,11 @@ struct StatsView: View {
                           preview: SharePreview("\(periodName)听歌报告",
                                                 image: shareReport.previewImage)) {
                     Label("分享报告图", systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(Color.accentColor, in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .accessibilityHint("把当前周期的听歌报告图分享出去")
             } else if shareReportFailedIdentity == identity {
@@ -394,7 +405,9 @@ struct StatsView: View {
                 .accessibilityLabel("正在生成报告图")
             }
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 50)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         .task(id: "\(identity)#\(shareAttempt)") {
             await renderShareReport(summary, periodName: periodName, identity: identity)
         }
@@ -471,7 +484,7 @@ private struct EchoStatsReportCard: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.65))
                     Text("听歌报告")
-                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .font(.system(.title2, weight: .bold))
                         .foregroundStyle(.white)
                 }
                 Spacer(minLength: 0)
@@ -486,7 +499,7 @@ private struct EchoStatsReportCard: View {
                 .background(.white.opacity(0.14), in: Capsule())
             VStack(alignment: .leading, spacing: 4) {
                 Text(echoStatsDurationText(summary.listenedSeconds))
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -533,7 +546,7 @@ private struct EchoStatsReportCard: View {
         VStack(alignment: .leading, spacing: 8) {
             EchoGlyphTile(systemName: icon, tint: tint, side: 26)
             Text(value)
-                .font(.system(.title3, design: .rounded, weight: .bold))
+                .font(.system(.title3, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -600,20 +613,29 @@ struct EchoStatsBarChart: View {
                     let width = max(1, geo.size.width)
                     let height = max(1, geo.size.height)
                     let spacing = barSpacing(count)
-                    let barWidth = max(1, (width - spacing * CGFloat(max(0, count - 1)))
-                        / CGFloat(count))
+                    let barWidth = min(28, max(1, (width - spacing * CGFloat(max(0, count - 1)))
+                        / CGFloat(count)))
                     HStack(alignment: .bottom, spacing: spacing) {
                         ForEach(points) { point in
-                            RoundedRectangle(cornerRadius: min(3, barWidth / 2),
-                                             style: .continuous)
-                                .fill(barStyle(point, maxValue: maxValue))
-                                .frame(width: barWidth,
-                                       height: barHeight(point, maxValue: maxValue,
-                                                         height: height))
-                                .frame(maxHeight: height, alignment: .bottom)
+                            VStack(spacing: 4) {
+                                if count <= 14, point.value > 0 {
+                                    Text(valueText(point.value))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                                RoundedRectangle(cornerRadius: min(6, barWidth / 2),
+                                                 style: .continuous)
+                                    .fill(barStyle(point, maxValue: maxValue))
+                                    .frame(width: barWidth,
+                                           height: barHeight(point, maxValue: maxValue,
+                                                             height: height - 20))
+                            }
+                            .frame(maxHeight: height, alignment: .bottom)
                         }
                     }
-                    .frame(width: width, height: height, alignment: .bottomLeading)
+                    .frame(width: width, height: height, alignment: .bottom)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)

@@ -62,12 +62,27 @@ async function readJSON(req) {
 // Fixed-window per-IP limiter. Keyed on the socket address only: forwarded
 // headers are client-spoofable, so a deployment behind a proxy shares one
 // bucket unless the proxy itself rate-limits per client.
-function createRateLimiter({ max = 120, windowMs = 60_000 } = {}) {
+export function createRateLimiter({ max = 120, windowMs = 60_000, maxTrackedIPs = 10_000 } = {}) {
   const buckets = new Map();
   return function check(ip, now = Date.now()) {
-    if (buckets.size > 10_000) {
+    // Prune expired buckets first; if all buckets are still active, evict the
+    // ones closest to expiring so a flood of distinct IPs cannot grow the map
+    // without bound.
+    if (buckets.size >= maxTrackedIPs) {
       for (const [key, bucket] of buckets) {
         if (bucket.resetAt <= now) buckets.delete(key);
+      }
+      while (buckets.size >= maxTrackedIPs) {
+        let oldestKey = null;
+        let oldestResetAt = Infinity;
+        for (const [key, bucket] of buckets) {
+          if (bucket.resetAt < oldestResetAt) {
+            oldestKey = key;
+            oldestResetAt = bucket.resetAt;
+          }
+        }
+        if (oldestKey === null) break;
+        buckets.delete(oldestKey);
       }
     }
     let bucket = buckets.get(ip);
@@ -85,8 +100,14 @@ function createRateLimiter({ max = 120, windowMs = 60_000 } = {}) {
 
 export function parsePort(value) {
   if (value === undefined || value === "") return 8787;
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  // Accept only plain decimal digits: Number("0x10") is 16 and Number("1e3")
+  // is 1000, which would silently start the server on an unintended port.
+  const text = typeof value === "string" ? value.trim() : String(value);
+  if (!/^\d+$/.test(text)) {
+    throw new Error(`Invalid PORT "${value}": expected an integer between 1 and 65535.`);
+  }
+  const port = Number(text);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid PORT "${value}": expected an integer between 1 and 65535.`);
   }
   return port;
