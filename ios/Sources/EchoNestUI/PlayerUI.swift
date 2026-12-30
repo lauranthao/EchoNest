@@ -4190,7 +4190,7 @@ struct LyricsPage: View {
             Image(systemName: icon).font(.system(size: 40))
                 .foregroundStyle(.white.opacity(0.5))
             Text(title)
-                .font(.system(.title2, design: .rounded, weight: .semibold))
+                .font(.system(.title2, weight: .semibold))
             Text(message).font(.callout)
                 .foregroundStyle(.white.opacity(0.65))
                 .multilineTextAlignment(.center)

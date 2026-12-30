@@ -114,7 +114,7 @@ struct StatsView: View {
             EchoGlyphTile(systemName: icon, tint: tint, side: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(value)
-                    .font(.system(.title2, design: .rounded, weight: .bold))
+                    .font(.system(.title2, weight: .bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(label)
@@ -484,7 +484,7 @@ private struct EchoStatsReportCard: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.65))
                     Text("听歌报告")
-                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .font(.system(.title2, weight: .bold))
                         .foregroundStyle(.white)
                 }
                 Spacer(minLength: 0)
@@ -499,7 +499,7 @@ private struct EchoStatsReportCard: View {
                 .background(.white.opacity(0.14), in: Capsule())
             VStack(alignment: .leading, spacing: 4) {
                 Text(echoStatsDurationText(summary.listenedSeconds))
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                    .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -546,7 +546,7 @@ private struct EchoStatsReportCard: View {
         VStack(alignment: .leading, spacing: 8) {
             EchoGlyphTile(systemName: icon, tint: tint, side: 26)
             Text(value)
-                .font(.system(.title3, design: .rounded, weight: .bold))
+                .font(.system(.title3, weight: .bold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)

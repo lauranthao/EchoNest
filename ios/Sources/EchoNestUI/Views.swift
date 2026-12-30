@@ -34,19 +34,19 @@ enum EchoSpace {
 }
 
 enum EchoRadius {
-    static let album: CGFloat = 10
-    static let playlist: CGFloat = 16
-    static let row: CGFloat = 10
-    static let hero: CGFloat = 16
+    static let album: CGFloat = 8
+    static let playlist: CGFloat = 12
+    static let row: CGFloat = 8
+    static let hero: CGFloat = 14
 }
 
 extension Font {
     // 第七轮：标题统一走圆体（rounded），副标题与卡片标题同级递进，
     // 和系统大标题的默认字形区分开，页面层级更清楚。
-    static let echoShelfTitle = Font.system(.title2, design: .rounded, weight: .bold)
-    static let echoSectionTitle = Font.system(.headline, design: .rounded, weight: .semibold)
-    static let echoCardTitle = Font.system(.callout, design: .rounded, weight: .semibold)
-    static let echoDetailTitle = Font.system(.title2, design: .rounded, weight: .semibold)
+    static let echoShelfTitle = Font.system(.title2, weight: .bold)
+    static let echoSectionTitle = Font.system(.headline, weight: .semibold)
+    static let echoCardTitle = Font.system(.subheadline, weight: .medium)
+    static let echoDetailTitle = Font.system(.title2, weight: .semibold)
 }
 
 /// 深色模式封面描边（MinidiscCoverModifier 同款数值，自写）。
@@ -694,7 +694,7 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
                 VStack(spacing: 10) {
                     Text(LocalizedStringKey(item.title))
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .font(.system(size: 30, weight: .bold))
                         .multilineTextAlignment(.center)
                     Text(LocalizedStringKey(item.text))
                         .font(.subheadline)
@@ -760,7 +760,7 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
                 VStack(spacing: 10) {
                     Text("开始使用")
-                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .font(.system(size: 30, weight: .bold))
                     Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
@@ -1178,7 +1178,7 @@ struct EchoShelf<Content: View>: View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             header
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: EchoSpace.m) {
+                LazyHStack(alignment: .top, spacing: EchoSpace.l) {
                     content()
                 }
                 .padding(.horizontal, pagePadding)
@@ -1199,11 +1199,11 @@ struct EchoShelf<Content: View>: View {
     private func headerLabel(showsChevron: Bool) -> some View {
         HStack(spacing: EchoSpace.s) {
             Text(title).font(.echoShelfTitle).foregroundStyle(.primary).lineLimit(2)
-            Spacer(minLength: EchoSpace.s)
             if showsChevron {
                 EchoSeeAllLabel()
             }
         }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
         .padding(.horizontal, pagePadding)
         .padding(.vertical, EchoSpace.xs)
@@ -1253,7 +1253,7 @@ struct AlbumCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.xs) {
                 AlbumCoverView(model: model, album: album, cornerRadius: cornerRadius)
                     .frame(width: side, height: side)
-                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                     .overlay(alignment: .topLeading) {
                         if model.isFavorite(album: album) {
                             Image(systemName: "star.fill")
@@ -1289,7 +1289,7 @@ struct PlaylistCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.s) {
                 PlaylistCoverView(model: model, playlist: playlist)
                     .frame(width: side, height: side)
-                    .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 7)
+                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                 Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                 Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -1316,12 +1316,12 @@ struct ArtistCard: View {
                                     cornerRadius: 52)
                         .aspectRatio(1, contentMode: .fit)
                         .frame(maxWidth: .infinity)
-                        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                 } else {
                     ArtistCoverView(model: model, artist: artist,
                                     cornerRadius: side / 2)
                         .frame(width: side, height: side)
-                        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                 }
                 Text(artist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
@@ -1921,7 +1921,7 @@ struct EmptyState: View {
             .accessibilityHidden(true)
 
             Text(title)
-                .font(.system(.headline, design: .rounded, weight: .bold))
+                .font(.system(.headline, weight: .bold))
                 .multilineTextAlignment(.center)
             Text(message)
                 .font(.subheadline)
@@ -1995,7 +1995,7 @@ struct HomeView: View {
 
     private func homeScroll(_ layout: EchoAdaptiveLayout) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: EchoSpace.xxl) {
+            LazyVStack(alignment: .leading, spacing: EchoSpace.xxxl) {
                 if model.offlineMode {
                     offlineBanner
                 }
@@ -2085,7 +2085,7 @@ struct HomeView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
-        .background(EchoPageBackdrop())
+        .echoPage()
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
         .localImportPicker(isPresented: $importing) { urls in
@@ -2253,7 +2253,7 @@ struct DiscoverView: View {
         let pool = shufflePool
         let stations = model.offlineMode ? [] : stationArtists
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: EchoSpace.xxl) {
+            LazyVStack(alignment: .leading, spacing: EchoSpace.xxxl) {
                 if !pool.isEmpty {
                     smartShuffleCard(layout, pool: pool)
                 }
@@ -2307,7 +2307,7 @@ struct DiscoverView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
-        .background(EchoPageBackdrop())
+        .echoPage()
         .refreshable { await model.refreshLibrary() }
         .task { await model.autoRefreshIfNeeded() }
     }
@@ -2443,7 +2443,7 @@ struct DiscoverView: View {
                     RoundedRectangle(cornerRadius: EchoRadius.playlist, style: .continuous)
                         .strokeBorder(.white.opacity(0.12), lineWidth: 1)
                 }
-                .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
+                .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                 Text("\(artist.name) 电台").font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                 Text(startingStationID == artist.id ? "准备中…" : "歌手电台")
@@ -2561,7 +2561,7 @@ struct LibraryView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
-        .background(EchoPageBackdrop())
+        .echoPage()
     }
 
     private func pinnedSection(_ layout: EchoAdaptiveLayout) -> some View {
@@ -2608,7 +2608,7 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: EchoSpace.xs) {
                     AlbumCoverView(model: model, album: album).aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
-                                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+                                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                     Text(album.title).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -2621,7 +2621,7 @@ struct LibraryView: View {
                     PlaylistCoverView(model: model, playlist: playlist)
                         .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
-                        .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                     Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                         .foregroundStyle(.primary)
                     Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -2705,7 +2705,7 @@ struct LibraryView: View {
                             AlbumCoverView(model: model, album: album)
                                 .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
-                                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+                                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
                             Text(album.title).font(.echoCardTitle).lineLimit(1)
                                 .foregroundStyle(.primary)
                             Text(album.artist).font(.caption)
@@ -3859,7 +3859,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                         }
                 } else {
                     Text(title)
-                        .font(.system(.title, design: .rounded, weight: .bold))
+                        .font(.system(.title, weight: .bold))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .background {
@@ -4009,7 +4009,7 @@ struct DetailSectionHeader<Destination: View>: View {
     private var label: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(.title2, design: .rounded, weight: .bold))
+                .font(.system(.title2, weight: .bold))
                 .foregroundStyle(.primary).lineLimit(1)
             if showsChevron {
                 Image(systemName: "chevron.forward")
@@ -6291,7 +6291,7 @@ struct SearchView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(EchoPageBackdrop())
+        .echoPage()
         .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
         .onSubmit(of: .search) {
             // 回车：立即搜并记历史；随后到点的防抖任务看到同一个词会直接跳过。
@@ -6738,7 +6738,7 @@ struct SettingsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(EchoPageBackdrop())
+            .echoPage()
             .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -6897,7 +6897,7 @@ struct AppearanceSettingsView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(EchoPageBackdrop())
+        .echoPage()
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
     }
