@@ -65,6 +65,7 @@ enum EchoPlayerStyle: String, CaseIterable, Identifiable, Codable, Sendable {
 /// 连续不跳），外圈进度环随播放进度增长，唱臂随进度从外圈向
 /// 内圈移动、暂停时抬起。进度走 model.clock，与进度条同源。
 struct EchoVinylCover: View {
+    private static let idleClock = PlaybackClock()
     @ObservedObject var model: AppModel
     @ObservedObject private var clock: PlaybackClock
     let track: PlaybackCore.Track
@@ -76,7 +77,7 @@ struct EchoVinylCover: View {
         self.track = track
         self.side = side
         self.isCurrent = isCurrent
-        self._clock = ObservedObject(wrappedValue: model.clock)
+        self._clock = ObservedObject(wrappedValue: isCurrent ? model.clock : Self.idleClock)
     }
 
     private var progress: Double {
@@ -151,6 +152,8 @@ struct EchoVinylCover: View {
 /// 只包唱片小视图，暂停/非当前曲目时 TimelineView 停表，
 /// 不拖全页重画。转速 22.5°/秒（16 秒一圈）。
 private struct EchoVinylDisc: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: AppModel
     let track: PlaybackCore.Track
     let side: CGFloat
@@ -160,7 +163,9 @@ private struct EchoVinylDisc: View {
     @State private var anchorDate = Date()
     @State private var anchorAngle: Double = 0
 
-    private var spinning: Bool { isCurrent && isPlaying }
+    private var spinning: Bool {
+        isCurrent && isPlaying && !reduceMotion && scenePhase == .active
+    }
 
     private func angle(at date: Date) -> Double {
         guard spinning else { return anchorAngle }
@@ -189,10 +194,10 @@ private struct EchoVinylDisc: View {
             reanchor(angle: isCurrent && position.isFinite
                      ? position * 22.5 : 0)
         }
-        .onChange(of: isPlaying) { _, playing in
-            // 暂停定格当前角度；恢复以定格角度为新锚点。
-            reanchor(angle: angle(at: Date()))
-            _ = playing
+        .onChange(of: spinning) { wasSpinning, _ in
+            // 停转前把已转过的角度记下来，暂停或回前台不跳角度。
+            let turned = wasSpinning ? max(0, Date().timeIntervalSince(anchorDate)) * 22.5 : 0
+            reanchor(angle: anchorAngle + turned)
         }
         .onChange(of: position) { _, newPosition in
             // 拖动进度/切歌后位置跳变：角度对齐新位置；

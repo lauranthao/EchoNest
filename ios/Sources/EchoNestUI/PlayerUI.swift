@@ -736,14 +736,35 @@ public struct PlayerView: View {
     #endif
 
     /// 记住封面/歌词选择（队列不记）。
-    @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
+    @AppStorage("echonest.player.page") private var pageRaw =
+        UserDefaults.standard.bool(forKey: "echonest.player.showsLyrics") ? "lyrics" : "cover"
+    @State private var pageBeforeQueue = "cover"
+    private var showsLyrics: Bool {
+        get { pageRaw == "lyrics" }
+        nonmutating set {
+            if newValue { pageRaw = "lyrics" } else if pageRaw == "lyrics" { pageRaw = "cover" }
+        }
+    }
+    private var panelPage: PanelPage {
+        get { pageRaw == "queue" ? .queue : .lyrics }
+        nonmutating set {
+            if newValue == .queue {
+                if pageRaw != "queue" { pageBeforeQueue = pageRaw }
+                pageRaw = "queue"
+            } else {
+                pageRaw = "lyrics"
+            }
+        }
+    }
+    @AppStorage("echonest.player.hideHintShown") private var hideHintShown = false
+    @State private var showHideHint = false
+    @State private var barHeight: CGFloat = 180
     /// 播放器样式（外观设置一处切换，播放页/迷你条同步，重启保留）。
     @AppStorage(EchoPlayerStyle.storageKey)
     private var playerStyleRaw = EchoPlayerStyle.classic.rawValue
     private var playerStyle: EchoPlayerStyle {
         EchoPlayerStyle(rawValue: playerStyleRaw) ?? .classic
     }
-    @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
     /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
     /// 即恢复普通界面，不会下次打开还停在车载页找不到出口。
@@ -911,7 +932,7 @@ public struct PlayerView: View {
     private func toggleQueueCompact() {
         echoHaptic()
         withAnimation(reduceMotion ? nil : echoSmooth(duration: 0.30)) {
-            panelPage = panelPage == .queue ? .lyrics : .queue
+            if pageRaw == "queue" { pageRaw = pageBeforeQueue } else { panelPage = .queue }
         }
     }
 
@@ -939,7 +960,7 @@ public struct PlayerView: View {
         controlsGeneration += 1
         let generation = controlsGeneration
         Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
             guard generation == controlsGeneration, !controlsCollapsed else { return }
             if controlsInteractionActive || scrubbing != nil {
                 scheduleControlsHide()
@@ -948,6 +969,12 @@ public struct PlayerView: View {
             guard autoHidePageActive, hasLyricsLines, model.isPlaying,
                   !voiceOverEnabled else { return }
             controlsCollapsed = true
+            if !hideHintShown {
+                hideHintShown = true
+                showHideHint = true
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                showHideHint = false
+            }
         }
     }
 
@@ -998,6 +1025,7 @@ public struct PlayerView: View {
                        if lyricsFrame != frame { lyricsFrame = frame }
                    },
                    onMatchLyrics: { showMatch = true })
+            .id(playerStyleRaw)
     }
 
     // MARK: Body
@@ -1147,6 +1175,27 @@ public struct PlayerView: View {
             scheduleControlsHide()
         }
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
+        // 队列索引一变立刻归零，不等起播，避免停在“下下首”。
+        .onChange(of: model.queueIndex) { _ in
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                coverDrag = 0
+                coverFlying = false
+            }
+        }
+        .environment(\.echoCoverDim, echoCoverDim(for: backgroundColors))
+        .overlay(alignment: .bottom) {
+            if showHideHint {
+                Text("轻点显示控制")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(.bottom, 48)
+                    .allowsHitTesting(false)
+            }
+        }
         // 切到沉浸歌词自动展开歌词页（流动背景+大歌词为主）；
         // 切回其他样式不强制改页，用户当前选择保留。
         .onChange(of: playerStyleRaw) { _, raw in
@@ -1292,10 +1341,15 @@ public struct PlayerView: View {
                 center: .top, startRadius: 0, endRadius: 420)
             // 样式层：黑胶细纹/进度光带、极简压暗、沉浸呼吸光晕；
             // 经典为空层，保持现在的样子。
-            EchoStyleBackdrop(style: playerStyle,
-                              colors: backgroundColors,
-                              clock: playbackClock,
-                              isPlaying: model.isPlaying)
+            ZStack {
+                EchoStyleBackdrop(style: playerStyle,
+                                  colors: backgroundColors,
+                                  clock: playbackClock,
+                                  isPlaying: model.isPlaying)
+                    .id(playerStyleRaw)
+                    .transition(.opacity)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: playerStyleRaw)
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.12), location: 0),
@@ -1877,14 +1931,7 @@ public struct PlayerView: View {
         .padding(.horizontal, 18)
         .padding(.top, 10).padding(.bottom, 8)
         .frame(width: width)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 30,
-                                         style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.7)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .modifier(EchoPlayerGlass())
         .environment(\.colorScheme, .dark))
     }
 
@@ -1986,14 +2033,7 @@ public struct PlayerView: View {
         .padding(.horizontal, 20)
         .padding(.top, 12).padding(.bottom, 10)
         .frame(width: width)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 28,
-                                         style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(.white.opacity(0.16), lineWidth: 0.7)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .modifier(EchoPlayerGlass())
         .environment(\.colorScheme, .dark))
     }
 
@@ -2024,10 +2064,10 @@ public struct PlayerView: View {
                     .frame(width: controlsWidth)
                     panel(track, page: page == .queue ? .queue : .lyrics,
                           controlsVisible: !controlsCollapsed,
-                          bottomOverlayHeight: 190,
+                          bottomOverlayHeight: barHeight + bottomInset + 24,
                           closable: true, isVisible: true)
                         .frame(width: width)
-                        .padding(.bottom, 176)
+                        .padding(.bottom, controlsCollapsed ? bottomInset + 16 : barHeight + bottomInset + 14)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .top)
@@ -2048,6 +2088,12 @@ public struct PlayerView: View {
                                 queueSelected: page == .queue,
                                 onLyrics: toggleLyricsCompact,
                                 onQueue: toggleQueueCompact)
+                    .background(GeometryReader { bar in
+                        Color.clear.preference(key: EchoBarHeightKey.self, value: bar.size.height)
+                    })
+                    .onPreferenceChange(EchoBarHeightKey.self) { height in
+                        if height > 0 { barHeight = height }
+                    }
                     .padding(.bottom, bottomInset + 10)
                     .opacity(controlsCollapsed ? 0 : 1)
                     .allowsHitTesting(!controlsCollapsed)
@@ -2237,6 +2283,7 @@ public struct PlayerView: View {
             }
             panel(track, page: panelPage, controlsVisible: true,
                   bottomOverlayHeight: 0, closable: false)
+                .frame(maxWidth: 640)
                 .frame(width: rightWidth, height: availH)
         }
         .padding(.top, topPad).padding(.bottom, bottomPad)
@@ -2325,7 +2372,7 @@ public struct PlayerView: View {
             : ControlMetrics(width: controlsWidth)
         let coverSide = phoneLandscape
             ? max(0, min(leftWidth, availableHeight - headerHeight - 14))
-            : max(0, min(leftWidth,
+            : max(0, min(leftWidth, 520,
                          availableHeight - metrics.totalHeight
                              - headerHeight - 32))
         return HStack(alignment: .top, spacing: gutter) {
@@ -2363,6 +2410,7 @@ public struct PlayerView: View {
                       bottomOverlayHeight: phoneLandscape && !controlsCollapsed
                           ? metrics.totalHeight + bottomPad : 0,
                       closable: false)
+                    .frame(maxWidth: 640)
                     .padding(.bottom, phoneLandscape && panelPage == .queue
                              ? metrics.totalHeight : 0)
                     .frame(width: rightWidth, height: availableHeight)
@@ -2410,14 +2458,8 @@ public struct PlayerView: View {
 
     // MARK: 封面三页预览横滑
 
-    private var previousTrack: Track? {
-        model.queue.indices.contains(model.queueIndex - 1)
-            ? model.queue[model.queueIndex - 1] : nil
-    }
-    private var nextTrack: Track? {
-        model.queue.indices.contains(model.queueIndex + 1)
-            ? model.queue[model.queueIndex + 1] : nil
-    }
+    private var previousTrack: Track? { model.historyTrack }
+    private var nextTrack: Track? { model.upcomingTrack }
 
     private func coverPager(_ track: Track, side: CGFloat,
                             compact: Bool) -> some View {
@@ -2581,9 +2623,13 @@ public struct PlayerView: View {
                             coverFlying = false
                             return
                         }
-                        if goNext { await model.next() } else { await model.previous() }
-                        coverDrag = 0
-                        coverFlying = false
+                        let before = model.queueIndex
+                        if goNext { await model.next() } else { await model.skipToPrevious() }
+                        // 索引变了的情况已由 onChange 归零，避免打断下一次拖动。
+                        if model.queueIndex == before {
+                            coverDrag = 0
+                            coverFlying = false
+                        }
                     }
                 }
             }
@@ -3200,12 +3246,7 @@ public struct PlayerView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
-        }
+        .modifier(EchoPlayerGlass())
         .environment(\.colorScheme, .dark)
         .accessibilityHidden(true)
     }
