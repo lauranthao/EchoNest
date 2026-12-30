@@ -131,6 +131,8 @@ extension View {
     func echoFormBackdrop() -> some View {
         self
             .scrollContentBackground(.hidden)
+            .headerProminence(.increased)
+            .environment(\.defaultMinListRowHeight, 52)
             .echoPage(maxWidth: 760)
     }
 }

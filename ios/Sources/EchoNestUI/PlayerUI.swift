@@ -57,7 +57,7 @@ struct MiniPlayerBar: View {
         } else {
             bar
                 .padding(.vertical, 2)
-                .background(reduceTransparency ? Color(.systemBackground) : Color.clear,
+                .background(Color(.systemBackground).opacity(reduceTransparency ? 1 : 0.55),
                             in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .modifier(EchoPlayerGlass())
                 .environment(\.echoCoverDim, 0)
@@ -106,7 +106,7 @@ struct MiniPlayerBar: View {
                                    value: model.isPlaying)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
-                            .font(inline ? .caption2.weight(.semibold)
+                            .font(inline ? .caption.weight(.semibold)
                                          : .system(size: 13,
                                                    weight: .semibold))
                             .lineLimit(1)
@@ -116,7 +116,7 @@ struct MiniPlayerBar: View {
                             Text(isLoading ? "加载中…"
                                  : (playerStyle == .minimal
                                     ? "极简播放" : track.artist))
-                                .font(.caption2.weight(.medium))
+                                .font(inline ? .caption2 : .footnote)
                                 .foregroundStyle(.secondary).lineLimit(1)
                             // 沉浸歌词：迷你条带律动频谱，与播放状态联动。
                             if playerStyle == .immersive, !inline {

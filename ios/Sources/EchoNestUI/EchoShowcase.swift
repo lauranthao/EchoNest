@@ -95,4 +95,20 @@ struct EchoColorCard: View {
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
+
+struct EchoSettingsHeader: View {
+    let title: String
+    let detail: String
+    let icon: String
+    let colors: [Color]
+
+    var body: some View {
+        Section {
+            EchoColorCard(title: title, detail: String(localized: String.LocalizationValue(detail)),
+                          icon: icon, colors: colors)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+        }
+    }
+}
 #endif

@@ -1481,7 +1481,7 @@ struct TrackRow: View {
                                     .font(.caption2).foregroundStyle(.yellow)
                             } else {
                                 Text(indexText ?? "")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.body.weight(.medium)).foregroundStyle(.tertiary)
                                     .monospacedDigit()
                             }
                         }
@@ -1489,11 +1489,11 @@ struct TrackRow: View {
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title).lineLimit(1)
-                            .font(detailStyle || isCurrent ? .body.weight(.semibold) : .body)
+                            .font(isCurrent ? .body.weight(.semibold) : .body.weight(.medium))
                             .foregroundStyle(isCurrent ? EchoTheme.accent : .primary)
                         if !secondaryText.isEmpty {
                             Text(secondaryText).lineLimit(1)
-                                .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -1509,8 +1509,8 @@ struct TrackRow: View {
             switch trailing {
             case .duration:
                 if let duration = echoClock(track.durationSeconds) {
-                    Text(duration).font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.75))
+                    Text(duration).font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
                         .padding(.trailing, 2)
                 }
             case .menu:
@@ -1523,7 +1523,7 @@ struct TrackRow: View {
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1531,7 +1531,14 @@ struct TrackRow: View {
                 .accessibilityLabel("更多选项")
             }
         }
-        .frame(minHeight: detailStyle ? 64 : 56)
+        .frame(minHeight: detailStyle ? 64 : 60)
+        .background {
+            if isCurrent {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(EchoTheme.accent.opacity(0.11))
+                    .padding(.horizontal, -8)
+            }
+        }
         .contextMenu {
             TrackMenuItems(model: model, track: track,
                            onAddToPlaylist: { showAddToPlaylist = true },
@@ -3671,10 +3678,9 @@ struct DetailActionRow<More: View>: View {
                 Label("播放", systemImage: "play.fill")
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .frame(maxWidth: .infinity).frame(height: 48)
-                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                    .background(colorScheme == .dark ? Color.white : Color.black,
-                                in: Capsule())
+                    .frame(maxWidth: .infinity).frame(minHeight: 50)
+                    .foregroundStyle(Color.white)
+                    .background(EchoTheme.accent, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(DetailPressButtonStyle(scale: 0.98))
@@ -3687,8 +3693,8 @@ struct DetailActionRow<More: View>: View {
                     Label("随机播放", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold)).lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity).frame(height: 48)
-                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity).frame(minHeight: 50)
+                        .foregroundStyle(EchoTheme.accent)
                         .detailGlass(in: Capsule())
                         .contentShape(Capsule())
                 }
@@ -3722,6 +3728,7 @@ struct DetailMoreLabel: View {
 /// 短中文名再放大一档撑满版面。写真自带名字排版时不叠，
 /// 由调用处 OCR 判定（nameInImage），这里只管叠的那份样式。
 struct ArtistNameArtText: View {
+    @Environment(\.colorScheme) private var artScheme
     let name: String
     var size: CGFloat = 56
 
@@ -3762,10 +3769,9 @@ struct ArtistNameArtText: View {
 
     var body: some View {
         styledText(LinearGradient(
-            colors: [.white,
-                     Color(white: 0.78),
-                     Color(white: 0.94),
-                     Color(white: 0.60)],
+            colors: artScheme == .dark
+                ? [.white, Color(white: 0.78), Color(white: 0.94), Color(white: 0.60)]
+                : [Color(white: 0.08), Color(white: 0.30), Color(white: 0.12), Color(white: 0.42)],
             startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 // 闪粉层：细银点只落在字形内（同款文字做遮罩）。
@@ -6308,7 +6314,9 @@ struct SearchView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .echoPage()
+        .headerProminence(.increased)
+        .environment(\.defaultMinListRowHeight, 52)
+        .echoPage(maxWidth: 760)
         .searchable(text: $query, prompt: "歌名、歌手、专辑或歌单")
         .onSubmit(of: .search) {
             // 回车：立即搜并记历史；随后到点的防抖任务看到同一个词会直接跳过。
@@ -6383,10 +6391,10 @@ struct SearchView: View {
                     } label: {
                         HStack(spacing: EchoSpace.m) {
                             Image(systemName: "clock.arrow.circlepath")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 30, height: 30)
-                                .background(Color.primary.opacity(0.06),
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 36, height: 36)
+                                .background(EchoTheme.accent.opacity(0.12),
                                             in: Circle())
                             Text(item).foregroundStyle(.primary).lineLimit(1)
                             Spacer()
@@ -6869,6 +6877,8 @@ struct AppearanceSettingsView: View {
     @AppStorage("echonest.language") private var language = "system"
     var body: some View {
         Form {
+            EchoSettingsHeader(title: "外观", detail: "主题、强调色与播放样式",
+                               icon: "paintbrush.fill", colors: [.purple, .indigo])
             Section("主题") {
                 Picker("外观", selection: $theme) {
                     Text("跟随系统").tag("system")
@@ -6931,6 +6941,8 @@ struct PlaybackSettingsView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         Form {
+            EchoSettingsHeader(title: "播放", detail: "音质、衔接与倍速",
+                               icon: "play.circle.fill", colors: [.pink, .red])
             Section("播放") {
                 Toggle("随机播放", isOn: $model.shuffle)
                 Picker("循环", selection: $model.repeatMode) {
@@ -6976,6 +6988,8 @@ struct StorageSettingsView: View {
     @ObservedObject var model: AppModel
     var body: some View {
         Form {
+            EchoSettingsHeader(title: "存储", detail: "缓存与下载管理",
+                               icon: "internaldrive.fill", colors: [.orange, .pink])
             Section("封面缓存") {
                 HStack {
                     Label("占用", systemImage: "photo.on.rectangle")
@@ -7160,6 +7174,8 @@ struct SourcesSettingsView: View {
 
     var body: some View {
         Form {
+            EchoSettingsHeader(title: "音乐来源", detail: "服务器、云盘与本地曲库",
+                               icon: "server.rack", colors: [.blue, .teal])
             Section("曲库来源") {
                 HStack {
                     Label("本地歌曲", systemImage: "folder")
