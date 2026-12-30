@@ -29,27 +29,6 @@ import AVKit
 // 手势只挂歌名区：上滑 28pt 展开播放页，横滑 56pt 切歌，
 // 跟手橡皮筋；播控键在手势外，点上一首/暂停/下一首绝不误开播放页。
 
-/// 极简样式全屏模糊封面背景：按歌曲身份 Equatable，
-/// 时钟 tick 不触发重画，切歌才换。
-private struct EchoMinimalBlurBackground: View, Equatable {
-    let model: AppModel
-    let track: Track
-
-    static func == (lhs: EchoMinimalBlurBackground,
-                    rhs: EchoMinimalBlurBackground) -> Bool {
-        lhs.track.id == rhs.track.id
-            && lhs.track.sourceID == rhs.track.sourceID
-            && lhs.model === rhs.model
-    }
-
-    var body: some View {
-        CoverView(model: model, track: track, cornerRadius: 0)
-            .scaleEffect(1.6)
-            .blur(radius: 60)
-            .overlay(Color.black.opacity(0.45))
-    }
-}
-
 struct MiniPlayerBar: View {
     @ObservedObject var model: AppModel
     let track: Track
@@ -60,7 +39,10 @@ struct MiniPlayerBar: View {
     let open: () -> Void
     /// 播放器样式（与播放页/外观设置同一份偏好，联动）。
     @AppStorage(EchoPlayerStyle.storageKey)
-    private var playerStyle = EchoPlayerStyle.classic
+    private var playerStyleRaw = EchoPlayerStyle.classic.rawValue
+    private var playerStyle: EchoPlayerStyle {
+        EchoPlayerStyle(rawValue: playerStyleRaw) ?? .classic
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency)
     private var reduceTransparency
@@ -120,7 +102,7 @@ struct MiniPlayerBar: View {
                             // 黑胶：迷你条封面圆形旋转，与播放页同步停转。
                             EchoMiniVinylCover(
                                 model: model, track: track,
-                                side: inline ? 32 : 44)
+                                side: inline ? 32 : 38)
                         } else if playerStyle == .immersive {
                             CoverView(model: model, track: track,
                                       cornerRadius: 24)
@@ -131,10 +113,8 @@ struct MiniPlayerBar: View {
                                           ? 14 : (inline ? 8 : EchoRadius.row))
                         }
                     }
-                        .frame(width: inline ? 32
-                                   : (playerStyle == .classic ? 38 : 44),
-                               height: inline ? 32
-                                   : (playerStyle == .classic ? 38 : 44))
+                        .frame(width: inline ? 32 : 38,
+                               height: inline ? 32 : 38)
                         .shadow(color: .black.opacity(inline ? 0.12 : 0.22),
                                 radius: inline ? 2 : 5, x: 0, y: inline ? 1 : 2)
                         .scaleEffect(model.isPlaying || isLoading
@@ -759,7 +739,10 @@ public struct PlayerView: View {
     @AppStorage("echonest.player.showsLyrics") private var showsLyrics = false
     /// 播放器样式（外观设置一处切换，播放页/迷你条同步，重启保留）。
     @AppStorage(EchoPlayerStyle.storageKey)
-    private var playerStyle = EchoPlayerStyle.classic
+    private var playerStyleRaw = EchoPlayerStyle.classic.rawValue
+    private var playerStyle: EchoPlayerStyle {
+        EchoPlayerStyle(rawValue: playerStyleRaw) ?? .classic
+    }
     @State private var panelPage = PanelPage.lyrics
     @State private var lyricsFullscreen = false
     /// 车载模式（大按钮界面）：只用 @State 不持久化，播放页关闭
@@ -1143,8 +1126,13 @@ public struct PlayerView: View {
         .onChange(of: model.isPlaying) { _ in registerControlsActivity() }
         // 切到沉浸歌词自动展开歌词页（流动背景+大歌词为主）；
         // 切回其他样式不强制改页，用户当前选择保留。
-        .onChange(of: playerStyle) { _, style in
-            if style.prefersLyrics, !carMode { openLyrics() }
+        .onChange(of: playerStyleRaw) { _, raw in
+            // 直接置状态不带动画：切换瞬间叠动画事务是闪退嫌疑。
+            if EchoPlayerStyle(rawValue: raw)?.prefersLyrics == true,
+               !carMode {
+                panelPage = .lyrics
+                showsLyrics = true
+            }
         }
         .onAppear {
             if playerStyle.prefersLyrics, !carMode {
@@ -1258,13 +1246,13 @@ public struct PlayerView: View {
                                         Color(white: 0.05),
                                         Color.black],
                                startPoint: .top, endPoint: .bottom)
-            } else if playerStyle == .minimal,
-                      let track = model.currentTrack {
-                // 极简：封面全屏铺满 + 重模糊压暗，只剩氛围。
-                // Equatable 隔离：播放页观察时钟每 tick 重算 body，
-                // 全屏 blur 不能跟着每 tick 重画（主线程被拖死闪退）。
-                EchoMinimalBlurBackground(model: model, track: track)
-                    .equatable()
+            } else if playerStyle == .minimal {
+                // 极简：深色渐变氛围底。不用全屏 blur(60) 封面：
+                // 播放页每 tick 重算 body 时全屏模糊重画是闪退嫌疑。
+                LinearGradient(colors: [Color(white: 0.20),
+                                        Color(white: 0.07),
+                                        Color.black],
+                               startPoint: .top, endPoint: .bottom)
             } else {
                 backgroundGradient(backgroundColors)
             }

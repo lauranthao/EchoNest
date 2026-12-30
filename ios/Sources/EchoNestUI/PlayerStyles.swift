@@ -69,10 +69,6 @@ struct EchoVinylCover: View {
     let track: PlaybackCore.Track
     let side: CGFloat
     let isCurrent: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pausedAt: Date?
-    @State private var pausedTotal: Double = 0
-
     init(model: AppModel, track: PlaybackCore.Track,
          side: CGFloat, isCurrent: Bool) {
         self.model = model
@@ -89,14 +85,13 @@ struct EchoVinylCover: View {
     }
 
     var body: some View {
-        let spinning = isCurrent && model.isPlaying && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1 / 30,
-                                paused: !spinning)) { context in
-            // 扣掉累计暂停时长，恢复播放时角度接续，不跳回起点。
-            let elapsed = context.date.timeIntervalSinceReferenceDate
-                - pausedTotal
-            let angle = (elapsed * 22).truncatingRemainder(dividingBy: 360)
-            ZStack {
+        // 角度由播放位置推导（时钟 tick 更新），不用 TimelineView
+        // 动画调度：切换样式时动画视图在 accessory/预览里残留是
+        // 闪退嫌疑，宁可去掉独立旋转调度。
+        let angle = isCurrent && clock.position.isFinite
+            ? (clock.position * 22).truncatingRemainder(dividingBy: 360)
+            : 0
+        return ZStack {
                 Circle()
                     .stroke(.white.opacity(0.14), lineWidth: 3)
                     .padding(3)
@@ -152,17 +147,6 @@ struct EchoVinylCover: View {
                         lifted: !isCurrent || !model.isPlaying)
             }
             .frame(width: side, height: side)
-        }
-        .onChange(of: spinning) { _, active in
-            if active {
-                if let pausedAt {
-                    pausedTotal += Date().timeIntervalSince(pausedAt)
-                    self.pausedAt = nil
-                }
-            } else {
-                pausedAt = Date()
-            }
-        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -190,7 +174,6 @@ struct EchoVinylCover: View {
         }
         .padding(side * 0.04)
         .rotationEffect(.degrees(angle), anchor: .topTrailing)
-        .animation(.easeInOut(duration: 0.35), value: angle)
         .allowsHitTesting(false)
     }
 }
@@ -201,43 +184,24 @@ struct EchoMiniVinylCover: View {
     @ObservedObject var model: AppModel
     let track: PlaybackCore.Track
     let side: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pausedAt: Date?
-    @State private var pausedTotal: Double = 0
 
     var body: some View {
-        let spinning = model.isPlaying && !reduceMotion
-        TimelineView(.animation(minimumInterval: 1 / 30,
-                                paused: !spinning)) { context in
-            let elapsed = context.date.timeIntervalSinceReferenceDate
-                - pausedTotal
-            let angle = (elapsed * 24).truncatingRemainder(dividingBy: 360)
-            ZStack {
-                Circle().fill(Color(white: 0.08))
-                Circle()
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
-                    .padding(1)
-                CoverView(model: model, track: track,
-                          cornerRadius: side * 0.5)
-                    .frame(width: side * 0.64, height: side * 0.64)
-                    .clipShape(Circle())
-                Circle()
-                    .fill(Color(white: 0.08))
-                    .frame(width: side * 0.14, height: side * 0.14)
-            }
-            .frame(width: side, height: side)
-            .rotationEffect(.degrees(angle))
+        // 静态黑胶缩略图：迷你条挂在系统 accessory 里，
+        // 不放 TimelineView 动画调度（切换闪退嫌疑）。
+        ZStack {
+            Circle().fill(Color(white: 0.08))
+            Circle()
+                .strokeBorder(.white.opacity(0.14), lineWidth: 0.6)
+                .padding(1)
+            CoverView(model: model, track: track,
+                      cornerRadius: side * 0.5)
+                .frame(width: side * 0.64, height: side * 0.64)
+                .clipShape(Circle())
+            Circle()
+                .fill(Color(white: 0.08))
+                .frame(width: side * 0.14, height: side * 0.14)
         }
-        .onChange(of: spinning) { _, active in
-            if active {
-                if let pausedAt {
-                    pausedTotal += Date().timeIntervalSince(pausedAt)
-                    self.pausedAt = nil
-                }
-            } else {
-                pausedAt = Date()
-            }
-        }
+        .frame(width: side, height: side)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -255,7 +219,6 @@ struct EchoStyleBackdrop: View {
     // 每 tick 重画会把主线程拖到看门狗杀进程）。进度光带单独观察。
     let clock: PlaybackClock
     let isPlaying: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -298,22 +261,17 @@ struct EchoStyleBackdrop: View {
                                 .opacity(isPlaying ? 0.55 : 0.32),
                              .clear],
                     center: .top, startRadius: 20,
-                    endRadius: isPlaying && !reduceMotion ? 540 : 460)
+                    endRadius: isPlaying ? 540 : 460)
                 RadialGradient(
                     colors: [Color.accentColor
                                 .opacity(isPlaying ? 0.22 : 0.12),
                              .clear],
                     center: .bottomTrailing, startRadius: 0,
                     endRadius: 420)
-                    .animation(.easeInOut(duration: 0.5), value: isPlaying)
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        // 不用 repeatForever 状态动画：样式切换时视图被移除，
-        // 无限动画事务残留会让 AttributeGraph 反复失效重算。
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.8),
-                   value: isPlaying)
     }
 }
 
@@ -349,28 +307,22 @@ struct EchoStyleSpectrum: View {
     let isPlaying: Bool
     var tint: Color = .accentColor
     var count: Int = 5
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let factors: [CGFloat] = [0.55, 0.95, 0.65, 1.0, 0.45, 0.8]
 
     var body: some View {
-        // TimelineView 驱动，不用 repeatForever 状态动画（切换样式
-        // 移除视图时无限动画残留是闪退/卡死来源）。
-        TimelineView(.animation(minimumInterval: 1 / 20,
-                                paused: !isPlaying || reduceMotion)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(alignment: .bottom, spacing: 2.5) {
-                ForEach(0..<min(count, factors.count), id: \.self) { index in
-                    let wave = isPlaying && !reduceMotion
-                        ? 0.5 + 0.5 * sin(t * 7 + Double(index) * 1.3)
-                        : 0
-                    Capsule()
-                        .fill(tint)
-                        .frame(width: 2.5,
-                               height: 3 + 8 * factors[index] * CGFloat(wave))
-                }
+        // 静态频谱条：不用 TimelineView 动画调度（切换闪退嫌疑），
+        // 播放/暂停只改高度与透明度。
+        HStack(alignment: .bottom, spacing: 2.5) {
+            ForEach(0..<min(count, factors.count), id: \.self) { index in
+                Capsule()
+                    .fill(tint)
+                    .frame(width: 2.5,
+                           height: isPlaying
+                               ? 3 + 8 * factors[index] : 3)
             }
-            .frame(height: 11)
         }
+        .frame(height: 11)
+        .opacity(isPlaying ? 1 : 0.45)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -449,9 +401,8 @@ struct EchoPlayerStylePreview: View {
                           : (style == .minimal ? 14 : 9))
                 .frame(width: style == .immersive ? 36 : 46,
                        height: style == .immersive ? 36 : 46)
-                .clipShape(style == .immersive
-                           ? AnyShape(Circle())
-                           : AnyShape(RoundedRectangle(cornerRadius: 14)))
+                .clipShape(RoundedRectangle(
+                    cornerRadius: style == .immersive ? 18 : 14))
         }
     }
 }
@@ -462,73 +413,15 @@ struct EchoPlayerStyleSelector: View {
     @Binding var selection: EchoPlayerStyle
 
     var body: some View {
-        // 不用 LazyVGrid：它在 Form/List 里高度变化时（切换样式
-        // 预览变高）会触发列表布局崩溃。用普通两行排版。
-        VStack(spacing: 10) {
-            ForEach(Array(stride(from: 0,
-                                 to: EchoPlayerStyle.allCases.count,
-                                 by: 2)), id: \.self) { rowStart in
-              HStack(spacing: 10) {
-                ForEach(Array(EchoPlayerStyle.allCases[rowStart..<min(rowStart + 2, EchoPlayerStyle.allCases.count)])) { style in
-                Button {
-                    selection = style
-                    echoSelectionHaptic()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: style.symbol)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(
-                                selection == style
-                                    ? Color.white : Color.accentColor)
-                            .frame(width: 34, height: 34)
-                            .background(
-                                selection == style
-                                    ? AnyShapeStyle(Color.accentColor)
-                                    : AnyShapeStyle(
-                                        Color.accentColor.opacity(0.12)),
-                                in: RoundedRectangle(
-                                    cornerRadius: 10,
-                                    style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(style.displayName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text(style.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        if selection == style {
-                            Image(systemName: "checkmark")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .padding(10)
-                    .background(
-                        Color.primary.opacity(0.04),
-                        in: RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14,
-                                         style: .continuous)
-                            .strokeBorder(
-                                selection == style
-                                    ? Color.accentColor.opacity(0.55)
-                                    : EchoTheme.hairline,
-                                lineWidth: selection == style ? 1.2 : 0.6)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(
-                    selection == style
-                        ? AccessibilityTraits.isSelected
-                        : AccessibilityTraits())
-                }
-              }
+        // 原生 Picker：与同页主题选择器同一种 Form 控件。
+        // 自定义按钮网格在 Form 里切换时整表重排，是闪退嫌疑，删掉。
+        Picker("播放器样式", selection: $selection) {
+            ForEach(EchoPlayerStyle.allCases) { style in
+                Label(style.displayName, systemImage: style.symbol)
+                    .tag(style)
             }
         }
-        .padding(.vertical, 4)
+        .pickerStyle(.inline)
+        .labelsHidden()
     }
 }
