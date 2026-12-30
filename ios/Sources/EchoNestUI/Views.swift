@@ -6526,16 +6526,17 @@ struct SettingsView: View {
                         settingsRow("arrow.down.circle", "离线下载", detail: "\(model.downloadedTracks.count) 首")
                     }
                     NavigationLink { BatchEditView(model: model) } label: {
-                        settingsRow("tag", "批量编辑标签", detail: "")
+                        settingsRow("tag", "批量编辑标签",
+                                    detail: "\(model.localTracks.count) 首")
                     }
                     NavigationLink { BackupM3UView(model: model) } label: {
                         settingsRow("square.and.arrow.up.on.square", "导入导出与备份", detail: "m3u")
                     }
                     NavigationLink { OnlineMetadataView(model: model) } label: {
-                        settingsRow("sparkles", "在线封面/歌词匹配", detail: "")
+                        settingsRow("sparkles", "在线封面/歌词匹配", detail: "封面 · 歌词")
                     }
                     NavigationLink { WiFiTransferView(model: model) } label: {
-                        settingsRow("wifi", "Wi-Fi 传歌", detail: "")
+                        settingsRow("wifi", "Wi-Fi 传歌", detail: "局域网")
                     }
                 }
                 Section("存储") {

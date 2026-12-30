@@ -198,6 +198,12 @@ struct MiniPlayerBar: View {
                 .background(inline ? AnyShapeStyle(Color.clear)
                                    : AnyShapeStyle(Color.accentColor),
                             in: Circle())
+                // 播放中给迷你条播放键一层强调色柔光，和播放页光环呼应。
+                .shadow(color: !inline && model.isPlaying
+                        ? Color.accentColor.opacity(0.55) : .clear,
+                        radius: 10, y: 1)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
+                           value: model.isPlaying)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(EchoMiniControlButtonStyle())
@@ -954,7 +960,8 @@ public struct PlayerView: View {
                    autoScroll: $lyricsAutoScroll,
                    onLyricsFrame: { frame in
                        if lyricsFrame != frame { lyricsFrame = frame }
-                   })
+                   },
+                   onMatchLyrics: { showMatch = true })
     }
 
     // MARK: Body
@@ -3115,6 +3122,8 @@ struct LyricsPage: View {
     @Binding var autoScroll: Bool
     /// 歌词占位区位置上报给全屏舞台（窗口坐标）。
     var onLyricsFrame: ((CGRect) -> Void)?
+    /// 本地歌曲无歌词时「在线匹配」入口（nil 时不显示该按钮）。
+    var onMatchLyrics: (() -> Void)?
 
     init(model: AppModel,
          onClose: (() -> Void)? = nil,
@@ -3126,7 +3135,8 @@ struct LyricsPage: View {
          onTapBlank: (() -> Void)? = nil,
          onControlsInteract: (() -> Void)? = nil,
          autoScroll: Binding<Bool> = .constant(true),
-         onLyricsFrame: ((CGRect) -> Void)? = nil) {
+         onLyricsFrame: ((CGRect) -> Void)? = nil,
+         onMatchLyrics: (() -> Void)? = nil) {
         self.model = model
         self._lyricsStage = ObservedObject(wrappedValue: model.lyricsStage)
         self.onClose = onClose
@@ -3139,6 +3149,7 @@ struct LyricsPage: View {
         self.onControlsInteract = onControlsInteract
         self._autoScroll = autoScroll
         self.onLyricsFrame = onLyricsFrame
+        self.onMatchLyrics = onMatchLyrics
     }
     @State private var browsing = false
     @State private var showDisplaySettings = false
@@ -3390,8 +3401,10 @@ struct LyricsPage: View {
                     } else if model.currentTrack?.sourceID
                                 == model.localSource.id {
                         stateView(icon: "doc.text", title: "本地歌曲没有歌词",
-                                  message: "把同名 .lrc 文件和歌曲一起导入就能显示",
-                                  showsRetry: false)
+                                  message: "把同名 .lrc 文件和歌曲一起导入，或在线匹配",
+                                  showsRetry: false,
+                                  actionTitle: onMatchLyrics == nil ? nil : "在线匹配歌词",
+                                  action: onMatchLyrics)
                     } else if model.playbackErrorMessage != nil {
                         // playbackErrorMessage 是播放错误，不是歌词错误，别误导。
                         stateView(icon: "exclamationmark.octagon",
@@ -3438,7 +3451,9 @@ struct LyricsPage: View {
 
     private func stateView(icon: String, title: String, message: String,
                            showsRetry: Bool, retryTitle: String = "重新加载",
-                           retryAction: (() -> Void)? = nil) -> some View {
+                           retryAction: (() -> Void)? = nil,
+                           actionTitle: String? = nil,
+                           action: (() -> Void)? = nil) -> some View {
         VStack(spacing: EchoSpace.l) {
             Image(systemName: icon).font(.system(size: 40))
                 .foregroundStyle(.white.opacity(0.5))
@@ -3455,6 +3470,15 @@ struct LyricsPage: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.white)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle) {
+                    echoHaptic()
+                    action()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
             }
         }
         .padding(EchoSpace.xl)

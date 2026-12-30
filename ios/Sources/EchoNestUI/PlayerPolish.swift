@@ -92,37 +92,63 @@ struct EchoPlayingBars: View {
 /// 点按回到封面继续看播放页。
 struct EchoNowPlayingCard: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var clock: PlaybackClock
     let track: PlaybackCore.Track
     var onTap: () -> Void = {}
 
+    init(model: AppModel, track: Track, onTap: @escaping () -> Void = {}) {
+        self.model = model
+        self._clock = ObservedObject(wrappedValue: model.clock)
+        self.track = track
+        self.onTap = onTap
+    }
+
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 12) {
-                CoverView(model: model, track: track, cornerRadius: 10)
-                    .frame(width: 52, height: 52)
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("正在播放")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.55))
-                        if model.isPlaying {
-                            EchoPlayingBars()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    CoverView(model: model, track: track, cornerRadius: 10)
+                        .frame(width: 52, height: 52)
+                        .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("正在播放")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.55))
+                            if model.isPlaying {
+                                EchoPlayingBars()
+                            }
+                        }
+                        Text(track.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+                // 队列页也能一眼看到当前播放进度，不必切回封面。
+                if clock.duration > 0 {
+                    GeometryReader { geo in
+                        let fraction = min(max(clock.position / clock.duration, 0), 1)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.white.opacity(0.14))
+                            Capsule()
+                                .fill(LinearGradient(
+                                    colors: [.white, .white.opacity(0.65)],
+                                    startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(4, geo.size.width * CGFloat(fraction)))
                         }
                     }
-                    Text(track.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
+                    .frame(height: 3)
+                    .accessibilityHidden(true)
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.4))
             }
             .padding(12)
             .background(.white.opacity(0.08),
