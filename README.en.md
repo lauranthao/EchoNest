@@ -23,6 +23,10 @@
   <a href="README.md">简体中文</a>
 </p>
 
+<p align="center">
+  <a href="#basics">Basics</a> · <a href="#features">Features</a> · <a href="#installation">Installation</a> · <a href="#building">Building</a> · <a href="#questions">Questions</a> · <a href="#privacy">Privacy</a> · <a href="#license">License</a>
+</p>
+
 ---
 
 ## Basics
@@ -40,9 +44,20 @@ EchoNest only plays what you have access to: your local files, your servers, you
 
 ## Features
 
-### Sources
+### Sources at a glance
 
-Several sources can be connected at once. Songs show up together; playback, artwork, and lyrics come from the source each song belongs to.
+Several sources can be connected at once. Songs show up together, and one search covers everything. Playback, artwork, and lyrics come from the source each song belongs to.
+
+| Source | Details |
+| --- | --- |
+| Local music | Import files or folders; common formats, transcoding when the system cannot decode |
+| Music servers | Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music, Songloft, Audiobookshelf, Plex; several online at once |
+| SMB / NFS | Read-only shared folders, SMB2 and NFSv3 |
+| Apple Music | MusicKit authorization, subscription catalog and library; subscription required |
+| WebDAV drives | Jianguoyun, Nextcloud / ownCloud, Synology NAS, AList bridge, generic WebDAV; several accounts, folders selectable |
+| Chinese cloud drives | Aliyun Drive, Baidu Netdisk, Quark, 115, Guangya, 123 Pan; unofficial interfaces |
+
+### Sources
 
 - **Local music** — import files or whole folders. mp3, flac, ogg, opus, ape, wma, dsf, dff, wv, tta, mpc, aac, ac3, dts, amr, and more; formats the system cannot decode are transcoded. Same-name lyrics files (`.lrc`, `.yrc`, `.qrc`, `.ttml`, etc.) are matched automatically. Title, artist, and cover can be edited; “Artist - Title” file names are parsed.
 - **Music servers** — Navidrome / Subsonic / OpenSubsonic, Jellyfin, Emby, Feiniu Music (fnOS, unofficial API), Songloft, Audiobookshelf, Plex (your own account token). Several servers can be online at once, each with its own account. Stars sync with the server. Deleting a server deletes its index, favorites, recents, queue, caches, and credentials.
@@ -82,7 +97,7 @@ EchoNest is not on the App Store. Releases are unsigned IPAs. You sign them your
 
 1. Download `EchoNest-0.1.0-build103.ipa` from [v0.1.0-build103](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103).
 2. Sign and install with your own Apple ID or developer certificate, using AltStore, SideStore, Feather, KSign, or a similar tool.
-3. A free Apple ID signs for 7 days, with a limit on simultaneous installs. Re-sign when it expires. Paid developer accounts last longer. Apple's and your signing tool's rules apply.
+3. A free Apple ID signs for 7 days, with a limit on simultaneous installs. Re-sign when it expires; your data stays. Paid developer accounts last longer. Apple's and your signing tool's rules apply.
 
 ## Building
 
@@ -109,6 +124,36 @@ cd server && npm test
 | `docs/` | Website, Chinese and English, published with GitHub Pages |
 | `dev-docs/` | Architecture, API, privacy, and deployment notes |
 | `scripts/build-ipa.sh` | Packaging script. Checks version, icon, launch screen, background audio, and more; if a check fails, no IPA |
+
+## Questions
+
+**Why is it not on the App Store?**
+
+Releases are unsigned IPAs. You sign them with your own Apple ID or developer certificate. See [Installation](#installation).
+
+**My signature expired. Is my data gone?**
+
+No. Sign and install again; your library, playlists, and settings stay. You can also back up in the app first.
+
+**Apple Music authorization fails.**
+
+Self-signed builds may lack the MusicKit entitlement, and authorization fails without it. Apple Music requires a subscription, and playback uses the system player, so EQ and rate do not apply.
+
+**Are direct Chinese cloud connections safe?**
+
+Credentials stay in the on-device Keychain, are not uploaded, and are not logged. But these connections use unofficial interfaces, which may break and may trigger account risk controls. If you would rather not, use WebDAV or an AList bridge.
+
+**Where are my accounts and passwords stored?**
+
+Only in this device's Keychain. There is no EchoNest account, no tracking, and no third-party analytics.
+
+**Are there widgets?**
+
+Not in the current build. The source is in `ios/Widget/`; self-signed builds do not enable the App Group or widget extension.
+
+**How do I update?**
+
+Check for updates in Settings. New versions are on [GitHub Releases](https://github.com/lauranthao/EchoNest/releases/tag/v0.1.0-build103); download and sign again.
 
 ## Privacy
 
