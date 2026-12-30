@@ -2483,6 +2483,10 @@ public struct PlayerView: View {
                     } else {
                         CoverView(model: model, track: track,
                                   cornerRadius: radius)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.8)
+                            }
                     }
                 }
                 .frame(width: side, height: side)

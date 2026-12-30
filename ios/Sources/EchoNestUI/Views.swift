@@ -440,14 +440,17 @@ public struct RootView: View {
         .environment(\.echoNavigate) { destination in
             path.wrappedValue.append(destination)
         }
+        .modifier(EchoZoomScope())
     }
 
     @ViewBuilder
     private func destinationView(_ destination: EchoDestination) -> some View {
         switch destination {
         case .album(let album): AlbumDetailView(model: model, album: album)
+                .modifier(EchoZoom(id: album.id, isSource: false))
         case .artist(let artist): ArtistDetailView(model: model, artist: artist)
         case .playlist(let playlist): PlaylistDetailView(model: model, playlist: playlist)
+                .modifier(EchoZoom(id: playlist.id, isSource: false))
         case .playlists: PlaylistsListView(model: model)
         case .albums: AlbumsListView(model: model, albums: model.allAlbums, title: "专辑")
         case .artists: ArtistsListView(model: model)
@@ -1234,6 +1237,7 @@ struct ShelfSkeleton: View {
             }
         }
         .redacted(reason: .placeholder)
+        .modifier(EchoPulse())
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -1253,7 +1257,8 @@ struct AlbumCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.xs) {
                 AlbumCoverView(model: model, album: album, cornerRadius: cornerRadius)
                     .frame(width: side, height: side)
-                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
+                    .modifier(EchoCoverFrame(radius: cornerRadius))
+                    .modifier(EchoZoom(id: album.id, isSource: true))
                     .overlay(alignment: .topLeading) {
                         if model.isFavorite(album: album) {
                             Image(systemName: "star.fill")
@@ -1275,7 +1280,8 @@ struct AlbumCard: View {
             .padding(.bottom, 2)
             .contentShape(Rectangle())
         }
-        .buttonStyle(DetailPressButtonStyle(enabled: detailStyle))
+        .buttonStyle(EchoCardPressStyle())
+        .modifier(EchoShelfMotion())
         .contextMenu { AlbumMenuItems(model: model, album: album) }
     }
 }
@@ -1289,7 +1295,8 @@ struct PlaylistCard: View {
             VStack(alignment: .leading, spacing: EchoSpace.s) {
                 PlaylistCoverView(model: model, playlist: playlist)
                     .frame(width: side, height: side)
-                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
+                    .modifier(EchoCoverFrame(radius: EchoRadius.playlist))
+                    .modifier(EchoZoom(id: playlist.id, isSource: true))
                 Text(playlist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
                 Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
@@ -1297,7 +1304,8 @@ struct PlaylistCard: View {
             }
             .frame(width: side, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EchoCardPressStyle())
+        .modifier(EchoShelfMotion())
         .contextMenu { PlaylistMenuItems(model: model, playlist: playlist) }
     }
 }
@@ -1316,12 +1324,12 @@ struct ArtistCard: View {
                                     cornerRadius: 52)
                         .aspectRatio(1, contentMode: .fit)
                         .frame(maxWidth: .infinity)
-                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.22), radius: 12, y: 8)
                 } else {
                     ArtistCoverView(model: model, artist: artist,
                                     cornerRadius: side / 2)
                         .frame(width: side, height: side)
-                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
+                        .shadow(color: .black.opacity(0.22), radius: 12, y: 8)
                 }
                 Text(artist.name).font(.echoCardTitle).lineLimit(1)
                     .foregroundStyle(.primary)
@@ -1330,7 +1338,8 @@ struct ArtistCard: View {
             .frame(width: fillsColumn ? nil : side)
             .frame(maxWidth: fillsColumn ? .infinity : nil)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EchoCardPressStyle())
+        .modifier(EchoShelfMotion())
         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
     }
 }
@@ -1912,23 +1921,23 @@ struct EmptyState: View {
             ZStack {
                 Circle()
                     .fill(EchoTheme.accent.opacity(scheme == .dark ? 0.22 : 0.12))
-                    .frame(width: 88, height: 88)
+                    .frame(width: 112, height: 112)
                 Circle()
                     .strokeBorder(EchoTheme.accent.opacity(0.22), lineWidth: 1)
-                    .frame(width: 88, height: 88)
+                    .frame(width: 112, height: 112)
                 Circle()
                     .fill(EchoTheme.surface)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 76, height: 76)
                     .shadow(color: EchoTheme.shadow(scheme), radius: 8, y: 3)
                 Image(systemName: icon)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(EchoTheme.accent)
                     .symbolRenderingMode(.hierarchical)
             }
             .accessibilityHidden(true)
 
             Text(title)
-                .font(.system(.headline, weight: .bold))
+                .font(.title2.bold())
                 .multilineTextAlignment(.center)
             Text(message)
                 .font(.subheadline)
@@ -2097,6 +2106,11 @@ struct HomeView: View {
             .padding(.top, EchoSpace.m)
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
+        }
+        .background(alignment: .top) {
+            if let featured = model.recent.first ?? model.localTracks.first {
+                EchoAmbient(model: model, track: featured)
+            }
         }
         .echoPage()
         .refreshable { await model.refreshLibrary() }
@@ -2680,7 +2694,7 @@ struct LibraryView: View {
         NavigationLink(value: destination) {
             EchoLibraryTile(icon: icon, title: title, count: count)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EchoCardPressStyle())
     }
 
     private func recentlyAddedSection(_ layout: EchoAdaptiveLayout) -> some View {
@@ -3641,6 +3655,7 @@ struct DetailSkeletonBlock: View {
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .fill(Color.primary.opacity(0.10))
+            .modifier(EchoPulse())
             .accessibilityHidden(true)
     }
 }
@@ -3728,7 +3743,6 @@ struct DetailMoreLabel: View {
 /// 短中文名再放大一档撑满版面。写真自带名字排版时不叠，
 /// 由调用处 OCR 判定（nameInImage），这里只管叠的那份样式。
 struct ArtistNameArtText: View {
-    @Environment(\.colorScheme) private var artScheme
     let name: String
     var size: CGFloat = 56
 
@@ -3769,9 +3783,7 @@ struct ArtistNameArtText: View {
 
     var body: some View {
         styledText(LinearGradient(
-            colors: artScheme == .dark
-                ? [.white, Color(white: 0.78), Color(white: 0.94), Color(white: 0.60)]
-                : [Color(white: 0.08), Color(white: 0.30), Color(white: 0.12), Color(white: 0.42)],
+            colors: [.white, Color(white: 0.86), Color(white: 0.96), Color(white: 0.76)],
             startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 // 闪粉层：细银点只落在字形内（同款文字做遮罩）。
@@ -4533,6 +4545,7 @@ struct ArtistDetailView: View {
                 // 没自带/拿不准必须叠名字。
                 if !nameInImage {
                     ArtistNameArtText(name: artist.name, size: 56)
+                        .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
                 }
                 Color.clear.frame(height: 1)
                     .background {

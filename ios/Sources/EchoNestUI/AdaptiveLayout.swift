@@ -50,21 +50,21 @@ struct EchoAdaptiveLayout: Equatable {
     /// 货架卡片边长随宽度放大，宽屏一屏看到更多且不显得空。
     var playlistCardSide: CGFloat {
         switch tier {
-        case .compact: return 250
+        case .compact: return 268
         case .medium: return 280
         case .wide: return 300
         }
     }
     var albumCardSide: CGFloat {
         switch tier {
-        case .compact: return 160
+        case .compact: return 172
         case .medium: return 184
         case .wide: return 208
         }
     }
     var artistCardSide: CGFloat {
         switch tier {
-        case .compact: return 104
+        case .compact: return 116
         case .medium: return 120
         case .wide: return 132
         }
