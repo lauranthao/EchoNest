@@ -631,6 +631,8 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var coverCacheBytes: Int64 = 0
     private var restoredPosition: Double?
     private var lastSnapshotSave: Date = .distantPast
+    /// 队列快照按提交顺序写盘。
+    private let snapshotWriter = DispatchQueue(label: "echonest.queue-snapshot", qos: .utility)
     private var resumeStore = EchoResumeStore()
     private var resumeStoreLoaded = false
     private var lastResumeRecordAt: Date = .distantPast
@@ -872,6 +874,7 @@ public final class AppModel: ObservableObject {
         restoreStarted = true
         startNetworkRecovery()
         startAudioResetRecovery()
+        startMemoryWarningHandling()
         localTracks = await localSource.reload()
         await rebuildCoordinator()
         restoreQueueSnapshot()
@@ -1658,6 +1661,18 @@ public final class AppModel: ObservableObject {
     }
 
     private var audioResetObserver: NSObjectProtocol?
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    private func startMemoryWarningHandling() {
+        #if os(iOS)
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            echoRowImageCache.removeAll()
+        }
+        #endif
+    }
 
     private func startAudioResetRecovery() {
         #if os(iOS)
@@ -3925,9 +3940,7 @@ public final class AppModel: ObservableObject {
         if queue.isEmpty || currentTrack == nil {
             if force {
                 let empty = QueueSnapshot(queue: [], index: 0, position: 0)
-                if let data = try? JSONEncoder().encode(empty) {
-                    UserDefaults.standard.set(data, forKey: Self.queueKey)
-                }
+                writeSnapshot(empty, wait: true)
             }
             return
         }
@@ -3938,8 +3951,20 @@ public final class AppModel: ObservableObject {
             queue: queue, index: queueIndex, position: position,
             shufflePlayed: shufflePlayed.isEmpty ? [] : shufflePlayed.sorted(),
             repeatMode: repeatMode.rawValue)
-        if let data = try? JSONEncoder().encode(snapshot) {
-            UserDefaults.standard.set(data, forKey: Self.queueKey)
+        writeSnapshot(snapshot, wait: force)
+    }
+
+    /// wait 为 true 时写完才返回（切后台、改队列），否则在后台编码。
+    private func writeSnapshot(_ snapshot: QueueSnapshot, wait: Bool) {
+        let key = Self.queueKey
+        let work: @Sendable () -> Void = {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            UserDefaults.standard.set(data, forKey: key)
+        }
+        if wait {
+            snapshotWriter.sync(execute: work)
+        } else {
+            snapshotWriter.async(execute: work)
         }
     }
 

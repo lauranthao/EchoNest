@@ -76,15 +76,38 @@ public actor LocalMusicSource: MusicSource {
         artworkCache = [:]
         customCoverCache = [:]
         let overrides = Self.loadOverrides()
-        var loaded: [Track] = []
         files = [:]
-        for url in audio {
-            let relative = Self.relativePath(of: url, in: dir)
-            var track = await Self.makeTrack(url: url, sourceTrackID: relative)
-            if let override = overrides[relative] {
+        // 最多同时读 4 个文件的元数据，结果按原顺序排列。
+        let relatives = audio.map { Self.relativePath(of: $0, in: dir) }
+        var slots = [Track?](repeating: nil, count: audio.count)
+        await withTaskGroup(of: (Int, Track).self) { group in
+            var next = 0
+            while next < min(4, audio.count) {
+                let index = next
+                let url = audio[index]
+                let relative = relatives[index]
+                group.addTask { (index, await LocalMusicSource.makeTrack(url: url, sourceTrackID: relative)) }
+                next += 1
+            }
+            while let result = await group.next() {
+                slots[result.0] = result.1
+                if next < audio.count {
+                    let index = next
+                    let url = audio[index]
+                    let relative = relatives[index]
+                    group.addTask { (index, await LocalMusicSource.makeTrack(url: url, sourceTrackID: relative)) }
+                    next += 1
+                }
+            }
+        }
+        var loaded: [Track] = []
+        loaded.reserveCapacity(audio.count)
+        for (index, slot) in slots.enumerated() {
+            guard var track = slot else { continue }
+            if let override = overrides[relatives[index]] {
                 track = override.applied(to: track)
             }
-            files[track.sourceTrackID] = url
+            files[track.sourceTrackID] = audio[index]
             loaded.append(track)
         }
         tracks = loaded
