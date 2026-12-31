@@ -6,6 +6,7 @@ import CryptoKit
 #if canImport(Combine)
 import Combine
 import Network
+import AVFoundation
 #endif
 #if os(iOS) && canImport(MediaPlayer)
 import MediaPlayer
@@ -57,6 +58,7 @@ public final class AppModel: ObservableObject {
     @Published public private(set) var currentTrack: Track? {
         didSet {
             if oldValue?.id != currentTrack?.id {
+                loadLyricsOffset()
                 updateCurrentQuality()
             }
         }
@@ -180,6 +182,7 @@ public final class AppModel: ObservableObject {
     /// 离线模式：只显示/播放本地与已下载内容。
     @Published public var offlineMode: Bool {
         didSet {
+            if oldValue && !offlineMode { Task { await autoRefreshIfNeeded() } }
             cachedShufflePool = nil
             cachedStationArtists = nil
             UserDefaults.standard.set(offlineMode, forKey: Self.offlineKey)
@@ -360,7 +363,7 @@ public final class AppModel: ObservableObject {
     /// position + offset 找行，点行 seek 到 line.time - offset。
     @Published public var lyricsTimeOffset: Double {
         didSet {
-            UserDefaults.standard.set(lyricsTimeOffset, forKey: Self.lyricsOffsetKey)
+            saveLyricsOffset()
             syncLyricsStage(seek: true)
         }
     }
@@ -477,7 +480,21 @@ public final class AppModel: ObservableObject {
     private static let offlineKey = "echonest.offlineMode"
     private static let favoriteAlbumsKey = "echonest.favoriteAlbumIDs"
     private static let favoriteArtistsKey = "echonest.favoriteArtistIDs"
-    private static let lyricsOffsetKey = "echonest.lyricsTimeOffset"
+    private static let lyricsOffsetKey = "echonest.lyricsOffsetByTrack"
+
+    private var lyricsOffsetID: String? { currentTrack.map { "\($0.sourceID)|\($0.id)" } }
+
+    private func saveLyricsOffset() {
+        guard let id = lyricsOffsetID else { return }
+        var table = UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetKey) as? [String: Double] ?? [:]
+        table[id] = abs(lyricsTimeOffset) > 0.01 ? lyricsTimeOffset : nil
+        UserDefaults.standard.set(table, forKey: Self.lyricsOffsetKey)
+    }
+
+    private func loadLyricsOffset() {
+        let table = UserDefaults.standard.dictionary(forKey: Self.lyricsOffsetKey) as? [String: Double] ?? [:]
+        lyricsTimeOffset = lyricsOffsetID.flatMap { table[$0] } ?? 0
+    }
     private static let lyricsTranslationKey = "echonest.lyricsTranslation"
 
     private let credentialStore = SubsonicCredentialStore()
@@ -649,7 +666,7 @@ public final class AppModel: ObservableObject {
         offlineMode = defaults.bool(forKey: Self.offlineKey)
         favoriteAlbumIDs = Set(defaults.stringArray(forKey: Self.favoriteAlbumsKey) ?? [])
         favoriteArtistIDs = Set(defaults.stringArray(forKey: Self.favoriteArtistsKey) ?? [])
-        lyricsTimeOffset = defaults.double(forKey: Self.lyricsOffsetKey)
+        lyricsTimeOffset = 0
         lyricsTranslationEnabled = defaults.object(
             forKey: Self.lyricsTranslationKey) as? Bool ?? true
         if let data = defaults.data(forKey: "echonest.eq"),
@@ -854,6 +871,7 @@ public final class AppModel: ObservableObject {
         guard !restoreStarted else { return }
         restoreStarted = true
         startNetworkRecovery()
+        startAudioResetRecovery()
         localTracks = await localSource.reload()
         await rebuildCoordinator()
         restoreQueueSnapshot()
@@ -1412,6 +1430,13 @@ public final class AppModel: ObservableObject {
     }
 
     /// 保存选定目录并扫描建索引（只扫选的目录）。
+    /// 添加云盘后没挑目录就关掉时，默认扫描整个云盘。
+    public func scanWholeDriveIfUnchosen(_ accountID: String) async {
+        guard let account = cloudAccounts.first(where: { $0.id == accountID }),
+              account.selectedRoots.isEmpty else { return }
+        await setCloudRoots([""], for: accountID)
+    }
+
     public func setCloudRoots(_ roots: [String], for accountID: String) async {
         guard let index = cloudAccounts.firstIndex(where: { $0.id == accountID }) else { return }
         cloudAccounts[index].selectedRoots = cloudAccounts[index].isNative
@@ -1630,6 +1655,22 @@ public final class AppModel: ObservableObject {
             : stale
         guard shouldRefresh else { return }
         await refreshLibraryCoalesced(againIfSourcesChanged: false)
+    }
+
+    private var audioResetObserver: NSObjectProtocol?
+
+    private func startAudioResetRecovery() {
+        #if os(iOS)
+        guard audioResetObserver == nil else { return }
+        audioResetObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying, let track = self.currentTrack else { return }
+                await self.playCurrent(track, startAt: self.position)
+            }
+        }
+        #endif
     }
 
     private var pathMonitor: NWPathMonitor?
@@ -2106,16 +2147,20 @@ public final class AppModel: ObservableObject {
 
     public func clearCoverCache() async {
         await coverCache.clear()
+        #if canImport(UIKit)
+        echoRowImageCache.removeAllObjects()
+        #endif
         coverCacheBytes = 0
     }
 
     public func refreshAudioCacheSize() async {
-        audioCacheBytes = await audioCache.diskUsageBytes()
+        audioCacheBytes = await audioCache.diskUsageBytes() + AudioTranscoder.cacheBytes()
     }
 
     public func clearAudioCache() async {
         await audioCache.clear()
-        audioCacheBytes = 0
+        if currentTrack == nil { AudioTranscoder.clearCache(keeping: nil) }
+        await refreshAudioCacheSize()
     }
 
     /// 封面获取统一走两级缓存：命中直接返回不请求；未命中才按来源取，
@@ -4683,6 +4728,11 @@ extension AppModel {
 
     public func createPlaylist(name: String, account: ServerAccount,
                                tracks: [Track] = []) async -> Playlist? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            errorMessage = "歌单名称不能为空"
+            return nil
+        }
         do {
             let playlist = try await Self.serverCreatePlaylist(
                 account: account, store: credentialStore,

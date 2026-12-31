@@ -135,7 +135,7 @@ public actor LocalMusicSource: MusicSource {
                     let dest = dir.appendingPathComponent(folderName)
                         .appendingPathComponent(relative)
                     do {
-                        try Self.copyCoordinated(file, to: dest)
+                        try Self.place(file, at: dest)
                         if !LyricsLoader.sidecarExtensions.contains(ext) {
                             if await Self.ensurePlayable(dest) { imported += 1 }
                             else { failures.append("\(file.lastPathComponent)：.\(ext) 格式不支持，没导入") }
@@ -156,7 +156,7 @@ public actor LocalMusicSource: MusicSource {
                 }
                 let dest = dir.appendingPathComponent(url.lastPathComponent)
                 do {
-                    try Self.copyCoordinated(url, to: dest)
+                    try Self.place(url, at: dest)
                     if !LyricsLoader.sidecarExtensions.contains(ext) {
                         if await Self.ensurePlayable(dest) { imported += 1 }
                         else { failures.append("\(url.lastPathComponent)：.\(ext) 格式不支持，没导入") }
@@ -186,6 +186,27 @@ public actor LocalMusicSource: MusicSource {
     /// 不再导入时删歌。文件损坏的点开会报人话。
     private static func ensurePlayable(_ dest: URL) async -> Bool {
         audioExtensions.contains(dest.pathExtension.lowercased())
+    }
+
+    /// 同名且内容相同的音频不重复导入；同名但内容不同则编号保存，不覆盖原文件。
+    /// 歌词等附属文件照常覆盖更新。
+    private static func place(_ source: URL, at dest: URL) throws {
+        let ext = dest.pathExtension.lowercased()
+        guard audioExtensions.contains(ext) else { return try copyCoordinated(source, to: dest) }
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+        defer { try? files.removeItem(at: temp) }
+        try copyCoordinated(source, to: temp)
+        let stem = dest.deletingPathExtension().lastPathComponent
+        var candidate = dest
+        var number = 2
+        while files.fileExists(atPath: candidate.path) {
+            if files.contentsEqual(atPath: temp.path, andPath: candidate.path) { return }
+            candidate = dest.deletingLastPathComponent().appendingPathComponent("\(stem) \(number).\(dest.pathExtension)")
+            number += 1
+        }
+        try files.createDirectory(at: candidate.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.moveItem(at: temp, to: candidate)
     }
 
     /// iCloud 文件先协调下载再复制，直接 copyItem 会因未下载失败。
@@ -224,6 +245,8 @@ public actor LocalMusicSource: MusicSource {
         if dest.pathExtension.isEmpty { dest = dest.appendingPathExtension("mp3") }
         var counter = 2
         while FileManager.default.fileExists(atPath: dest.path) {
+            // 同一首歌重复下载时沿用已有文件。
+            if (try? Data(contentsOf: dest, options: .mappedIfSafe)) == data { return await reload() }
             let stem = (base as NSString).deletingPathExtension
             let ext = dest.pathExtension
             dest = dir.appendingPathComponent("\(stem) \(counter).\(ext)")

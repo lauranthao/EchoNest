@@ -980,7 +980,7 @@ extension View {
 /// 列表封面缩略图的内存缓存：按像素占用限额（约 32MB）、LRU 淘汰。
 /// 键优先用远程封面 URL（同一张图换行、换列表都能命中），
 /// 没有 URL 才退回歌曲身份串（见 EchoCoverCacheKey）。
-private let echoRowImageCache = EchoMemoryCache<String, UIImage>(
+let echoRowImageCache = EchoMemoryCache<String, UIImage>(
     limitCost: 32 * 1024 * 1024)
 
 /// 列表封面的内存缓存键（纯逻辑在 EchoCoverCacheKey，Linux 有单测）。
@@ -7665,6 +7665,9 @@ struct AddCloudView: View {
             .sheet(item: $createdAccount) { account in
                 CloudDirectoryPickerView(model: model, account: account) {
                     dismiss()
+                }
+                .onDisappear {
+                    Task { await model.scanWholeDriveIfUnchosen(account.id) }
                 }
             }
             #if canImport(WebKit)
