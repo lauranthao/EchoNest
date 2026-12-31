@@ -2148,7 +2148,7 @@ public final class AppModel: ObservableObject {
     public func clearCoverCache() async {
         await coverCache.clear()
         #if canImport(UIKit)
-        echoRowImageCache.removeAllObjects()
+        echoRowImageCache.removeAll()
         #endif
         coverCacheBytes = 0
     }
