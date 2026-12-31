@@ -2119,6 +2119,13 @@ public final class AppModel: ObservableObject {
         catch { reportError(error); return [] }
     }
 
+    /// 读取歌单曲目；读取失败返回 nil，空歌单返回空数组。
+    public func loadPlaylistTracks(_ playlist: Playlist) async -> [Track]? {
+        guard let source = serverSource(forSourceID: playlist.sourceID) else { return nil }
+        do { return try await source.playlistTracks(playlist) }
+        catch { reportError(error); return nil }
+    }
+
     public func playlistTracks(_ playlist: Playlist) async -> [Track] {
         guard let source = serverSource(forSourceID: playlist.sourceID) else { return [] }
         do { return try await source.playlistTracks(playlist) }

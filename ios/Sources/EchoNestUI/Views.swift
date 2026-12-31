@@ -5468,6 +5468,7 @@ struct PlaylistDetailView: View {
     @State private var loading = true
     @State private var loadFailed = false
     @State private var sort: PlaylistSort = .original
+    @State private var removing = false
     @State private var editing = false
     @State private var renaming = false
     @State private var newName = ""
@@ -5815,10 +5816,18 @@ struct PlaylistDetailView: View {
     }
 
     private func remove(track: Track) async {
-        guard let originalIndex = tracks.firstIndex(where: { $0.id == track.id })
+        // 页面里的顺序可能是本地拖动过的，序号必须以服务器当前顺序为准。
+        guard !removing else { return }
+        removing = true
+        defer { removing = false }
+        guard let remote = await model.loadPlaylistTracks(current),
+              let serverIndex = remote.firstIndex(where: { $0.id == track.id })
         else { return }
-        if await model.removeFromPlaylist(current, at: originalIndex) {
-            tracks.removeAll { $0.id == track.id }
+        if await model.removeFromPlaylist(current, at: serverIndex) {
+            // 同一首歌在歌单里可能有多份，只去掉一份。
+            if let local = tracks.firstIndex(where: { $0.id == track.id }) {
+                tracks.remove(at: local)
+            }
             if coverData == nil { coverData = await model.coverData(for: current) }
         }
     }
@@ -5830,9 +5839,10 @@ struct PlaylistDetailView: View {
             return
         }
         loading = true
-        let newTracks = await model.playlistTracks(playlist)
-        let failed = newTracks.isEmpty && model.errorMessage != nil
-        if !(failed && !tracks.isEmpty) { tracks = newTracks }
+        let newTracks = await model.loadPlaylistTracks(playlist)
+        // 只看本次请求的结果，别处留下的错误提示不影响这里。
+        let failed = newTracks == nil
+        if let newTracks { tracks = newTracks }
         loadFailed = failed
         if !failed { lastLoadedAt = Date() }
         loading = false
