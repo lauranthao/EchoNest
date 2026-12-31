@@ -524,6 +524,7 @@ struct OnboardingView: View {
     @State private var importing = false
     @State private var page = 0
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private struct Page {
         let icon: String
@@ -567,71 +568,34 @@ struct OnboardingView: View {
         pages[min(page, pages.count - 1)].colors
     }
 
+    /// 介绍页 + 最后的「开始使用」页。
+    private var pageTotal: Int { pages.count + 1 }
+    private var onStartPage: Bool { page >= pages.count }
+
     var body: some View {
-        ZStack {
-            EchoPageBackdrop()
-            // 每页不同渐变光晕，翻页时平滑过渡。
-            RadialGradient(colors: [currentColors[0].opacity(scheme == .dark ? 0.42 : 0.30),
-                                    .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 420)
-                .ignoresSafeArea()
-            RadialGradient(colors: [currentColors[1].opacity(scheme == .dark ? 0.36 : 0.24),
-                                    .clear],
-                           center: .bottomTrailing, startRadius: 0, endRadius: 460)
-                .ignoresSafeArea()
-            VStack(spacing: 14) {
-                HStack {
-                    Spacer()
-                    if page < pages.count {
-                        Button("跳过") { finish() }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay { Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.6) }
-                    }
-                }
-                .padding(.horizontal, 24)
-                TabView(selection: $page) {
-                    ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
-                        pageView(item, index: index).tag(index)
-                    }
-                    startPage.tag(pages.count)
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                progressBar
-                if page < pages.count {
-                    Button {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            page += 1
+        GeometryReader { geo in
+            // iPad 横屏 / 大屏：左视觉右文案的双栏；手机竖屏单栏居中。
+            let wide = geo.size.width >= 700
+                && geo.size.width > geo.size.height
+            ZStack {
+                backdrop
+                VStack(spacing: 0) {
+                    header
+                    TabView(selection: $page) {
+                        ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
+                            pageView(item, index: index, wide: wide).tag(index)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(page == pages.count - 1 ? "开始设置" : "下一页")
-                            Image(systemName: "arrow.right")
-                                .font(.subheadline.weight(.bold))
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(
-                            LinearGradient(colors: currentColors,
-                                           startPoint: .leading, endPoint: .trailing),
-                            in: Capsule())
-                        .shadow(color: currentColors[0].opacity(0.45), radius: 14, y: 6)
+                        startPage(wide: wide).tag(pages.count)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 32)
-                    .padding(.bottom, 20)
-                } else {
-                    Color.clear.frame(height: 72)
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    footer
                 }
+                .frame(maxWidth: wide ? 1120 : 520)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: 480)
-            .frame(maxWidth: .infinity)
-            .animation(.easeInOut(duration: 0.45), value: page)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: page)
         .localImportPicker(isPresented: $importing) { urls in
             Task {
                 model.onboardingDone = true
@@ -642,136 +606,257 @@ struct OnboardingView: View {
         }
     }
 
-    /// 页码进度条：当前页拉长成胶囊，其余小圆点。
-    private var progressBar: some View {
-        HStack(spacing: 7) {
-            ForEach(0...pages.count, id: \.self) { index in
-                Capsule()
-                    .fill(index == page
-                          ? AnyShapeStyle(LinearGradient(colors: currentColors,
-                                                         startPoint: .leading,
-                                                         endPoint: .trailing))
-                          : AnyShapeStyle(Color.primary.opacity(0.18)))
-                    .frame(width: index == page ? 26 : 8, height: 8)
+    /// 静态柔光背景：不做定时动画，翻页只对颜色做过渡。
+    private var backdrop: some View {
+        ZStack {
+            EchoPageBackdrop()
+            RadialGradient(colors: [currentColors[0].opacity(scheme == .dark ? 0.40 : 0.26),
+                                    .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 520)
+                .ignoresSafeArea()
+            RadialGradient(colors: [currentColors[1].opacity(scheme == .dark ? 0.34 : 0.22),
+                                    .clear],
+                           center: .bottomTrailing, startRadius: 0, endRadius: 560)
+                .ignoresSafeArea()
+        }
+    }
+
+    /// 顶栏：左侧品牌字标，右侧跳过（最后一页让位，不出双份出口）。
+    private var header: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                AppLogoView(size: 26)
+                Text("ECHONEST")
+                    .font(.caption.weight(.bold))
+                    .tracking(2.4)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("EchoNest")
+            Spacer()
+            if !onStartPage {
+                Button("跳过") { finish() }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 36)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(
+                            .white.opacity(scheme == .dark ? 0.22 : 0.40),
+                            lineWidth: 0.6)
+                    }
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: page)
+        .padding(.horizontal, 24)
+        .padding(.top, 12)
+        .frame(minHeight: 56)
+    }
+
+    /// 底部：页码指示 + 主按钮（最后一页按钮在内容里，这里只留页码）。
+    private var footer: some View {
+        VStack(spacing: 18) {
+            pageIndicator
+            if !onStartPage {
+                Button {
+                    withAnimation(reduceMotion ? nil
+                                  : .spring(response: 0.45, dampingFraction: 0.85)) {
+                        page += 1
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(page == pages.count - 1 ? "开始设置" : "下一页")
+                        Image(systemName: "arrow.right")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .background(
+                        LinearGradient(colors: currentColors,
+                                       startPoint: .leading, endPoint: .trailing),
+                        in: Capsule())
+                    .shadow(color: currentColors[0].opacity(0.38), radius: 16, y: 8)
+                }
+                .buttonStyle(EchoCardPressStyle())
+                .padding(.horizontal, 28)
+                .frame(maxWidth: 460)
+                .padding(.bottom, 22)
+            } else {
+                Color.clear.frame(height: 22)
+            }
+        }
+    }
+
+    /// 页码：当前页拉长成胶囊，其余小圆点，右侧跟等宽数字页码。
+    private var pageIndicator: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 7) {
+                ForEach(0..<pageTotal, id: \.self) { index in
+                    Capsule()
+                        .fill(index == page
+                              ? AnyShapeStyle(LinearGradient(colors: currentColors,
+                                                             startPoint: .leading,
+                                                             endPoint: .trailing))
+                              : AnyShapeStyle(Color.primary.opacity(0.16)))
+                        .frame(width: index == page ? 24 : 7, height: 7)
+                }
+            }
+            Text("\(page + 1) / \(pageTotal)")
+                .font(.caption2.monospacedDigit().weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .animation(reduceMotion ? nil
+                   : .spring(response: 0.4, dampingFraction: 0.8), value: page)
         .accessibilityHidden(true)
     }
 
-    private func pageView(_ item: Page, index: Int) -> some View {
+    /// 页内容容器：宽屏左右双栏、窄屏垂直单栏，统一居中限宽。
+    private func pageBody<Content: View>(wide: Bool,
+                                         @ViewBuilder content: () -> Content) -> some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 22) {
-                Spacer(minLength: 12)
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: item.colors,
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
-                        .frame(width: 168, height: 168)
-                        .blur(radius: 34)
-                        .opacity(0.55)
-                    RoundedRectangle(cornerRadius: 40, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 148, height: 148)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 40, style: .continuous)
-                                .strokeBorder(
-                                    LinearGradient(colors: [.white.opacity(0.55),
-                                                            .white.opacity(0.10)],
-                                                   startPoint: .top, endPoint: .bottom),
-                                    lineWidth: 1)
-                        }
-                        .shadow(color: item.colors[0].opacity(0.35), radius: 24, y: 12)
-                    if index == 0 {
-                        AppLogoView(size: 96)
-                            .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
-                    } else {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 60, weight: .semibold))
-                            .foregroundStyle(
-                                LinearGradient(colors: item.colors,
-                                               startPoint: .topLeading,
-                                               endPoint: .bottomTrailing))
-                    }
+            Group {
+                if wide {
+                    HStack(alignment: .center, spacing: 56) { content() }
+                        .padding(.horizontal, 48)
+                        .padding(.vertical, 16)
+                } else {
+                    VStack(spacing: 26) { content() }
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 16)
                 }
-                .accessibilityHidden(true)
-                VStack(spacing: 10) {
-                    Text(LocalizedStringKey(item.title))
-                        .font(.system(size: 30, weight: .bold))
-                        .multilineTextAlignment(.center)
-                    Text(LocalizedStringKey(item.text))
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, 32)
-                VStack(spacing: 0) {
-                    ForEach(Array(item.points.enumerated()), id: \.offset) { pointIndex, point in
-                        HStack(spacing: 12) {
-                            Image(systemName: point.icon)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background(
-                                    LinearGradient(colors: item.colors,
-                                                   startPoint: .topLeading,
-                                                   endPoint: .bottomTrailing),
-                                    in: RoundedRectangle(cornerRadius: 10,
-                                                         style: .continuous))
-                            Text(LocalizedStringKey(point.text))
-                                .font(.subheadline.weight(.medium))
-                                .multilineTextAlignment(.leading)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        if pointIndex < item.points.count - 1 {
-                            Divider().padding(.leading, 62)
-                        }
-                    }
-                }
-                .background(.ultraThinMaterial,
-                            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .strokeBorder(.white.opacity(scheme == .dark ? 0.14 : 0.45),
-                                      lineWidth: 0.7)
-                }
-                .padding(.horizontal, 28)
-                Spacer(minLength: 12)
             }
             .frame(maxWidth: .infinity)
         }
     }
 
-    private var startPage: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(spacing: 22) {
-                Spacer(minLength: 12)
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: currentColors,
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
-                        .frame(width: 168, height: 168)
-                        .blur(radius: 34)
-                        .opacity(0.55)
-                    AppLogoView(size: 108)
-                        .shadow(color: EchoTheme.shadow(scheme), radius: 18, y: 10)
+    /// 视觉徽章：柔光 + 超薄玻璃 + 顶部高光描边，静态绘制。
+    private func hero(item: Page?, index: Int, large: Bool) -> some View {
+        let side: CGFloat = large ? 216 : 132
+        let colors = item?.colors ?? currentColors
+        return ZStack {
+            Circle()
+                .fill(LinearGradient(colors: colors,
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+                .frame(width: side * 1.16, height: side * 1.16)
+                .blur(radius: large ? 40 : 28)
+                .opacity(scheme == .dark ? 0.55 : 0.38)
+            RoundedRectangle(cornerRadius: side * 0.30, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .frame(width: side, height: side)
+                .overlay {
+                    RoundedRectangle(cornerRadius: side * 0.30, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(colors: [.white.opacity(0.60),
+                                                    .white.opacity(0.08)],
+                                           startPoint: .top, endPoint: .bottom),
+                            lineWidth: 1)
                 }
-                .accessibilityHidden(true)
-                VStack(spacing: 10) {
+                .shadow(color: colors[0].opacity(0.30), radius: 26, y: 14)
+            if let item, index > 0 {
+                Image(systemName: item.icon)
+                    .font(.system(size: side * 0.40, weight: .semibold))
+                    .foregroundStyle(
+                        LinearGradient(colors: colors,
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing))
+            } else {
+                AppLogoView(size: side * 0.66)
+                    .shadow(color: EchoTheme.shadow(scheme), radius: 16, y: 8)
+            }
+        }
+        // 固定外框：光晕只负责氛围，不参与布局、不推挤文案。
+        .frame(width: side * 1.2, height: side * 1.2)
+        .accessibilityHidden(true)
+    }
+
+    /// 标题与正文：宽屏左对齐、窄屏居中，字号随栏宽放大。
+    private func pageCopy(title: String, text: String, wide: Bool) -> some View {
+        VStack(alignment: wide ? .leading : .center, spacing: 14) {
+            Text(LocalizedStringKey(title))
+                .font(.system(size: wide ? 38 : 30,
+                              weight: .bold, design: .rounded))
+                .multilineTextAlignment(wide ? .leading : .center)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(LocalizedStringKey(text))
+                .font(wide ? .body : .subheadline)
+                .lineSpacing(4)
+                .multilineTextAlignment(wide ? .leading : .center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity,
+               alignment: wide ? .leading : .center)
+    }
+
+    /// 特性卡：渐变图标 + 文案，发丝分隔线，圆角与描边统一。
+    private func featureList(_ item: Page) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(item.points.enumerated()), id: \.offset) { pointIndex, point in
+                HStack(spacing: 14) {
+                    Image(systemName: point.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(
+                            LinearGradient(colors: item.colors,
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 11,
+                                                 style: .continuous))
+                    Text(LocalizedStringKey(point.text))
+                        .font(.subheadline.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                if pointIndex < item.points.count - 1 {
+                    Divider().padding(.leading, 68)
+                }
+            }
+        }
+        .frame(maxWidth: 520)
+        .background(.ultraThinMaterial,
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(.white.opacity(scheme == .dark ? 0.14 : 0.45),
+                              lineWidth: 0.7)
+        }
+    }
+
+    private func pageView(_ item: Page, index: Int, wide: Bool) -> some View {
+        pageBody(wide: wide) {
+            hero(item: item, index: index, large: wide)
+            VStack(alignment: wide ? .leading : .center, spacing: 24) {
+                pageCopy(title: item.title, text: item.text, wide: wide)
+                featureList(item)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func startPage(wide: Bool) -> some View {
+        pageBody(wide: wide) {
+            hero(item: nil, index: 0, large: wide)
+            VStack(alignment: wide ? .leading : .center, spacing: 24) {
+                VStack(alignment: wide ? .leading : .center, spacing: 14) {
                     Text("开始使用")
-                        .font(.system(size: 30, weight: .bold))
+                        .font(.system(size: wide ? 38 : 30,
+                                      weight: .bold, design: .rounded))
+                        .multilineTextAlignment(wide ? .leading : .center)
                     Text("先连接你的音乐服务器，或者导入本地歌曲；也可以先逛逛，之后在设置里添加。")
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
+                        .font(wide ? .body : .subheadline)
+                        .lineSpacing(4)
+                        .multilineTextAlignment(wide ? .leading : .center)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 36)
                 }
+                .frame(maxWidth: .infinity,
+                       alignment: wide ? .leading : .center)
                 VStack(spacing: 12) {
                     Button {
                         model.onboardingDone = true
@@ -783,33 +868,34 @@ struct OnboardingView: View {
                         Label("连接音乐服务器", systemImage: "server.rack")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .frame(maxWidth: .infinity, minHeight: 54)
                             .background(
                                 LinearGradient(colors: currentColors,
                                                startPoint: .leading, endPoint: .trailing),
                                 in: Capsule())
-                            .shadow(color: currentColors[0].opacity(0.45), radius: 14, y: 6)
+                            .shadow(color: currentColors[0].opacity(0.38), radius: 16, y: 8)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EchoCardPressStyle())
                     Button {
                         importing = true
                     } label: {
                         Label("导入本地歌曲或文件夹", systemImage: "folder")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .frame(maxWidth: .infinity, minHeight: 54)
                             .background(.ultraThinMaterial, in: Capsule())
                             .overlay {
-                                Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 0.7)
+                                Capsule().strokeBorder(
+                                    .white.opacity(scheme == .dark ? 0.26 : 0.45),
+                                    lineWidth: 0.7)
                             }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EchoCardPressStyle())
                     Button("先逛逛") { finish() }
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 32)
-                Spacer(minLength: 12)
+                .frame(maxWidth: 420)
             }
             .frame(maxWidth: .infinity)
         }

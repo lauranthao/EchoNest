@@ -339,6 +339,10 @@ struct EchoStyleBackdrop: View {
                                  .clear],
                         startPoint: .leading, endPoint: .trailing))
                     .frame(height: 1)
+                    // 只定高度时 ZStack 默认居中，细线会跑到屏幕正中；
+                    // 显式贴顶，才是设计里的顶部高光。
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .top)
 
             case .immersive:
                 RadialGradient(
@@ -483,13 +487,16 @@ struct EchoPlayerStylePreview: View {
             }
             .frame(width: 46, height: 46)
         } else {
+            // 圆角与外层裁切用同一个值：之前 classic 传 9 却按 14 裁，
+            // 预览里的封面圆角和实际样式对不上。
+            let radius: CGFloat = style == .immersive ? 18
+                : (style == .minimal ? 14 : 9)
             CoverView(model: model, track: model.currentTrack,
-                      cornerRadius: style == .immersive ? 18
-                          : (style == .minimal ? 14 : 9))
+                      cornerRadius: radius)
                 .frame(width: style == .immersive ? 36 : 46,
                        height: style == .immersive ? 36 : 46)
-                .clipShape(RoundedRectangle(
-                    cornerRadius: style == .immersive ? 18 : 14))
+                .clipShape(RoundedRectangle(cornerRadius: radius,
+                                            style: .continuous))
         }
     }
 }
@@ -572,6 +579,9 @@ enum EchoCrashLog {
             // 日志封顶约 512KB，超了截断重写，避免无限长。
             if (try? handle.offset()) ?? 0 > 512_000 {
                 try? handle.truncate(atOffset: 0)
+                // 截断后必须把写指针拨回开头：否则仍按旧偏移写入，
+                // 文件前段会留下一段 NUL 空洞，日志越读越乱。
+                try? handle.seek(toOffset: 0)
             }
             try? handle.write(contentsOf: Data(line.utf8))
         } else {
