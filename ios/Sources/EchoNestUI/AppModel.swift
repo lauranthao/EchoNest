@@ -5,6 +5,7 @@ import CryptoKit
 #endif
 #if canImport(Combine)
 import Combine
+import Network
 #endif
 #if os(iOS) && canImport(MediaPlayer)
 import MediaPlayer
@@ -852,6 +853,7 @@ public final class AppModel: ObservableObject {
         // 幂等闸门：重复调用不重复恢复/不重复拼索引。
         guard !restoreStarted else { return }
         restoreStarted = true
+        startNetworkRecovery()
         localTracks = await localSource.reload()
         await rebuildCoordinator()
         restoreQueueSnapshot()
@@ -1628,6 +1630,31 @@ public final class AppModel: ObservableObject {
             : stale
         guard shouldRefresh else { return }
         await refreshLibraryCoalesced(againIfSourcesChanged: false)
+    }
+
+    private var pathMonitor: NWPathMonitor?
+    private var networkWasDown = false
+
+    /// 断网恢复后立刻重连缺失的来源并刷新曲库，不必重启或手动下拉。
+    private func startNetworkRecovery() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                if !online {
+                    self.networkWasDown = true
+                } else if self.networkWasDown {
+                    self.networkWasDown = false
+                    self.lastSourceRestoreAttemptAt = nil
+                    self.lastLibraryAttemptAt = nil
+                    await self.autoRefreshIfNeeded()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "echonest.network"))
+        pathMonitor = monitor
     }
 
     /// 启动时凭证没读到/授权状态变化导致来源缺失时，冷却后重试恢复，
@@ -3989,6 +4016,9 @@ public final class AppModel: ObservableObject {
 
     nonisolated static func humanError(_ error: Error) -> String {
         if isCancellation(error) { return "" }
+        if let subscription = error as? AppleMusicSubscriptionRequired {
+            return subscription.errorDescription ?? ""
+        }
         switch error {
         case MusicSourceError.unauthorized: return "账号或密码不对，或登录态已失效，重新填 token / Cookie"
         case MusicSourceError.forbidden: return "没有权限访问（403），检查账号权限或目录共享设置"

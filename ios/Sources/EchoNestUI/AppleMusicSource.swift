@@ -719,6 +719,12 @@ public actor AppleMusicSource: ServerMusicSource {
     public func playSong(sourceTrackID: String, startAt: Double) async throws {
         #if canImport(MusicKit) && os(iOS)
         let (origin, raw) = Self.splitID(sourceTrackID)
+        // 没订阅时系统播放器只会静默失败，这里先给出明确原因。查询失败则照常尝试。
+        if origin == "catalog",
+           let subscription = try? await MusicSubscription.current,
+           !subscription.canPlayCatalogContent {
+            throw AppleMusicSubscriptionRequired()
+        }
         if origin == "catalog", songsByID[sourceTrackID] == nil {
             #if canImport(MediaPlayer)
             Self.usingMediaPlayer = true
@@ -1308,5 +1314,12 @@ actor AppleCatalogService {
         while text.count % 4 != 0 { text += "=" }
         guard let data = Data(base64Encoded: text) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+}
+
+/// Apple Music 曲库歌曲需要订阅。
+struct AppleMusicSubscriptionRequired: LocalizedError {
+    var errorDescription: String? {
+        "当前账号没有可播放曲库歌曲的 Apple Music 订阅。资料库里已购买或已下载的歌曲仍可播放。"
     }
 }

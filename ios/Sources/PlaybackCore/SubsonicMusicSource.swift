@@ -190,7 +190,7 @@ public actor SubsonicMusicSource: ServerMusicSource {
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.echoData(for: request)
             guard let http = response as? HTTPURLResponse else { throw MusicSourceError.malformedResponse }
             guard (200..<300).contains(http.statusCode) else {
                 throw MusicSourceError.forHTTPStatus(http.statusCode)

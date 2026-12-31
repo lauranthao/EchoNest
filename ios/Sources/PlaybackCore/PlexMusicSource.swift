@@ -78,7 +78,7 @@ public actor PlexMusicSource: ServerMusicSource {
     /// 发请求：非 2xx 抛分类错误，取消透传，其余网络错归 serverUnavailable。
     private func send(_ request: URLRequest) async throws -> Data {
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.echoData(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw MusicSourceError.malformedResponse
             }

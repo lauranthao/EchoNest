@@ -302,7 +302,12 @@ public func downloadToFile(_ request: URLRequest, to destination: URL,
     let tempURL: URL
     let response: URLResponse
     do {
-        (tempURL, response) = try await session.download(for: request)
+        do {
+            (tempURL, response) = try await session.download(for: request)
+        } catch where EchoRetry.isTransient(error) && (request.httpMethod ?? "GET") == "GET" {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            (tempURL, response) = try await session.download(for: request)
+        }
     } catch is CancellationError {
         throw CancellationError()
     } catch let error as URLError where error.code == .cancelled {

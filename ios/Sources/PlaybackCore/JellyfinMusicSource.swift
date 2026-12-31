@@ -116,7 +116,7 @@ public actor JellyfinMusicSource: ServerMusicSource {
             req.setValue(token, forHTTPHeaderField: "X-Emby-Token")
         }
         do {
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await session.echoData(for: req)
             guard let http = response as? HTTPURLResponse else {
                 throw MusicSourceError.malformedResponse
             }

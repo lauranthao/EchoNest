@@ -46,7 +46,7 @@ enum ServerJSON {
     static func send(_ request: URLRequest,
                      session: URLSession) async throws -> Data {
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.echoData(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw MusicSourceError.malformedResponse
             }

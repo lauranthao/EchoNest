@@ -359,7 +359,7 @@ public actor WebDAVMusicSource: CloudMusicSource {
                 let data: Data
                 let response: URLResponse
                 do {
-                    (data, response) = try await session.data(for: req)
+                    (data, response) = try await session.echoData(for: req)
                 } catch let error as URLError where error.code == .cancelled {
                     // URLSession 把任务取消包成 URLError(.cancelled)，
                     // 统一成 CancellationError，上层才不会把它当网络失败弹错。
