@@ -2286,6 +2286,7 @@ struct DiscoverView: View {
         let stations = model.offlineMode ? [] : stationArtists
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: EchoSpace.xxxl) {
+                if !model.offlineMode { EchoDiscoverCarousel(model: model) }
                 if !pool.isEmpty {
                     smartShuffleCard(layout, pool: pool)
                 }
@@ -2564,6 +2565,7 @@ struct LibraryView: View {
                         }
                         .frame(width: 320, alignment: .leading)
                         VStack(alignment: .leading, spacing: EchoSpace.xxl) {
+                            EchoLibraryBanner(model: model)
                             if !pinnedItems.isEmpty { pinnedSection(layout) }
                             EchoLibraryBrowser(model: model)
                             if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
@@ -2573,6 +2575,7 @@ struct LibraryView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: EchoSpace.xxl) {
+                        EchoLibraryBanner(model: model)
                         EchoLibraryShortcuts(model: model)
                         if !pinnedItems.isEmpty { pinnedSection(layout) }
                         EchoLibraryBrowser(model: model)
@@ -3935,6 +3938,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
             }
             .padding(.top, actionsTopPadding)
         }
+        .modifier(EchoHeroPanel(cover: cover))
         .frame(maxWidth: .infinity)
         .padding(.top, topPadding)
         .animation(.easeInOut(duration: 0.35), value: isLoading)
@@ -6751,6 +6755,8 @@ struct SettingsView: View {
             .background(LinearGradient(colors: [EchoTheme.accent, .indigo],
                                        startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            EchoStatTiles(values: [("歌曲", model.allSongs.count), ("专辑", model.allAlbums.count),
+                                   ("歌手", model.allArtists.count)])
             card {
                 Toggle(isOn: $model.offlineMode) {
                     VStack(alignment: .leading, spacing: 2) {

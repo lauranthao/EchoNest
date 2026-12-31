@@ -85,12 +85,13 @@ struct EchoColorCard: View {
                 Text(detail).font(.footnote.weight(.medium)).opacity(0.85)
             }
             Spacer(minLength: 12)
-            Image(systemName: icon).font(.system(size: 34, weight: .semibold)).opacity(0.55)
+            Image(systemName: icon).font(.system(size: 52, weight: .semibold)).opacity(0.45)
+                .rotationEffect(.degrees(14))
                 .accessibilityHidden(true)
         }
         .foregroundStyle(.white)
         .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 88)
+        .frame(maxWidth: .infinity, minHeight: 116)
         .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }

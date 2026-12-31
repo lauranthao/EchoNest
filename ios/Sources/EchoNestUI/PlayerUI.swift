@@ -1981,7 +1981,7 @@ public struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title)
                         .modifier(EchoSongChange(id: track.id))
-                        .font(.headline).foregroundStyle(.white)
+                        .font(.title2.bold()).foregroundStyle(.white)
                         .lineLimit(1)
                     Button {
                         Task {
@@ -2638,7 +2638,7 @@ public struct PlayerView: View {
         AnyView(VStack(alignment: .leading, spacing: 2) {
             Text(track.title)
                 .modifier(EchoSongChange(id: track.id))
-                .font(.title3.weight(.semibold))
+                .font(.title2.bold())
                 .foregroundStyle(.white)
                 .lineLimit(1)
             Button {
