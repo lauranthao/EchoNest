@@ -448,9 +448,11 @@ public struct RootView: View {
     private func destinationView(_ destination: EchoDestination) -> some View {
         switch destination {
         case .album(let album): AlbumDetailView(model: model, album: album)
+                .background { EchoDetailBackdrop { AlbumCoverView(model: model, album: album) } }
                 .modifier(EchoZoom(id: album.id, isSource: false))
         case .artist(let artist): ArtistDetailView(model: model, artist: artist)
         case .playlist(let playlist): PlaylistDetailView(model: model, playlist: playlist)
+                .background { EchoDetailBackdrop { PlaylistCoverView(model: model, playlist: playlist) } }
                 .modifier(EchoZoom(id: playlist.id, isSource: false))
         case .playlists: PlaylistsListView(model: model)
         case .albums: AlbumsListView(model: model, albums: model.allAlbums, title: "专辑")
@@ -3935,17 +3937,6 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                 }
                 .frame(width: coverSize, height: coverSize)
                 .shadow(color: EchoTheme.coverShadow(scheme), radius: 28, y: 16)
-                .background {
-                    if !isLoading {
-                        cover()
-                            .frame(width: coverSize, height: coverSize)
-                            .scaleEffect(2.1)
-                            .blur(radius: 70)
-                            .opacity(scheme == .dark ? 0.55 : 0.30)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
                 .modifier(EchoHeroParallax())
                 .accessibilityHidden(true)
 
@@ -4024,7 +4015,6 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
             }
             .padding(.top, actionsTopPadding)
         }
-        .modifier(EchoHeroPanel(cover: cover))
         .frame(maxWidth: .infinity)
         .padding(.top, topPadding)
         .animation(.easeInOut(duration: 0.35), value: isLoading)

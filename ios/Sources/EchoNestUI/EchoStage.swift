@@ -90,27 +90,29 @@ struct EchoLibraryBanner: View {
     }
 }
 
-/// 详情页头图面板：封面铺满模糊背景，内容固定用深色外观保证白字可读。
-struct EchoHeroPanel<Cover: View>: ViewModifier {
-    let cover: () -> Cover
+/// 详情页整页取色背景：封面颜色铺满整个页面，向下过渡到页面底色。
+struct EchoDetailBackdrop<Cover: View>: View {
+    @ViewBuilder let cover: () -> Cover
+    @Environment(\.colorScheme) private var scheme
 
-    func body(content: Content) -> some View {
-        content
-            .environment(\.colorScheme, .dark)
-            .padding(.bottom, 18)
-            .frame(maxWidth: .infinity)
-            .background {
-                ZStack {
-                    Color(white: 0.16)
-                    cover().scaledToFill().blur(radius: 55, opaque: true)
-                    LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.72)],
-                                   startPoint: .top, endPoint: .bottom)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+    var body: some View {
+        GeometryReader { geo in
+            let side = max(geo.size.width, geo.size.height)
+            ZStack {
+                EchoTheme.pageBase
+                cover()
+                    .frame(width: side, height: side)
+                    .blur(radius: 80, opaque: true)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                LinearGradient(colors: [EchoTheme.pageBase.opacity(scheme == .dark ? 0.30 : 0.45),
+                                        EchoTheme.pageBase.opacity(scheme == .dark ? 0.68 : 0.80)],
+                               startPoint: .top, endPoint: .bottom)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .padding(.horizontal, 10)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
