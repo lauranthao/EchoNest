@@ -530,6 +530,21 @@ public enum AudioTranscoder {
         #endif
     }
 
+    public static func cacheBytes() -> Int64 {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    }
+
+    /// 删除转码缓存；正在播放的文件保留到下次清理。
+    public static func clearCache(keeping active: URL?) {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent != active?.lastPathComponent {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     /// 转码缓存上限 1GB，按修改时间从旧删。
     private static func trimCache() {
         let dir = cacheDirectory
