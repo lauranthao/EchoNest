@@ -30,9 +30,9 @@ struct EchoLibraryShortcuts: View {
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 64)
+            .frame(minHeight: 56)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 52) }
         }
         .buttonStyle(EchoRowPressStyle())
     }
@@ -98,7 +98,7 @@ struct EchoLibraryBrowser: View {
                         TrackRow(model: model, track: track, isCurrent: track.id == model.currentTrack?.id) {
                             Task { await model.play(track, in: songs) }
                         }
-                        Divider().padding(.leading, 60)
+                        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 60)
                     }
                 }
                 more(.songs, songs.count)

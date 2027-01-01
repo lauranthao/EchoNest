@@ -2663,7 +2663,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("置顶").font(.echoShelfTitle)
             VStack(spacing: 0) {
-                Divider()
+                Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
                 ForEach(pinnedItems) { item in
                     pinnedRow(item)
                         .scaleEffect(dropTargetID == item.id ? 1.02 : 1)
@@ -2720,8 +2720,8 @@ struct LibraryView: View {
                                          @ViewBuilder cover: () -> Cover) -> some View {
         HStack(spacing: 14) {
             cover()
-                .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(.medium)).lineLimit(1)
                     .foregroundStyle(.primary)
@@ -2731,16 +2731,16 @@ struct LibraryView: View {
             Image(systemName: "chevron.right")
                 .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
         }
-        .frame(minHeight: 72)
+        .frame(minHeight: 56)
         .contentShape(Rectangle())
-        .overlay(alignment: .bottom) { Divider().padding(.leading, 70) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 58) }
     }
 
     private func recentlyAddedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("最近添加").font(.title2.bold())
             VStack(spacing: 0) {
-                Divider()
+                Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
                 ForEach(Array(model.albums.prefix(24))) { album in
                     NavigationLink(value: EchoDestination.album(album)) {
                         libraryRow(title: album.title, subtitle: album.artist) {
@@ -2787,9 +2787,9 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 64)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2807,9 +2807,9 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 64)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2826,9 +2826,9 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 64)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
+                        .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2854,13 +2854,13 @@ struct LibraryView: View {
                 .accessibilityLabel("导入本地歌曲")
             }
             VStack(spacing: 0) {
-                Divider()
+                Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5)
                 ForEach(Array(model.localTracks.prefix(10))) { track in
                     TrackRow(model: model, track: track,
                              isCurrent: track.id == model.currentTrack?.id) {
                         Task { await model.play(track, in: model.localTracks) }
                     }
-                    .overlay(alignment: .bottom) { Divider().padding(.leading, 60) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5).padding(.leading, 60) }
                 }
             }
         }
