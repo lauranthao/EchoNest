@@ -129,7 +129,8 @@ struct EchoBrowseTile<Art: View>: View {
     @ViewBuilder let art: () -> Art
 
     var body: some View {
-        color.gradient
+        Rectangle()
+            .fill(color.gradient)
             .frame(height: 108)
             .overlay(alignment: .bottomTrailing) {
                 art()
