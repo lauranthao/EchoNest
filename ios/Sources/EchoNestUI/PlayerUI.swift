@@ -1723,15 +1723,8 @@ public struct PlayerView: View {
         let page = compactPage
         // 「接下来播放」条：矮屏最多 2 行、高屏最多 3 行，按剩余高度算行数，
         // 封面相应让出条高，不把控制区挤出屏幕。
-        let stripRows: Int = {
-            // 极简：收起接下来播放条，封面占满让出的高度。
-            guard !playerStyle.hidesSecondaryControls,
-                  availableHeight > 420, !upNext.isEmpty else { return 0 }
-            let cap = availableHeight < 700 ? 2 : 3
-            let spacingBudget = metrics.totalHeight + headerHeight + 32 + 26 + 240
-            let fit = Int((availableHeight - spacingBudget) / Self.upNextRowHeight)
-            return max(1, min(upNext.count, cap, fit))
-        }()
+        // 封面页只放封面与标题；待播内容在队列页。
+        let stripRows = 0
         let stripHeight = stripRows > 0
             ? 26 + CGFloat(stripRows) * Self.upNextRowHeight : 0
         let coverSide = max(0, min(contentWidth,
@@ -1848,40 +1841,25 @@ public struct PlayerView: View {
 
     /// 唱机风圆钮播控：金属圆钮，播放键最大。
     private func knobTransport(width: CGFloat) -> AnyView {
-        let unit = min(width / 5, 76)
+        let unit = min(width / 3, 120)
         return AnyView(HStack(spacing: 0) {
-            transportButton(icon: "shuffle", label: "随机播放",
-                            size: 15, width: unit, height: 64,
-                            active: model.shuffle, disabled: false) {
-                echoHaptic(); model.shuffle.toggle()
-            }
-            skipControl(isNext: false, width: unit, height: 64,
-                        glyphScale: 0.9)
+            skipControl(isNext: false, width: unit, height: 72,
+                        glyphScale: 1.3)
             ZStack {
-                Color.clear
-                    .frame(width: 68, height: 68)
                 if model.isPreparing || model.isBuffering {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(.white).controlSize(.large)
                 } else {
                     EchoPlayPauseButton(
-                        isPlaying: model.isPlaying, hitSize: 68,
-                        symbolSize: 44, tintWhite: true) {
+                        isPlaying: model.isPlaying, hitSize: 76,
+                        symbolSize: 52, tintWhite: true) {
                         echoHaptic()
                         Task { await model.toggle() }
                     }
                 }
             }
-            .frame(width: unit, height: 72)
-            skipControl(isNext: true, width: unit, height: 64,
-                        glyphScale: 0.9)
-            transportButton(icon: model.repeatMode == .one
-                                ? "repeat.1" : "repeat",
-                            label: "循环", size: 15, width: unit,
-                            height: 64,
-                            active: model.repeatMode != .off,
-                            disabled: false) {
-                echoHaptic(); model.cycleRepeatMode()
-            }
+            .frame(width: unit, height: 80)
+            skipControl(isNext: true, width: unit, height: 72,
+                        glyphScale: 1.3)
         }
         .frame(width: width))
     }
@@ -2680,7 +2658,9 @@ public struct PlayerView: View {
             metadataColumn(track)
                 .offset(x: coverDrag * 0.35)
             FavoriteStarButton(model: model, track: track)
+                .background(Circle().fill(.white.opacity(0.14)).frame(width: 34, height: 34))
             moreMenu(track)
+                .background(Circle().fill(.white.opacity(0.14)).frame(width: 34, height: 34))
         }
         .frame(width: width, height: headerHeight)
     }
@@ -2716,6 +2696,14 @@ public struct PlayerView: View {
     /// 去歌手/去专辑/加入歌单/分享/信息/倍速。
     private func moreMenu(_ track: Track) -> AnyView {
         AnyView(Menu {
+            Button { echoHaptic(); model.shuffle.toggle() } label: {
+                Label(model.shuffle ? "关闭随机播放" : "随机播放", systemImage: "shuffle")
+            }
+            Button { echoHaptic(); model.cycleRepeatMode() } label: {
+                Label(model.repeatMode == .one ? "循环：单曲" : model.repeatMode == .off ? "循环：关闭" : "循环：列表",
+                      systemImage: model.repeatMode == .one ? "repeat.1" : "repeat")
+            }
+            Divider()
             lyricsTimingControls
             Divider()
             Button { enterCarMode() } label: {

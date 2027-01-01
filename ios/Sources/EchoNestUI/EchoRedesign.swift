@@ -210,13 +210,8 @@ struct EchoSearchField: View {
                     .accessibilityLabel("清除")
                 }
             }
-            .padding(.leading, 14)
-            .background(.regularMaterial, in: Capsule())
-            .overlay {
-                Capsule().strokeBorder(focused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.08),
-                                       lineWidth: focused ? 1.5 : 0.6)
-                    .allowsHitTesting(false)
-            }
+            .padding(.leading, 12)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if focused || !text.isEmpty {
                 Button("取消") {
                     text = ""

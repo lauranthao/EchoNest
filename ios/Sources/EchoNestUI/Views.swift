@@ -2653,9 +2653,7 @@ struct LibraryView: View {
                         }
                         .frame(width: 320, alignment: .leading)
                         VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                            EchoLibraryActions(model: model)
                             if !pinnedItems.isEmpty { pinnedSection(layout) }
-                            EchoLibraryBrowser(model: model)
                             if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
                             if !model.localTracks.isEmpty { localSection }
                         }
@@ -2663,10 +2661,8 @@ struct LibraryView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                        EchoLibraryActions(model: model)
                         EchoLibraryShortcuts(model: model)
                         if !pinnedItems.isEmpty { pinnedSection(layout) }
-                        EchoLibraryBrowser(model: model)
                         if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
                         if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
                             sourcesSection
@@ -2791,21 +2787,21 @@ struct LibraryView: View {
 
     private func recentlyAddedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
-            Text("最近添加").font(.echoShelfTitle)
+            Text("最近添加").font(.title2.bold())
             LazyVGrid(columns: [GridItem(.adaptive(minimum: layout.isWide ? 160 : 140,
                                                     maximum: layout.isWide ? 220 : 180),
-                                         spacing: EchoSpace.m)],
-                      spacing: EchoSpace.m) {
+                                         spacing: 16)],
+                      spacing: 22) {
                 ForEach(Array(model.albums.prefix(24))) { album in
                     NavigationLink(value: EchoDestination.album(album)) {
                         VStack(alignment: .leading, spacing: EchoSpace.xs) {
                             AlbumCoverView(model: model, album: album)
                                 .aspectRatio(1, contentMode: .fit)
                                     .frame(maxWidth: .infinity)
-                                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
-                            Text(album.title).font(.echoCardTitle).lineLimit(1)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            Text(album.title).font(.subheadline).lineLimit(1)
                                 .foregroundStyle(.primary)
-                            Text(album.artist).font(.caption)
+                            Text(album.artist).font(.subheadline)
                                 .foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -3914,6 +3910,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
     let title: String
     let metadata: String
     var coverSize: CGFloat
+    var titleFont: Font = .system(.largeTitle, weight: .bold)
     var isLoading = false
     /// 歌手页宽屏侧栏标题走艺术字，专辑/歌单标题保持原样。
     var titleIsArtistName = false
@@ -3954,7 +3951,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
                         }
                 } else {
                     Text(title)
-                        .font(.system(.largeTitle, weight: .bold))
+                        .font(titleFont)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .background {
@@ -4597,7 +4594,7 @@ struct ArtistDetailView: View {
     /// 大圆形播放键、左右 i 与星标。
     private func artistHeader(pageWidth: CGFloat) -> some View {
         // 参考图大图顶到状态栏、约占屏高六成。
-        let height = min(max(pageWidth * 1.42, 520), 640)
+        let height = min(max(pageWidth * 1.1, 400), 480)
         return ZStack(alignment: .bottom) {
             #if canImport(UIKit)
             if let editorialImage, let uiImage = UIImage(data: editorialImage) {
@@ -4622,66 +4619,62 @@ struct ArtistDetailView: View {
                          (editorialTint ?? .black).opacity(0.35),
                          artistPageBaseColor.opacity(0.92)],
                 startPoint: .center, endPoint: .bottom)
-            VStack(spacing: 10) {
-                // 只有 OCR 确认写真自带名字排版才不叠；
-                // 没自带/拿不准必须叠名字。
-                if !nameInImage {
-                    ArtistNameArtText(name: artist.name, size: 56)
-                        .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
-                }
-                Color.clear.frame(height: 1)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(
-                                key: DetailTitleVisibilityKey.self,
-                                value: geometry.frame(
-                                    in: .named("echoDetailScroll")).maxY > 8)
-                        }
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !nameInImage {
+                        ArtistNameArtText(name: artist.name, size: 42)
+                            .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
                     }
-                HStack(spacing: 28) {
-                    Button { showInfo = true } label: {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 26))
-                            .frame(width: 48, height: 48)
-                            .background(.white.opacity(0.18), in: Circle())
-                    }
-                    .accessibilityLabel("歌手信息")
-                    Button {
-                        echoHaptic()
-                        Task {
-                            if let first = topTracks.first {
-                                await model.play(first, in: topTracks)
+                    Color.clear.frame(height: 1)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: DetailTitleVisibilityKey.self,
+                                    value: geometry.frame(
+                                        in: .named("echoDetailScroll")).maxY > 8)
                             }
                         }
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 84, height: 84)
-                            .background(.white, in: Circle())
-                            .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+                    HStack(spacing: 12) {
+                        Button {
+                            echoHaptic(); model.toggleFavorite(artist: artist)
+                        } label: {
+                            Image(systemName: model.isFavorite(artist: artist) ? "star.fill" : "star")
+                                .font(.headline)
+                                .frame(width: 44, height: 44)
+                                .background(.white.opacity(0.2), in: Circle())
+                        }
+                        .accessibilityLabel(model.isFavorite(artist: artist) ? "取消收藏歌手" : "收藏歌手")
+                        Button { showInfo = true } label: {
+                            Image(systemName: "info")
+                                .font(.headline)
+                                .frame(width: 44, height: 44)
+                                .background(.white.opacity(0.2), in: Circle())
+                        }
+                        .accessibilityLabel("歌手信息")
                     }
-                    .disabled(topTracks.isEmpty)
-                    .accessibilityLabel("播放热门单曲")
-                    Button {
-                        echoHaptic(); model.toggleFavorite(artist: artist)
-                    } label: {
-                        Image(systemName: model.isFavorite(artist: artist)
-                              ? "star.fill" : "star")
-                            .font(.system(size: 24))
-                            .frame(width: 48, height: 48)
-                            .background(.white.opacity(0.18), in: Circle())
-                    }
-                    .accessibilityLabel(model.isFavorite(artist: artist)
-                                        ? "取消收藏歌手" : "收藏歌手")
                 }
-                .foregroundStyle(.white)
-                .buttonStyle(.plain)
-                .padding(.top, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    echoHaptic()
+                    Task {
+                        if let first = topTracks.first {
+                            await model.play(first, in: topTracks)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "play.fill")
+                        .font(.title2.weight(.bold))
+                        .frame(width: 60, height: 60)
+                        .background(EchoTheme.accent, in: Circle())
+                        .shadow(color: .black.opacity(0.3), radius: 10, y: 5)
+                }
+                .disabled(topTracks.isEmpty)
+                .accessibilityLabel("播放热门单曲")
             }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 30)
-            .frame(maxWidth: .infinity)
+            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
         }
         .frame(width: pageWidth, height: height)
         .clipped()
@@ -5610,11 +5603,12 @@ struct PlaylistDetailView: View {
 
     private func hero(coverSize: CGFloat, sidebar: Bool) -> some View {
         DetailHero(title: current.name, metadata: metadata, coverSize: coverSize,
+                   titleFont: .title2.bold(),
                    isLoading: loading && tracks.isEmpty,
                    topPadding: sidebar ? 0 : 20,
                    titleTopPadding: sidebar ? 16 : 24,
                    actionsTopPadding: sidebar ? 24 : 16) {
-            PlaylistCoverView(model: model, playlist: current, cornerRadius: 12)
+            PlaylistCoverView(model: model, playlist: current, cornerRadius: 10)
         } subtitle: {
             Text(sourceName).font(.title3.weight(.medium)).foregroundStyle(EchoTheme.accent).lineLimit(1)
         } actions: {
@@ -5685,7 +5679,7 @@ struct PlaylistDetailView: View {
             if includeHeader {
                 Section {
                     VStack(spacing: 0) {
-                        hero(coverSize: min(pageWidth * 0.62, 280), sidebar: false)
+                        hero(coverSize: min(pageWidth * 0.74, 340), sidebar: false)
                         DetailSearchBar(text: $filter, placeholder: "在歌单中搜索")
                             .disabled(loading && tracks.isEmpty)
                             .padding(.horizontal, 20)
@@ -6331,24 +6325,31 @@ struct SearchView: View {
 
     private var browseSection: some View {
         Section {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: EchoSpace.m)], spacing: EchoSpace.m) {
-                browseTile(.songs, "歌曲", "\(model.allSongs.count) 首", "music.note", [.pink, .red])
-                browseTile(.albums, "专辑", "\(model.allAlbums.count) 张", "square.stack.fill", [.blue, .indigo])
-                browseTile(.artists, "歌手", "\(model.allArtists.count) 位", "music.mic", [.purple, .indigo])
-                browseTile(.playlists, "歌单", "\(model.playlists.count) 个", "music.note.list", [.orange, .pink])
-                browseTile(.favorites, "收藏", "\(model.favorites.count) 首", "star.fill", [.teal, .blue])
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 12)], spacing: 12) {
+                browseTile(.songs, "歌曲", 0, .pink)
+                browseTile(.albums, "专辑", 1, .blue)
+                browseTile(.artists, "歌手", 2, .purple)
+                browseTile(.playlists, "歌单", 3, .orange)
+                browseTile(.favorites, "收藏", 4, .teal)
+                browseTile(.downloads, "已下载", 5, .indigo)
             }
+            .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
         } header: {
-            Text("浏览").font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
+            Text("浏览类别").font(.title2.bold()).foregroundStyle(.primary).textCase(nil)
         }
     }
 
-    private func browseTile(_ destination: EchoDestination, _ title: String, _ detail: String,
-                            _ icon: String, _ colors: [Color]) -> some View {
-        Button { navigate(destination) } label: {
-            EchoColorCard(title: title, detail: detail, icon: icon, colors: colors)
+    private func browseTile(_ destination: EchoDestination, _ title: String,
+                            _ slot: Int, _ color: Color) -> some View {
+        let albums = model.allAlbums
+        return Button { navigate(destination) } label: {
+            EchoBrowseTile(title: title, color: color) {
+                if albums.indices.contains(slot) {
+                    AlbumCoverView(model: model, album: albums[slot])
+                }
+            }
         }
         .buttonStyle(.borderless)
     }
@@ -6357,7 +6358,6 @@ struct SearchView: View {
         List {
             if trimmed.isEmpty {
                 browseSection
-                EchoSearchPicks(model: model)
                 historySection
             } else {
                 scopeBar
@@ -6373,10 +6373,8 @@ struct SearchView: View {
                 if scope == .all, let topResult {
                     Section {
                         topResultRow(topResult)
-                            .padding(12)
-                            .background(EchoTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(.vertical, 6)
                             .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
                     } header: {
                         Text("最佳结果").listRowBackground(Color.clear)
                     }

@@ -121,4 +121,35 @@ struct EchoStatTiles: View {
         }
     }
 }
+
+/// 搜索页分类卡：纯色底，左下角标题，右下角斜放一张专辑封面。
+struct EchoBrowseTile<Art: View>: View {
+    let title: String
+    let color: Color
+    @ViewBuilder let art: () -> Art
+
+    var body: some View {
+        color.gradient
+            .frame(height: 108)
+            .overlay(alignment: .bottomTrailing) {
+                art()
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(width: 70, height: 70)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .rotationEffect(.degrees(22))
+                    .offset(x: 12, y: 8)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(LocalizedStringKey(title))
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(12)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
 #endif
