@@ -2642,34 +2642,14 @@ struct LibraryView: View {
 
     private func libraryScroll(_ layout: EchoAdaptiveLayout) -> some View {
         ScrollView {
-            Group {
-                if layout.libraryTwoColumn {
-                    HStack(alignment: .top, spacing: 40) {
-                        VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                            EchoLibraryShortcuts(model: model)
-                            if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
-                                sourcesSection
-                            }
-                        }
-                        .frame(width: 320, alignment: .leading)
-                        VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                            if !pinnedItems.isEmpty { pinnedSection(layout) }
-                            if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
-                            if !model.localTracks.isEmpty { localSection }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                        EchoLibraryShortcuts(model: model)
-                        if !pinnedItems.isEmpty { pinnedSection(layout) }
-                        if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
-                        if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
-                            sourcesSection
-                        }
-                        if !model.localTracks.isEmpty { localSection }
-                    }
+            VStack(alignment: .leading, spacing: EchoSpace.xxl) {
+                EchoLibraryShortcuts(model: model)
+                if !pinnedItems.isEmpty { pinnedSection(layout) }
+                if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
+                if !model.serverAccounts.isEmpty || !model.cloudAccounts.isEmpty {
+                    sourcesSection
                 }
+                if !model.localTracks.isEmpty { localSection }
             }
             .padding(.horizontal, layout.pagePadding)
             .padding(.top, EchoSpace.m)
@@ -2682,12 +2662,11 @@ struct LibraryView: View {
     private func pinnedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("置顶").font(.echoShelfTitle)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: EchoSpace.m),
-                                     count: layout.pinnedColumns),
-                      spacing: EchoSpace.m) {
+            VStack(spacing: 0) {
+                Divider()
                 ForEach(pinnedItems) { item in
-                    pinnedCard(item)
-                        .scaleEffect(dropTargetID == item.id ? 1.05 : 1)
+                    pinnedRow(item)
+                        .scaleEffect(dropTargetID == item.id ? 1.02 : 1)
                         .animation(.spring(response: 0.2, dampingFraction: 0.7),
                                    value: dropTargetID)
                         .draggable(item.id)
@@ -2716,96 +2695,59 @@ struct LibraryView: View {
     }
 
     @ViewBuilder
-    private func pinnedCard(_ item: PinnedItem) -> some View {
+    private func pinnedRow(_ item: PinnedItem) -> some View {
         switch item {
         case .album(let album):
             NavigationLink(value: EchoDestination.album(album)) {
-                VStack(alignment: .leading, spacing: EchoSpace.xs) {
-                    AlbumCoverView(model: model, album: album).aspectRatio(1, contentMode: .fit)
-                                    .frame(maxWidth: .infinity)
-                                    .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
-                    Text(album.title).font(.echoCardTitle).lineLimit(1)
-                        .foregroundStyle(.primary)
-                    Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                libraryRow(title: album.title, subtitle: album.artist) {
+                    AlbumCoverView(model: model, album: album)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EchoRowPressStyle())
         case .playlist(let playlist):
             NavigationLink(value: EchoDestination.playlist(playlist)) {
-                VStack(alignment: .leading, spacing: EchoSpace.xs) {
+                libraryRow(title: playlist.name,
+                           subtitle: playlist.songCount.map { "\($0) 首" } ?? "歌单") {
                     PlaylistCoverView(model: model, playlist: playlist)
-                        .aspectRatio(1, contentMode: .fit)
-                                    .frame(maxWidth: .infinity)
-                        .shadow(color: .black.opacity(0.14), radius: 10, x: 0, y: 6)
-                    Text(playlist.name).font(.echoCardTitle).lineLimit(1)
-                        .foregroundStyle(.primary)
-                    Text(playlist.songCount.map { "\($0) 首" } ?? "歌单")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(EchoRowPressStyle())
         }
     }
 
-    /// 入口行顺序照 Minidisc：Playlists/Albums/Artists/Songs/Favorites/Downloads。
-    /// 入口图标的固定配色（iOS 设置风），深浅色一致。
-    private func entryTint(_ destination: EchoDestination) -> Color {
-        switch destination {
-        case .playlists: return Color(red: 0.93, green: 0.32, blue: 0.42)
-        case .albums: return Color(red: 0.40, green: 0.36, blue: 0.92)
-        case .artists: return Color(red: 0.90, green: 0.36, blue: 0.68)
-        case .songs: return Color(red: 0.16, green: 0.62, blue: 0.70)
-        case .favorites: return Color(red: 0.97, green: 0.64, blue: 0.16)
-        case .downloads: return Color(red: 0.22, green: 0.72, blue: 0.46)
-        case .localTracks: return Color(red: 0.42, green: 0.50, blue: 0.62)
-        default: return EchoTheme.accent
+    /// 资料库横线列表行：左封面、中标题/副标题、右箭头，底部横线分隔。
+    private func libraryRow<Cover: View>(title: String, subtitle: String,
+                                         @ViewBuilder cover: () -> Cover) -> some View {
+        HStack(spacing: 14) {
+            cover()
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                    .foregroundStyle(.primary)
+                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
         }
-    }
-
-    private func entrySection(_ layout: EchoAdaptiveLayout) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 260), spacing: EchoSpace.m)],
-                  alignment: .leading, spacing: EchoSpace.m) {
-            entryRow(.playlists, "music.note.list", "歌单", model.playlists.count)
-            entryRow(.albums, "square.stack.fill", "专辑", model.allAlbums.count)
-            entryRow(.artists, "music.mic", "歌手", model.allArtists.count)
-            entryRow(.songs, "music.note", "歌曲", model.allSongs.count)
-            entryRow(.favorites, "star.fill", "收藏", model.favorites.count)
-            entryRow(.downloads, "arrow.down.circle.fill", "已下载",
-                     model.downloadedTracks.count)
-            entryRow(.localTracks, "folder.fill", "本地歌曲", model.localTracks.count)
-        }
-        .padding(.horizontal, layout.pagePadding)
-    }
-
-    private func entryRow(_ destination: EchoDestination, _ icon: String,
-                          _ title: String, _ count: Int) -> some View {
-        NavigationLink(value: destination) {
-            EchoLibraryTile(icon: icon, title: title, count: count)
-        }
-        .buttonStyle(EchoCardPressStyle())
+        .frame(minHeight: 72)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) { Divider().padding(.leading, 70) }
     }
 
     private func recentlyAddedSection(_ layout: EchoAdaptiveLayout) -> some View {
         VStack(alignment: .leading, spacing: EchoSpace.s) {
             Text("最近添加").font(.title2.bold())
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: layout.isWide ? 160 : 140,
-                                                    maximum: layout.isWide ? 220 : 180),
-                                         spacing: 16)],
-                      spacing: 22) {
+            VStack(spacing: 0) {
+                Divider()
                 ForEach(Array(model.albums.prefix(24))) { album in
                     NavigationLink(value: EchoDestination.album(album)) {
-                        VStack(alignment: .leading, spacing: EchoSpace.xs) {
+                        libraryRow(title: album.title, subtitle: album.artist) {
                             AlbumCoverView(model: model, album: album)
-                                .aspectRatio(1, contentMode: .fit)
-                                    .frame(maxWidth: .infinity)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            Text(album.title).font(.subheadline).lineLimit(1)
-                                .foregroundStyle(.primary)
-                            Text(album.artist).font(.subheadline)
-                                .foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(EchoRowPressStyle())
                     .contextMenu {
                         AlbumMenuItems(model: model, album: album)
                         pinButton(id: album.id)
@@ -2880,12 +2822,29 @@ struct LibraryView: View {
                     .buttonStyle(.plain)
                 }
                 if !model.cloudTracks.isEmpty {
-                    entryRow(.cloudTracks, "cloud.fill", "云盘歌曲",
-                             model.cloudTracks.count)
+                    NavigationLink(value: EchoDestination.cloudTracks) {
+                        HStack(spacing: EchoSpace.m) {
+                            EchoGlyphTile(systemName: "cloud.fill",
+                                          tint: Color(red: 0.42, green: 0.50, blue: 0.62))
+                            Text("云盘歌曲").font(.body.weight(.medium))
+                                .foregroundStyle(.primary).lineLimit(1)
+                            Spacer(minLength: EchoSpace.s)
+                            Text("\(model.cloudTracks.count) 首").font(.footnote)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 54)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(Color.primary.opacity(0.10))
+                                .frame(height: 0.5).padding(.leading, 40)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .echoCard(radius: EchoTheme.radiusCard, padding: 0)
         }
     }
 
@@ -2907,16 +2866,15 @@ struct LibraryView: View {
                 .accessibilityLabel("导入本地歌曲")
             }
             VStack(spacing: 0) {
+                Divider()
                 ForEach(Array(model.localTracks.prefix(10))) { track in
                     TrackRow(model: model, track: track,
                              isCurrent: track.id == model.currentTrack?.id) {
                         Task { await model.play(track, in: model.localTracks) }
                     }
+                    .overlay(alignment: .bottom) { Divider().padding(.leading, 60) }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .echoCard(radius: EchoTheme.radiusCard, padding: 0)
         }
     }
 }
