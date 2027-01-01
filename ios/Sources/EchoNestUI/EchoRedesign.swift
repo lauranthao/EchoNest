@@ -8,30 +8,33 @@ struct EchoLibraryShortcuts: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
-            chip(.favorites, "收藏", "star.fill", model.favorites.count)
-            chip(.downloads, "已下载", "arrow.down.circle.fill", model.downloadedTracks.count)
-            chip(.recentTracks, "最近播放", "clock.fill", model.recent.count)
-            chip(.localTracks, "本地歌曲", "folder.fill", model.localTracks.count)
-            chip(.favoriteAlbums, "收藏专辑", "heart.square.fill", nil)
+        VStack(spacing: 0) {
+            Divider()
+            row(.playlists, "歌单", "music.note.list")
+            row(.artists, "歌手", "music.mic")
+            row(.albums, "专辑", "square.stack")
+            row(.songs, "歌曲", "music.note")
+            row(.favorites, "收藏歌曲", "star")
+            row(.favoriteAlbums, "收藏专辑", "heart")
+            row(.recentTracks, "最近播放", "clock")
+            row(.localTracks, "本地歌曲", "folder")
+            row(.downloads, "已下载", "arrow.down.circle")
         }
     }
 
-    private func chip(_ destination: EchoDestination, _ title: String, _ icon: String, _ count: Int?) -> some View {
+    private func row(_ destination: EchoDestination, _ title: String, _ icon: String) -> some View {
         NavigationLink(value: destination) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.title3).foregroundStyle(.tint).frame(width: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(LocalizedStringKey(title)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    if let count { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                }
-                Spacer(minLength: 0)
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.title2).foregroundStyle(.tint).frame(width: 34)
+                Text(LocalizedStringKey(title)).font(.title3).foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 60)
-            .background(EchoTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 48) }
         }
-        .buttonStyle(EchoCardPressStyle())
+        .buttonStyle(EchoRowPressStyle())
     }
 }
 

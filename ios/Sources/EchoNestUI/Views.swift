@@ -2653,7 +2653,7 @@ struct LibraryView: View {
                         }
                         .frame(width: 320, alignment: .leading)
                         VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                            EchoLibraryBanner(model: model)
+                            EchoLibraryActions(model: model)
                             if !pinnedItems.isEmpty { pinnedSection(layout) }
                             EchoLibraryBrowser(model: model)
                             if !model.albums.isEmpty && !model.offlineMode { recentlyAddedSection(layout) }
@@ -2663,7 +2663,7 @@ struct LibraryView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: EchoSpace.xxl) {
-                        EchoLibraryBanner(model: model)
+                        EchoLibraryActions(model: model)
                         EchoLibraryShortcuts(model: model)
                         if !pinnedItems.isEmpty { pinnedSection(layout) }
                         EchoLibraryBrowser(model: model)
@@ -3786,10 +3786,9 @@ struct DetailActionRow<More: View>: View {
                     .font(.subheadline.weight(.semibold)).lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity).frame(minHeight: 50)
-                    .foregroundStyle(Color.white)
-                    .background(EchoTheme.accent.gradient, in: Capsule())
-                    .shadow(color: EchoTheme.accent.opacity(0.35), radius: 12, y: 6)
-                    .contentShape(Capsule())
+                    .foregroundStyle(EchoTheme.accent)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(DetailPressButtonStyle(scale: 0.98))
             .disabled(playDisabled)
@@ -3803,8 +3802,8 @@ struct DetailActionRow<More: View>: View {
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity).frame(minHeight: 50)
                         .foregroundStyle(EchoTheme.accent)
-                        .detailGlass(in: Capsule())
-                        .contentShape(Capsule())
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(DetailPressButtonStyle(scale: 0.98))
                 .disabled(playDisabled)
@@ -6836,13 +6835,9 @@ struct SettingsView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .padding(18)
-            .background(LinearGradient(colors: [EchoTheme.accent, .indigo],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            EchoStatTiles(values: [("歌曲", model.allSongs.count), ("专辑", model.allAlbums.count),
-                                   ("歌手", model.allArtists.count)])
+            .background(EchoTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             card {
                 Toggle(isOn: $model.offlineMode) {
                     VStack(alignment: .leading, spacing: 2) {

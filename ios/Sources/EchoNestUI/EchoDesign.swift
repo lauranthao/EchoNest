@@ -82,8 +82,6 @@ struct EchoPageBackdrop: View {
     var body: some View {
         ZStack {
             EchoTheme.pageBase
-            LinearGradient(colors: [EchoTheme.accent.opacity(scheme == .dark ? 0.10 : 0.05), .clear],
-                           startPoint: .top, endPoint: .center)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)

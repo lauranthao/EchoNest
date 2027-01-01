@@ -55,4 +55,18 @@ struct EchoBarHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
+
+/// 播控区底衬：只做一层向下加深的暗色，保证白字可读。
+struct EchoPlayerControlsScrim: ViewModifier {
+    @Environment(\.echoCoverDim) private var dim
+
+    func body(content: Content) -> some View {
+        content.background {
+            LinearGradient(colors: [.clear, .black.opacity(dim + 0.12)], startPoint: .top, endPoint: .bottom)
+                .padding(.horizontal, -40)
+                .padding(.bottom, -60)
+                .allowsHitTesting(false)
+        }
+    }
+}
 #endif

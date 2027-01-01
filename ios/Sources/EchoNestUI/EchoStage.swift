@@ -52,39 +52,27 @@ struct EchoDiscoverCarousel: View {
     }
 }
 
-/// 资料库顶部大横幅：总览加播放全部、随机播放。
-struct EchoLibraryBanner: View {
+/// 资料库的播放全部与随机播放。
+struct EchoLibraryActions: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         let songs = model.allSongs
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(songs.count) 首歌曲").font(.largeTitle.bold().monospacedDigit())
-                Text("\(model.allAlbums.count) 张专辑 · \(model.allArtists.count) 位歌手")
-                    .font(.subheadline.weight(.medium)).opacity(0.85)
-            }
-            if let first = songs.first {
-                HStack(spacing: 12) {
-                    action("播放全部", "play.fill") { await model.play(first, in: songs) }
-                    action("随机播放", "shuffle") { await model.playShuffled(songs) }
-                }
+        if let first = songs.first {
+            HStack(spacing: 12) {
+                action("播放", "play.fill") { await model.play(first, in: songs) }
+                action("随机播放", "shuffle") { await model.playShuffled(songs) }
             }
         }
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(22)
-        .background(LinearGradient(colors: [EchoTheme.accent, .purple],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private func action(_ title: String, _ icon: String, _ run: @escaping () async -> Void) -> some View {
         Button { Task { await run() } } label: {
             Label(title, systemImage: icon)
-                .font(.subheadline.weight(.bold))
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .background(.white.opacity(0.22), in: Capsule())
+                .font(.headline)
+                .foregroundStyle(.tint)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(EchoCardPressStyle())
     }

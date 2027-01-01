@@ -450,25 +450,13 @@ struct EchoSlider: View {
             let clamped = fraction.isFinite ? min(max(fraction, 0), 1) : 0
             let filled = geo.size.width * CGFloat(clamped)
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.28))
-                    .frame(height: trackHeight)
-                Capsule().fill(LinearGradient(
-                    colors: [.white, .white.opacity(0.86)],
-                    startPoint: .leading, endPoint: .trailing))
-                    .frame(width: filled, height: trackHeight)
+                Capsule().fill(.white.opacity(0.24))
+                    .frame(height: dragging ? trackHeight * 2.4 : trackHeight * 1.5)
+                Capsule().fill(.white.opacity(dragging ? 1 : 0.72))
+                    .frame(width: filled, height: dragging ? trackHeight * 2.4 : trackHeight * 1.5)
                     .opacity(clamped > 0 ? 1 : 0)
-                Circle().fill(.white)
-                    .frame(width: 14, height: 14)
-                    .overlay {
-                        Circle().strokeBorder(EchoTheme.accent.opacity(0.55),
-                                              lineWidth: 1.5)
-                    }
-                    .shadow(color: .black.opacity(0.32), radius: 3, y: 1)
-                    .offset(x: filled - 7)
-                    .opacity(dragging ? 1 : 0)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.72),
-                               value: dragging)
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.8), value: dragging)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -1870,18 +1858,14 @@ public struct PlayerView: View {
             skipControl(isNext: false, width: unit, height: 64,
                         glyphScale: 0.9)
             ZStack {
-                Circle()
-                    .fill(LinearGradient(
-                        colors: [Color(white: 0.92), Color(white: 0.55)],
-                        startPoint: .top, endPoint: .bottom))
+                Color.clear
                     .frame(width: 68, height: 68)
-                    .shadow(color: .black.opacity(0.5), radius: 8, y: 4)
                 if model.isPreparing || model.isBuffering {
-                    ProgressView().tint(.black)
+                    ProgressView().tint(.white)
                 } else {
                     EchoPlayPauseButton(
                         isPlaying: model.isPlaying, hitSize: 68,
-                        symbolSize: 30, tintWhite: false) {
+                        symbolSize: 44, tintWhite: true) {
                         echoHaptic()
                         Task { await model.toggle() }
                     }
@@ -1923,7 +1907,7 @@ public struct PlayerView: View {
         .padding(.horizontal, 18)
         .padding(.top, 10).padding(.bottom, 8)
         .frame(width: width)
-        .modifier(EchoPlayerGlass())
+        .modifier(EchoPlayerControlsScrim())
         .environment(\.colorScheme, .dark))
     }
 
@@ -2026,7 +2010,7 @@ public struct PlayerView: View {
         .padding(.horizontal, 20)
         .padding(.top, 12).padding(.bottom, 10)
         .frame(width: width)
-        .modifier(EchoPlayerGlass())
+        .modifier(EchoPlayerControlsScrim())
         .environment(\.colorScheme, .dark))
     }
 
