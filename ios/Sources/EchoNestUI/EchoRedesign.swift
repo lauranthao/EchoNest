@@ -9,7 +9,6 @@ struct EchoLibraryShortcuts: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider()
             row(.playlists, "歌单", "music.note.list")
             row(.artists, "歌手", "music.mic")
             row(.albums, "专辑", "square.stack")
@@ -24,15 +23,16 @@ struct EchoLibraryShortcuts: View {
 
     private func row(_ destination: EchoDestination, _ title: String, _ icon: String) -> some View {
         NavigationLink(value: destination) {
-            HStack(spacing: 14) {
-                Image(systemName: icon).font(.title2).foregroundStyle(.tint).frame(width: 34)
+            HStack(spacing: 16) {
+                Image(systemName: icon).font(.system(size: 24)).foregroundStyle(.primary)
+                    .frame(width: 36, alignment: .center)
                 Text(LocalizedStringKey(title)).font(.title3).foregroundStyle(.primary)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 52)
+            .frame(minHeight: 64)
             .contentShape(Rectangle())
-            .overlay(alignment: .bottom) { Divider().padding(.leading, 48) }
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
         }
         .buttonStyle(EchoRowPressStyle())
     }

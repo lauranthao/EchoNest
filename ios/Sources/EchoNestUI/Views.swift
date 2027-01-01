@@ -2656,7 +2656,7 @@ struct LibraryView: View {
             .padding(.bottom, model.currentTrack == nil ? EchoSpace.xl
                      : EchoSpace.miniPlayerBottomMargin)
         }
-        .echoPage()
+        .background(Color(uiColor: .systemBackground))
     }
 
     private func pinnedSection(_ layout: EchoAdaptiveLayout) -> some View {
@@ -2777,8 +2777,7 @@ struct LibraryView: View {
                 ForEach(model.serverAccounts) { account in
                     NavigationLink(value: EchoDestination.serverLibrary(account.id)) {
                         HStack(spacing: EchoSpace.m) {
-                            EchoGlyphTile(systemName: "server.rack",
-                                          tint: Color(red: 0.20, green: 0.56, blue: 0.92))
+                            Image(systemName: "server.rack").font(.system(size: 24)).foregroundStyle(.primary).frame(width: 36, alignment: .center)
                             Text(account.name).font(.body.weight(.medium))
                                 .foregroundStyle(.primary).lineLimit(1)
                             Spacer(minLength: EchoSpace.s)
@@ -2788,12 +2787,9 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 54)
+                        .frame(minHeight: 64)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.primary.opacity(0.10))
-                                .frame(height: 0.5).padding(.leading, 40)
-                        }
+                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
@@ -2801,8 +2797,7 @@ struct LibraryView: View {
                     NavigationLink(value: EchoDestination.cloudBrowser(
                         accountID: account.id, path: "", title: account.name)) {
                         HStack(spacing: EchoSpace.m) {
-                            EchoGlyphTile(systemName: "cloud.fill",
-                                          tint: Color(red: 0.30, green: 0.66, blue: 0.88))
+                            Image(systemName: "cloud.fill").font(.system(size: 24)).foregroundStyle(.primary).frame(width: 36, alignment: .center)
                             Text(account.name).font(.body.weight(.medium))
                                 .foregroundStyle(.primary).lineLimit(1)
                             Spacer(minLength: EchoSpace.s)
@@ -2812,20 +2807,16 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 54)
+                        .frame(minHeight: 64)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.primary.opacity(0.10))
-                                .frame(height: 0.5).padding(.leading, 40)
-                        }
+                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
                 if !model.cloudTracks.isEmpty {
                     NavigationLink(value: EchoDestination.cloudTracks) {
                         HStack(spacing: EchoSpace.m) {
-                            EchoGlyphTile(systemName: "cloud.fill",
-                                          tint: Color(red: 0.42, green: 0.50, blue: 0.62))
+                            Image(systemName: "cloud.fill").font(.system(size: 24)).foregroundStyle(.primary).frame(width: 36, alignment: .center)
                             Text("云盘歌曲").font(.body.weight(.medium))
                                 .foregroundStyle(.primary).lineLimit(1)
                             Spacer(minLength: EchoSpace.s)
@@ -2835,12 +2826,9 @@ struct LibraryView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
-                        .frame(minHeight: 54)
+                        .frame(minHeight: 64)
                         .contentShape(Rectangle())
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(Color.primary.opacity(0.10))
-                                .frame(height: 0.5).padding(.leading, 40)
-                        }
+                        .overlay(alignment: .bottom) { Divider().padding(.leading, 52) }
                     }
                     .buttonStyle(.plain)
                 }
