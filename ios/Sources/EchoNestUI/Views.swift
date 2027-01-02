@@ -997,6 +997,8 @@ struct CoverView: View {
     @ObservedObject var model: AppModel
     let track: Track?
     var cornerRadius: CGFloat = EchoRadius.row
+    /// 解码边长；铺满整屏时调大。
+    var maxPixel: Int = 360
     @State private var data: Data?
     @State private var loadedFor: String?
     #if canImport(UIKit)
@@ -1048,7 +1050,7 @@ struct CoverView: View {
             guard let track else { return }
             let wanted = identity
             #if canImport(UIKit)
-            let cacheKey = echoRowImageCacheKey(track: track, identity: wanted)
+            let cacheKey = echoRowImageCacheKey(track: track, identity: wanted) + "|\(maxPixel)"
             if let hit = echoRowImageCache.value(forKey: cacheKey) {
                 decoded = hit
                 decodedFor = wanted
@@ -1056,7 +1058,7 @@ struct CoverView: View {
                 return
             }
             #endif
-            var fetched = await model.coverData(for: track)
+            var fetched = await model.coverData(for: track, size: maxPixel > 360 ? maxPixel : 300)
             guard !Task.isCancelled, isOnScreen, identity == wanted else { return }
             // 当前播放歌封面必出：失败退避重试并绕负缓存，
             // 列表行不重试免请求风暴；离屏就停，回来再由 task 重取。
@@ -1089,10 +1091,11 @@ struct CoverView: View {
                 return
             }
             let wanted = identity
-            let key = track.map { echoRowImageCacheKey(track: $0, identity: wanted) }
+            let pixels = maxPixel
+            let key = track.map { echoRowImageCacheKey(track: $0, identity: wanted) + "|\(pixels)" }
             // 后台缩略图解码：原图可能几 MB，行里只要小图。
             let image = await Task.detached(priority: .utility) {
-                echoThumbnail(effectiveData, maxPixel: 360)
+                echoThumbnail(effectiveData, maxPixel: pixels)
             }.value
             guard !Task.isCancelled, identity == wanted else { return }
             if let image, let key {
