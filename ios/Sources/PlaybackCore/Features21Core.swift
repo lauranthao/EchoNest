@@ -1017,7 +1017,6 @@ public struct BackupData: Codable, Equatable, Sendable {
 public enum ThemeAccent: String, CaseIterable, Codable, Sendable {
     case teal
     case blue
-    case purple
     case pink
     case orange
     case green
@@ -1026,7 +1025,6 @@ public enum ThemeAccent: String, CaseIterable, Codable, Sendable {
         switch self {
         case .teal: return "青"
         case .blue: return "蓝"
-        case .purple: return "紫"
         case .pink: return "粉"
         case .orange: return "橙"
         case .green: return "绿"
@@ -1038,7 +1036,6 @@ public enum ThemeAccent: String, CaseIterable, Codable, Sendable {
         switch self {
         case .teal: return "#14B8A6"
         case .blue: return "#0A84FF"
-        case .purple: return "#AF52DE"
         case .pink: return "#FF375F"
         case .orange: return "#FF9F0A"
         case .green: return "#30D158"
@@ -1050,7 +1047,6 @@ public enum ThemeAccent: String, CaseIterable, Codable, Sendable {
         switch self {
         case .teal: return 0x14B8A6
         case .blue: return 0x0A84FF
-        case .purple: return 0xAF52DE
         case .pink: return 0xFF375F
         case .orange: return 0xFF9F0A
         case .green: return 0x30D158
