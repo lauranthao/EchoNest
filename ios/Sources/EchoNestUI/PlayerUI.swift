@@ -179,7 +179,7 @@ struct MiniPlayerBar: View {
                         Task { await model.previous() }
                     }
                 })
-            if !inline, !playerStyle.hidesSecondaryControls {
+            if !inline {
                 Button {
                     lastControlTapAt = Date()
                     echoHaptic()
@@ -227,7 +227,7 @@ struct MiniPlayerBar: View {
             .buttonStyle(EchoMiniControlButtonStyle())
             .accessibilityLabel(isLoading ? "正在加载"
                                 : (model.isPlaying ? "暂停" : "播放"))
-            if !inline, !playerStyle.hidesSecondaryControls {
+            if !inline {
                 Button {
                     lastControlTapAt = Date()
                     echoHaptic()
@@ -430,7 +430,13 @@ private struct ControlMetrics {
     var volumeHeight: CGFloat { 32 * scale }
     var utilityGap: CGFloat { 4 * scale }
     var utilityHeight: CGFloat { 50 * scale }
-    var trackHeight: CGFloat { 7 * scale }
+    var trackScale: CGFloat = 1
+    var trackHeight: CGFloat { 7 * scale * trackScale }
+    var slimmed: ControlMetrics {
+        var thin = self
+        thin.trackScale = 0.7
+        return thin
+    }
     var totalHeight: CGFloat { 280 * scale }
 }
 
@@ -1731,6 +1737,16 @@ public struct PlayerView: View {
                                    availableHeight - metrics.totalHeight
                                        - headerHeight - 32 - stripHeight))
         return ZStack(alignment: .bottom) {
+            if page == .cover, let album = track.album, !album.isEmpty {
+                VStack(spacing: 2) {
+                    Text("专辑").font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.55))
+                    Text(album).font(.footnote.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                }
+                .padding(.horizontal, 48)
+                .padding(.top, topInset + 4)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+            }
             // 歌词/队列面板列（封面页时歌词留在封面后，不重建）。
             VStack(spacing: 8) {
                 topHeader(track, width: controlsWidth,
@@ -1810,35 +1826,6 @@ public struct PlayerView: View {
     // MARK: 三样式独立布局（一眼分清，不只是换背景）
     // 经典走 classicCompactContent/classicWideContent 原样不动。
 
-    /// 居中歌名/歌手（歌手可点）+ 收藏/更多，黑胶与沉浸共用。
-    private func centeredMetadata(_ track: Track) -> AnyView {
-        AnyView(VStack(spacing: 6) {
-            Text(track.title)
-                .modifier(EchoSongChange(id: track.id))
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.white)
-                .lineLimit(1).minimumScaleFactor(0.75)
-            Button {
-                Task {
-                    let artist = await model.resolveArtist(for: track)
-                    onNavigate?(.artist(artist))
-                }
-            } label: {
-                Text(track.artist)
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("打开歌手页：\(track.artist)")
-            HStack(spacing: 18) {
-                FavoriteStarButton(model: model, track: track)
-                moreMenu(track)
-            }
-        }
-        .multilineTextAlignment(.center))
-    }
-
     /// 唱机风圆钮播控：金属圆钮，播放键最大。
     private func knobTransport(width: CGFloat) -> AnyView {
         let unit = min(width / 3, 120)
@@ -1889,107 +1876,130 @@ public struct PlayerView: View {
         .environment(\.colorScheme, .dark))
     }
 
-    /// 极简上半屏：大封面居中（点进歌词）+ 封面下当前歌词一行。
-    /// AnyView 截断类型链防爆栈，与 styled 其余块一致。
-    private func minimalCoverBlock(track: Track, side: CGFloat,
-                                   width: CGFloat,
-                                   onTapCover: @escaping () -> Void)
-        -> AnyView {
-        // 当前歌词行：同步歌词才有，间奏/无歌词不显示假行，
-        // 但保留行高占位，歌词进出不跳版。
-        let line = model.lyrics?.activeLine(
-            at: model.position + model.lyricsTimeOffset)?.text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return AnyView(VStack(spacing: 18) {
-            CoverView(model: model, track: track, cornerRadius: 24)
-                .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: 24,
-                                            style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 24,
-                                     style: .continuous)
-                        .strokeBorder(.white.opacity(0.14),
-                                      lineWidth: 0.7)
+    private func vinylCoverPage(_ track: Track, size: CGSize,
+                              topInset: CGFloat, bottomInset: CGFloat) -> AnyView {
+        let controlsWidth = max(0, min(size.width - 48, 440))
+        let metrics = ControlMetrics(width: controlsWidth)
+        // 黑胶：唱片直接落在取色背景上，标题靠左。
+        let disc = max(110, min(size.width - 40, size.height - topInset - bottomInset - 340, 460))
+        return AnyView(
+                VStack(spacing: 14) {
+                    Spacer(minLength: 0)
+                    EchoVinylCover(model: model, track: track, side: disc, isCurrent: true)
+                        .onTapGesture { openLyrics() }
+                    Spacer(minLength: 0)
+                    header(track, width: controlsWidth)
+                    if let message = model.playbackErrorMessage {
+                        PlaybackErrorBanner(model: model, message: message)
+                    }
+                    progress(metrics: metrics)
+                        .frame(width: controlsWidth)
+                    knobTransport(width: controlsWidth)
+                    bottomBar(width: controlsWidth, lyricsSelected: false, queueSelected: false,
+                              onLyrics: toggleLyricsCompact, onQueue: toggleQueueCompact)
+                        .frame(height: 44)
                 }
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                .contentShape(RoundedRectangle(cornerRadius: 24,
-                                               style: .continuous))
-                .onTapGesture { onTapCover() }
-                .accessibilityLabel("打开歌词")
-                .accessibilityAddTraits(.isButton)
-            Text(line?.isEmpty == false ? line! : " ")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .multilineTextAlignment(.center)
-                .frame(width: width, height: 24)
-                .opacity(line?.isEmpty == false ? 1 : 0)
-                .accessibilityHidden(line?.isEmpty != false)
-        }
-        .frame(width: width))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, topInset + 30)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.bottom, bottomInset + 10)
+        )
     }
 
-    /// 极简底部玻璃条：只有歌名歌手 + 上下首/播放 + 小入口。
-    private func minimalGlassBar(track: Track, width: CGFloat,
-                                 metrics: ControlMetrics,
-                                 lyricsSelected: Bool,
-                                 queueSelected: Bool,
-                                 onLyrics: @escaping () -> Void,
-                                 onQueue: @escaping () -> Void) -> AnyView {
-        AnyView(VStack(spacing: 4) {
-            progress(metrics: metrics)
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+    private func minimalCoverPage(_ track: Track, size: CGSize,
+                                topInset: CGFloat, bottomInset: CGFloat) -> AnyView {
+        let controlsWidth = max(0, min(size.width - 48, 440))
+        let metrics = ControlMetrics(width: controlsWidth)
+        // 极简：封面通栏到顶，向下融进背景。
+        let art = max(140, min(size.width, size.height - bottomInset - 340))
+        return AnyView(
+                VStack(spacing: 14) {
+                    CoverView(model: model, track: track, cornerRadius: 0)
+                        .frame(width: size.width, height: art)
+                        .clipped()
+                        .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                                     .init(color: .black, location: 0.72),
+                                                     .init(color: .clear, location: 1)],
+                                             startPoint: .top, endPoint: .bottom))
+                        .opacity(model.isPlaying ? 1 : 0.7)
+                        .animation(.easeInOut(duration: 0.3), value: model.isPlaying)
+                        .onTapGesture { openLyrics() }
+                        .accessibilityLabel("打开歌词")
+                        .accessibilityAddTraits(.isButton)
+                    Spacer(minLength: 0)
+                    header(track, width: controlsWidth)
+                    if let message = model.playbackErrorMessage {
+                        PlaybackErrorBanner(model: model, message: message)
+                    }
+                    progress(metrics: metrics)
+                        .frame(width: controlsWidth)
+                    knobTransport(width: controlsWidth)
+                    bottomBar(width: controlsWidth, lyricsSelected: false, queueSelected: false,
+                              onLyrics: toggleLyricsCompact, onQueue: toggleQueueCompact)
+                        .frame(height: 44)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.bottom, bottomInset + 10)
+        )
+    }
+
+    private func immersiveCoverPage(_ track: Track, size: CGSize,
+                                  topInset: CGFloat, bottomInset: CGFloat) -> AnyView {
+        let controlsWidth = max(0, min(size.width - 48, 440))
+        let metrics = ControlMetrics(width: controlsWidth)
+        // 沉浸：小封面配超大歌名的海报式排版。
+        let art = max(72, min(controlsWidth * 0.52, size.height - topInset - bottomInset - 480, 240))
+        return AnyView(
+                VStack(alignment: .leading, spacing: 16) {
+                    CoverView(model: model, track: track, cornerRadius: 14)
+                        .frame(width: art, height: art)
+                        .shadow(color: .black.opacity(0.4), radius: 24, y: 14)
+                        .scaleEffect(model.isPlaying ? 1 : 0.9, anchor: .bottomLeading)
+                        .animation(.spring(response: 0.4, dampingFraction: 0.75), value: model.isPlaying)
+                        .onTapGesture { openLyrics() }
+                    Spacer(minLength: 0)
                     Text(track.title)
-                        .modifier(EchoSongChange(id: track.id))
-                        .font(.title2.bold()).foregroundStyle(.white)
-                        .lineLimit(1)
-                    Button {
-                        Task {
-                            let artist = await model.resolveArtist(for: track)
-                            onNavigate?(.artist(artist))
+                        .font(.system(.largeTitle, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                    HStack(spacing: 14) {
+                        Button {
+                            Task {
+                                let artist = await model.resolveArtist(for: track)
+                                onNavigate?(.artist(artist))
+                            }
+                        } label: {
+                            Text(track.artist)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .lineLimit(1)
+                                .frame(minHeight: 44)
                         }
-                    } label: {
-                        Text(track.artist)
-                            .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.65))
-                            .lineLimit(1)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开歌手页：\(track.artist)")
+                        Spacer(minLength: 0)
+                        FavoriteStarButton(model: model, track: track)
+                        moreMenu(track)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("打开歌手页：\(track.artist)")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                skipControl(isNext: false, width: 48, height: 56,
-                            glyphScale: 0.85)
-                if model.isPreparing || model.isBuffering {
-                    ProgressView().tint(.white)
-                        .frame(width: 56, height: 56)
-                } else {
-                    EchoPlayPauseButton(
-                        isPlaying: model.isPlaying, hitSize: 56,
-                        symbolSize: 34, tintWhite: true) {
-                        echoHaptic()
-                        Task { await model.toggle() }
+                    .foregroundStyle(.white)
+                    if let message = model.playbackErrorMessage {
+                        PlaybackErrorBanner(model: model, message: message)
                     }
+                    progress(metrics: metrics)
+                        .frame(width: controlsWidth)
+                    knobTransport(width: controlsWidth)
+                    bottomBar(width: controlsWidth, lyricsSelected: false, queueSelected: false,
+                              onLyrics: toggleLyricsCompact, onQueue: toggleQueueCompact)
+                        .frame(height: 44)
                 }
-                skipControl(isNext: true, width: 48, height: 56,
-                            glyphScale: 0.85)
-            }
-            HStack(spacing: 24) {
-                bottomButton("quote.bubble", "歌词",
-                             selected: lyricsSelected, action: onLyrics)
-                bottomButton("list.bullet", "待播清单",
-                             selected: queueSelected, action: onQueue)
-                FavoriteStarButton(model: model, track: track)
-                moreMenu(track)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 12).padding(.bottom, 10)
-        .frame(width: width)
-        .modifier(EchoPlayerControlsScrim())
-        .environment(\.colorScheme, .dark))
+                .frame(width: controlsWidth)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, topInset + 44)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .padding(.bottom, bottomInset + 10)
+        )
     }
 
     private func styledCompactContent(_ track: Track, size: CGSize,
@@ -2053,102 +2063,59 @@ public struct PlayerView: View {
                     .opacity(controlsCollapsed ? 0 : 1)
                     .allowsHitTesting(!controlsCollapsed)
             } else if playerStyle == .vinyl {
-                // 黑胶：深色唱机台面整卡，唱片居中大圆旋转，
-                // 歌名在唱片下，圆钮播控，进度环绕唱片（无直线条）。
-                let disc = max(180, min(width - 56, availH * 0.52, 460))
-                VStack(spacing: 14) {
-                    EchoVinylCover(model: model, track: track,
-                                   side: disc, isCurrent: true)
-                        .onTapGesture { openLyrics() }
-                    centeredMetadata(track)
-                    if let message = model.playbackErrorMessage {
-                        PlaybackErrorBanner(model: model, message: message)
-                    }
-                    knobTransport(width: controlsWidth)
-                    bottomBar(width: controlsWidth,
-                              lyricsSelected: false, queueSelected: false,
-                              onLyrics: toggleLyricsCompact,
-                              onQueue: toggleQueueCompact)
-                        .frame(height: 44)
-                }
-                .padding(.vertical, 22).padding(.horizontal, 16)
-                .frame(width: width)
-                .background(
-                    LinearGradient(colors: [Color(white: 0.20),
-                                            Color(white: 0.09)],
-                                   startPoint: .top, endPoint: .bottom),
-                    in: RoundedRectangle(cornerRadius: 32,
-                                         style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 32, style: .continuous)
-                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.7)
-                }
-                .shadow(color: .black.opacity(0.55), radius: 24, y: 12)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, topInset + 30)
-                .padding(.bottom, bottomInset + 8)
+                vinylCoverPage(track, size: size, topInset: topInset, bottomInset: bottomInset)
             } else if playerStyle == .minimal {
-                // 极简：上半屏大封面 + 当前歌词一行，
-                // 底部一条玻璃条。封面按剩余高度收，
-                // 矮屏也不挤玻璃条。
-                let coverSide = max(160, min(width * 0.84,
-                                             availH - 300, 420))
-                VStack(spacing: 12) {
-                    Spacer(minLength: 0)
-                    minimalCoverBlock(track: track, side: coverSide,
-                                      width: width,
-                                      onTapCover: openLyrics)
-                    Spacer(minLength: 0)
-                    if let message = model.playbackErrorMessage {
-                        PlaybackErrorBanner(model: model, message: message)
-                    }
-                    minimalGlassBar(track: track, width: width,
-                                    metrics: metrics,
-                                    lyricsSelected: false,
-                                    queueSelected: false,
-                                    onLyrics: toggleLyricsCompact,
-                                    onQueue: toggleQueueCompact)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.top, topInset + 30)
-                .padding(.bottom, bottomInset + 12)
+                minimalCoverPage(track, size: size, topInset: topInset, bottomInset: bottomInset)
             } else {
-                // 沉浸封面态：小圆封面在顶，歌词入口占满中部。
-                VStack(spacing: 18) {
-                    CoverView(model: model, track: track, cornerRadius: 24)
-                        .frame(width: 84, height: 84)
-                        .clipShape(Circle())
-                        .overlay {
-                            Circle().strokeBorder(.white.opacity(0.25),
-                                                  lineWidth: 1)
-                        }
-                        .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
-                    centeredMetadata(track)
-                    Button { openLyrics() } label: {
-                        Label("打开歌词", systemImage: "quote.bubble.fill")
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22)
-                            .frame(minHeight: 50)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                }
-                .padding(.top, topInset + 52)
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .top)
-                floatingCapsule(track: track, width: controlsWidth,
-                                metrics: metrics,
-                                lyricsSelected: false,
-                                queueSelected: false,
-                                onLyrics: toggleLyricsCompact,
-                                onQueue: toggleQueueCompact)
-                    .padding(.bottom, bottomInset + 10)
+                immersiveCoverPage(track, size: size, topInset: topInset, bottomInset: bottomInset)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .opacity(controlReveal))
+    }
+
+    /// 横屏左栏：封面按剩余高度缩放，高度太小就让位给播控。
+    private func wideColumn(_ track: Track, width: CGFloat, height: CGFloat,
+                            controlsWidth: CGFloat, metrics: ControlMetrics) -> AnyView {
+        let art = max(0, min(width, height - 290, 460))
+        let alignment: HorizontalAlignment = playerStyle == .immersive ? .leading : .center
+        return AnyView(
+            VStack(alignment: alignment, spacing: 10) {
+                Spacer(minLength: 0)
+                if art >= 64 {
+                    wideArt(track, side: art)
+                }
+                Spacer(minLength: 0)
+                header(track, width: controlsWidth)
+                progress(metrics: metrics)
+                    .frame(width: controlsWidth)
+                knobTransport(width: controlsWidth)
+                bottomBar(width: controlsWidth,
+                          lyricsSelected: panelPage == .lyrics,
+                          queueSelected: panelPage == .queue,
+                          onLyrics: { selectPanelWide(.lyrics) },
+                          onQueue: { selectPanelWide(panelPage == .queue ? .lyrics : .queue) })
+                    .frame(height: 44)
+            }
+            .frame(width: width, height: height)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        )
+    }
+
+    private func wideArt(_ track: Track, side: CGFloat) -> AnyView {
+        switch playerStyle {
+        case .vinyl:
+            return AnyView(EchoVinylCover(model: model, track: track, side: side, isCurrent: true))
+        default:
+            let radius: CGFloat = playerStyle == .minimal ? 4 : (playerStyle == .immersive ? 24 : 12)
+            return AnyView(
+                CoverView(model: model, track: track, cornerRadius: radius)
+                    .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(playerStyle == .minimal ? 0 : 0.4), radius: 24, y: 14)
+                    .scaleEffect(model.isPlaying || reduceMotion ? 1 : 0.88)
+                    .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.75),
+                               value: model.isPlaying))
+        }
     }
 
     private func styledWideContent(_ track: Track, size: CGSize,
@@ -2171,71 +2138,9 @@ public struct PlayerView: View {
         let rightWidth = max(0, contentWidth - gutter - leftWidth)
         let controlsWidth = min(leftWidth, 440)
         let metrics = ControlMetrics(width: controlsWidth)
-        let disc = max(140, min(leftWidth - 40, availH * 0.58, 480))
         return AnyView(HStack(alignment: .top, spacing: gutter) {
-            VStack(spacing: 14) {
-                if playerStyle == .vinyl {
-                    EchoVinylCover(model: model, track: track,
-                                   side: disc, isCurrent: true)
-                    centeredMetadata(track)
-                    knobTransport(width: controlsWidth)
-                } else if playerStyle == .minimal {
-                    minimalCoverBlock(
-                        track: track,
-                        side: max(140, min(leftWidth - 24,
-                                           availH * 0.44, 360)),
-                        width: leftWidth,
-                        onTapCover: { selectPanelWide(.lyrics) })
-                    Spacer()
-                    minimalGlassBar(
-                        track: track, width: leftWidth, metrics: metrics,
-                        lyricsSelected: panelPage == .lyrics,
-                        queueSelected: panelPage == .queue,
-                        onLyrics: { selectPanelWide(.lyrics) },
-                        onQueue: {
-                            selectPanelWide(panelPage == .queue
-                                            ? .lyrics : .queue)
-                        })
-                } else {
-                    CoverView(model: model, track: track, cornerRadius: 24)
-                        .frame(width: 72, height: 72)
-                        .clipShape(Circle())
-                    centeredMetadata(track)
-                    floatingCapsule(
-                        track: track, width: controlsWidth,
-                        metrics: metrics,
-                        lyricsSelected: panelPage == .lyrics,
-                        queueSelected: panelPage == .queue,
-                        onLyrics: { selectPanelWide(.lyrics) },
-                        onQueue: {
-                            selectPanelWide(panelPage == .queue
-                                            ? .lyrics : .queue)
-                        })
-                    Spacer()
-                }
-                if playerStyle == .vinyl {
-                    bottomBar(width: controlsWidth,
-                              lyricsSelected: panelPage == .lyrics,
-                              queueSelected: panelPage == .queue,
-                              onLyrics: { selectPanelWide(.lyrics) },
-                              onQueue: {
-                                  selectPanelWide(panelPage == .queue
-                                                  ? .lyrics : .queue)
-                              })
-                        .frame(height: 44)
-                }
-            }
-            .padding(playerStyle == .vinyl ? 18 : 0)
-            .frame(width: leftWidth, height: availH)
-            .background {
-                if playerStyle == .vinyl {
-                    RoundedRectangle(cornerRadius: 32, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color(white: 0.20),
-                                     Color(white: 0.09)],
-                            startPoint: .top, endPoint: .bottom))
-                }
-            }
+            wideColumn(track, width: leftWidth, height: availH,
+                       controlsWidth: controlsWidth, metrics: metrics)
             panel(track, page: panelPage, controlsVisible: true,
                   bottomOverlayHeight: 0, closable: false)
                 .frame(maxWidth: 640)
@@ -2443,7 +2348,7 @@ public struct PlayerView: View {
                 // 封面本体直接画在 pager 里居中，不走测框覆盖层定位
                 // （preference 框与 overlay 坐标系对不齐，刚进播放页
                 // 封面会偏左半截）。
-                let radius = playerStyle == .minimal
+                let radius: CGFloat = playerStyle == .classic ? 18 : playerStyle == .minimal
                     ? 24 : (compact
                         ? 12 : min(18, max(6, side * 18 / 340)))
                 let pausedScale: CGFloat = isCurrent && !model.isPlaying
@@ -2464,6 +2369,9 @@ public struct PlayerView: View {
                     }
                 }
                 .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(playerStyle == .classic && isCurrent && model.isPlaying ? 0.45 : 0),
+                            radius: playerStyle == .classic ? 44 : 0,
+                            y: playerStyle == .classic ? 28 : 0)
                     .scaleEffect(pausedScale
                                  * (compact && isCurrent ? coverBounce : 1))
                     .shadow(color: .black.opacity(
@@ -2600,7 +2508,7 @@ public struct PlayerView: View {
         AnyView(VStack(alignment: .leading, spacing: 2) {
             Text(track.title)
                 .modifier(EchoSongChange(id: track.id))
-                .font(.title2.bold())
+                .font(playerStyle == .classic ? .title.bold() : .title2.bold())
                 .foregroundStyle(.white)
                 .lineLimit(1)
             Button {
@@ -2689,7 +2597,7 @@ public struct PlayerView: View {
     /// 多一行 caption（约 16pt + 间距 2），固定 56 会上下各溢出几 pt，
     /// 顶到封面、底进「接下来播放」。封面让位按同一高度算。
     private var headerHeight: CGFloat {
-        playerStatusLine == nil ? 56 : 74
+        playerStatusLine == nil ? (playerStyle == .classic ? 66 : 56) : (playerStyle == .classic ? 84 : 74)
     }
 
     /// 裸 ellipsis 菜单（框40，tint 白 + 深色）：歌词时间调节 /
@@ -2698,6 +2606,9 @@ public struct PlayerView: View {
         AnyView(Menu {
             Button { echoHaptic(); model.shuffle.toggle() } label: {
                 Label(model.shuffle ? "关闭随机播放" : "随机播放", systemImage: "shuffle")
+            }
+            Button { echoHaptic(); showSleepTimer = true } label: {
+                Label("睡眠定时", systemImage: "moon.zzz")
             }
             Button { echoHaptic(); model.cycleRepeatMode() } label: {
                 Label(model.repeatMode == .one ? "循环：单曲" : model.repeatMode == .off ? "循环：关闭" : "循环：列表",
@@ -2829,12 +2740,12 @@ public struct PlayerView: View {
         return VStack(spacing: 0) {
             controlLayer(offset: 180, showDelay: 0.025, hideDelay: 0.075,
                          collapsed: collapsed) {
-                progress(metrics: metrics)
+                progress(metrics: metrics.slimmed)
             }
             Color.clear.frame(height: metrics.progressGap)
             controlLayer(offset: 165, showDelay: 0.05, hideDelay: 0.05,
                          collapsed: collapsed) {
-                transport(width: width, height: metrics.transportHeight)
+                classicTransport(width: width, height: metrics.transportHeight)
             }
             Color.clear.frame(height: metrics.transportGap)
             controlLayer(offset: 148, showDelay: 0.075, hideDelay: 0.025,
@@ -3025,6 +2936,29 @@ public struct PlayerView: View {
     }
 
     /// 传输五键等宽：随机17 / 上一首28 / 播放40 / 下一首28 / 循环17。
+    /// 经典样式：上一首、播放、下一首三个大键，间距拉开。
+    private func classicTransport(width: CGFloat, height: CGFloat) -> AnyView {
+        let unit = width / 3
+        return AnyView(HStack(spacing: 0) {
+            skipControl(isNext: false, width: unit, height: height, glyphScale: 1.55)
+            ZStack {
+                if model.isPreparing || model.isBuffering {
+                    ProgressView().tint(.white).controlSize(.large)
+                } else {
+                    EchoPlayPauseButton(
+                        isPlaying: model.isPlaying, hitSize: min(unit, height),
+                        symbolSize: 62, tintWhite: true) {
+                        echoHaptic()
+                        Task { await model.toggle() }
+                    }
+                }
+            }
+            .frame(width: unit, height: height)
+            .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
+            skipControl(isNext: true, width: unit, height: height, glyphScale: 1.55)
+        })
+    }
+
     private func transport(width: CGFloat, height: CGFloat) -> AnyView {
         let glyphScale = min(1, width / 280)
         let buttonWidth = width / 5
@@ -3277,6 +3211,27 @@ public struct PlayerView: View {
         // 极窄控制宽（<300，如折叠屏窄栏）键边长收到 40，
         // 六键+间距仍放得下，不裁掉任何入口。
         let side: CGFloat = width >= 300 ? 44 : 40
+        if playerStyle == .classic {
+            return AnyView(HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                bottomButton("quote.bubble", "歌词", selected: lyricsSelected, side: 48, action: onLyrics)
+                Spacer(minLength: 0)
+                #if os(iOS) && canImport(AVKit)
+                EchoAirPlayButton()
+                    .frame(width: 48, height: 48)
+                    .accessibilityLabel("隔空播放")
+                Spacer(minLength: 0)
+                #endif
+                if model.sleepEndDate != nil || model.sleepAfterTrack {
+                    bottomButton("moon.zzz.fill", "睡眠定时", selected: true, side: 48) {
+                        showSleepTimer = true
+                    }
+                    Spacer(minLength: 0)
+                }
+                bottomButton("list.bullet", "待播清单", selected: queueSelected, side: 48, action: onQueue)
+                Spacer(minLength: 0)
+            })
+        }
         if playerStyle.hidesSecondaryControls {
             // 极简：底栏只留歌词/队列两个入口，次要功能收起
             // （车载/睡眠/均衡器仍可在更多菜单与设置里进，不丢功能）。

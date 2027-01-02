@@ -299,6 +299,8 @@ struct EchoStyleBackdrop: View {
 
     var body: some View {
         ZStack {
+            EchoFlowBackdrop(colors: colors, isPlaying: isPlaying,
+                             dim: style == .vinyl ? 0.55 : (style == .minimal ? 0.30 : (style == .classic ? 0.22 : 0.40)))
             switch style {
             case .classic:
                 EmptyView()
@@ -596,5 +598,44 @@ enum EchoCrashLog {
     static func clear() {
         try? FileManager.default.removeItem(at: fileURL)
         previousAbnormalExit = false
+    }
+}
+
+/// 封面取色的流动模糊背景。暂停、后台或减弱动态效果时静止。
+struct EchoFlowBackdrop: View {
+    let colors: [Color]
+    let isPlaying: Bool
+    let dim: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var still: Bool { !isPlaying || reduceMotion || scenePhase != .active }
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation(minimumInterval: 1.0 / 15, paused: still)) { context in
+                let time = context.date.timeIntervalSinceReferenceDate / 9
+                let side = max(geo.size.width, geo.size.height)
+                ZStack {
+                    color(0)
+                    ForEach(1..<4, id: \.self) { index in
+                        let phase = time + Double(index) * 2.1
+                        Circle()
+                            .fill(color(index))
+                            .frame(width: side * 0.72, height: side * 0.72)
+                            .offset(x: CGFloat(cos(phase)) * geo.size.width * 0.38,
+                                    y: CGFloat(sin(phase * 0.8)) * geo.size.height * 0.32)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .blur(radius: 90, opaque: true)
+                .overlay(Color.black.opacity(dim))
+            }
+        }
+        .clipped()
+    }
+
+    private func color(_ index: Int) -> Color {
+        colors.isEmpty ? Color(white: 0.22) : colors[index % colors.count]
     }
 }
