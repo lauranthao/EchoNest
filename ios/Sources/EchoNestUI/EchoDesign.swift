@@ -17,7 +17,6 @@ enum EchoTheme {
     static var accent: Color {
         switch UserDefaults.standard.string(forKey: "echonest.accent") {
         case "blue": return Color(red: 0.04, green: 0.52, blue: 1.00)
-        case "purple": return Color(red: 0.69, green: 0.32, blue: 0.87)
         case "pink": return Color(red: 1.00, green: 0.22, blue: 0.37)
         case "orange": return Color(red: 1.00, green: 0.62, blue: 0.04)
         case "green": return Color(red: 0.19, green: 0.82, blue: 0.35)

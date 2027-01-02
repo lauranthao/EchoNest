@@ -2922,7 +2922,8 @@ public final class AppModel: ObservableObject {
             importNotice = "《\(track.title)》已经下载过了"
             return
         }
-        guard !downloadQueue.contains(where: { $0.id == track.id }) else {
+        guard activeDownloadTrack?.id != track.id,
+              !downloadQueue.contains(where: { $0.id == track.id }) else {
             importNotice = "《\(track.title)》已在下载队列里"
             return
         }
@@ -3673,7 +3674,7 @@ public final class AppModel: ObservableObject {
                 as? AppleMusicSource else {
             isPreparing = false
             await handlePlaybackFailure(
-                reason: "Apple Music 未授权，先到设置里授权")
+                reason: "系统曲库未授权，先到设置里授权")
             return
         }
         do {
@@ -3740,7 +3741,7 @@ public final class AppModel: ObservableObject {
             if !Self.isCancellation(error) {
                 if generation == playGeneration { isPreparing = false }
                 await handlePlaybackFailure(
-                    reason: "Apple Music 播放失败：\(error.localizedDescription)。"
+                    reason: "系统曲库播放失败：\(error.localizedDescription)。"
                         + "确认有订阅且已授权；自签包可能缺 MusicKit entitlement")
                 return
             }
@@ -3780,12 +3781,15 @@ public final class AppModel: ObservableObject {
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
             coverData = data; lyrics = remoteLyrics
         } else if let source = serverSource(forSourceID: track.sourceID) {
-            async let urlTask = coverURL(for: track, size: 600)
             async let lyricsTask = source.lyrics(for: track)
-            async let dataTask = coverData(for: track, size: 600)
-            let (url, remoteLyrics, downloaded) = await (urlTask, lyricsTask, dataTask)
+            let url = await coverURL(for: track, size: 600)
+            let downloaded = await coverData(for: track, size: 600)
             guard generation == playGeneration, currentTrack?.id == track.id else { return }
-            coverURL = url; coverData = downloaded; lyrics = remoteLyrics
+            coverURL = url; coverData = downloaded
+            publishNowPlaying()
+            let remoteLyrics = await lyricsTask
+            guard generation == playGeneration, currentTrack?.id == track.id else { return }
+            lyrics = remoteLyrics
         } else {
             // 来源还没恢复出来也不能整页占位：直接走统一封面链路
             // （缓存/匹配/iTunes 兜底），歌词用已存匹配。
@@ -4106,7 +4110,7 @@ public final class AppModel: ObservableObject {
                 : "请求失败（HTTP \(code)）"
         case MusicSourceError.invalidServerURL: return "服务器地址不对：公网 https，局域网 http"
         case MusicSourceError.serverUnavailable: return "连不上服务器，检查地址和网络"
-        case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是 Subsonic 服务"
+        case MusicSourceError.malformedResponse: return "服务器返回看不懂，可能不是受支持的音乐服务"
         case MusicSourceError.unsupportedTrack: return "这首歌的来源不可用"
         case let MusicSourceError.staleStream(message):
             return "已自动刷新登录、重新取直链重试还是不行，检查这个云盘/服务器的登录状态。\(message)"

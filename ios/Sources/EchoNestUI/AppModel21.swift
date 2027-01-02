@@ -190,7 +190,7 @@ extension AppModel {
     /// 标签是否已是真实档位（占位/未知不算，要继续重试）。
     static func isCompleteQualityText(_ text: String) -> Bool {
         !text.contains("探测中") && !text.contains("未知")
-            && text != "Apple Music"
+            && text != "系统曲库"
     }
 
     /// 所有歌曲行音质：所有来源都标。缓存命中直接出；未命中先出
@@ -218,7 +218,7 @@ extension AppModel {
 
     private static func rowQualityPlaceholder(_ track: Track) -> String {
         if track.sourceID.hasPrefix("appleMusic:") {
-            return "Apple Music · 档位探测中"
+            return "系统曲库 · 档位探测中"
         }
         let ext = (track.sourceTrackID as NSString).pathExtension
             .lowercased()
@@ -535,13 +535,22 @@ extension AppModel {
 
     // 批量编辑本地标签
     public func batchEditLocal(tracks: [Track], artist: String?, album: String?) async {
+        var succeeded = 0
+        var failed = 0
         for track in tracks where track.sourceID == localSource.id {
-            _ = try? await localSource.updateMetadata(
-                track, title: track.title,
-                artist: artist ?? track.artist, album: album ?? track.album)
+            do {
+                _ = try await localSource.updateMetadata(
+                    track, title: track.title,
+                    artist: artist ?? track.artist, album: album ?? track.album)
+                succeeded += 1
+            } catch {
+                failed += 1
+            }
         }
         localTracks = await localSource.reload()
-        importNotice = "已批量编辑 \(tracks.count) 首"
+        importNotice = failed == 0
+            ? "已批量编辑 \(succeeded) 首"
+            : "已批量编辑 \(succeeded) 首，\(failed) 首失败"
     }
 
     // 下载管理（cancelQueuedDownload 在 AppModel 真取消）

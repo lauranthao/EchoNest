@@ -174,7 +174,7 @@ struct LocalTrackEditView: View {
             .overlay {
                 ZStack {
                     LinearGradient(
-                        colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
+                        colors: [.blue.opacity(0.85), .blue.opacity(0.55)],
                         startPoint: .topLeading, endPoint: .bottomTrailing)
                     #if canImport(UIKit)
                     if let coverData, let ui = UIImage(data: coverData) {

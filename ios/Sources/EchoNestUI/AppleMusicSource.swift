@@ -52,7 +52,7 @@ public actor AppleMusicSource: ServerMusicSource {
         #if canImport(MusicKit) && os(iOS)
         let status = await MusicAuthorization.request()
         guard status == .authorized else {
-            return (false, "Apple Music 未授权：\(authorizationText())")
+            return (false, "系统曲库未授权：\(authorizationText())")
         }
         do {
             let subscription = try await MusicSubscription.current
@@ -62,7 +62,7 @@ public actor AppleMusicSource: ServerMusicSource {
             if subscription.hasCloudLibraryEnabled {
                 return (true, "已授权，可播资料库（无订阅，曲库歌曲播不了）")
             }
-            return (true, "已授权，但当前账号没有 Apple Music 订阅，"
+            return (true, "已授权，但当前账号没有流媒体订阅，"
                 + "只能播资料库里已有的歌")
         } catch {
             return (false, "授权成功但读不到订阅状态：\(error.localizedDescription)。"
@@ -684,7 +684,7 @@ public actor AppleMusicSource: ServerMusicSource {
             let detailed = (try? await song.with(.audioVariants)) ?? song
             songsByID[sourceTrackID] = detailed
             let variants = detailed.audioVariants ?? []
-            var parts = ["Apple Music"]
+            var parts = ["系统曲库"]
             if variants.contains(.dolbyAtmos)
                 || variants.contains(.spatialAudio) {
                 parts.append("杜比全景声可用")
@@ -704,7 +704,7 @@ public actor AppleMusicSource: ServerMusicSource {
             }
         }
         #endif
-        return "Apple Music · 档位探测中"
+        return "系统曲库 · 档位探测中"
     }
 
     private var qualityByID: [String: String] = [:]
@@ -1111,7 +1111,7 @@ actor AppleCatalogService {
            !songIDs.contains(searched) { songIDs.append(searched) }
         for songID in songIDs {
             if let traits = await fetchAudioTraits(songID: songID) {
-                var parts = ["Apple Music"]
+                var parts = ["系统曲库"]
                 if traits.contains("atmos") || traits.contains("spatial") {
                     parts.append("杜比全景声可用")
                 }
@@ -1320,6 +1320,6 @@ actor AppleCatalogService {
 /// Apple Music 曲库歌曲需要订阅。
 struct AppleMusicSubscriptionRequired: LocalizedError {
     var errorDescription: String? {
-        "当前账号没有可播放曲库歌曲的 Apple Music 订阅。资料库里已购买或已下载的歌曲仍可播放。"
+        "当前账号没有可播放曲库歌曲的流媒体订阅。资料库里已购买或已下载的歌曲仍可播放。"
     }
 }

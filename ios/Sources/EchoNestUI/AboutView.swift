@@ -272,7 +272,7 @@ struct AboutView: View {
         switch icon {
         case "globe": return Color(red: 0.20, green: 0.56, blue: 0.92)
         case "exclamationmark.bubble": return Color(red: 0.97, green: 0.64, blue: 0.16)
-        case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
+        case "sparkles": return Color(red: 0.36, green: 0.58, blue: 0.90)
         default: return Color(red: 0.25, green: 0.28, blue: 0.34)
         }
     }

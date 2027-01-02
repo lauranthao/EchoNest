@@ -238,7 +238,7 @@ struct StatsView: View {
                          durationText(summary.listenedSeconds), "听歌时长")
                 statTile("play.circle.fill", Color(red: 0.95, green: 0.36, blue: 0.36),
                          "\(summary.playCount) 次", "播放次数")
-                statTile("music.note", Color(red: 0.66, green: 0.36, blue: 0.90),
+                statTile("music.note", Color(red: 0.36, green: 0.58, blue: 0.90),
                          "\(summary.distinctTracks) 首", "听过的歌")
                 statTile("person.2.fill", Color(red: 0.22, green: 0.72, blue: 0.46),
                          "\(summary.distinctArtists) 位", "听过的歌手")
@@ -514,7 +514,7 @@ private struct EchoStatsReportCard: View {
                          Color(red: 0.95, green: 0.36, blue: 0.36),
                          "\(summary.playCount) 次", "播放次数")
                     tile("music.note",
-                         Color(red: 0.66, green: 0.36, blue: 0.90),
+                         Color(red: 0.36, green: 0.58, blue: 0.90),
                          "\(summary.distinctTracks) 首", "听过的歌")
                 }
                 HStack(spacing: 12) {

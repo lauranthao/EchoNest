@@ -451,6 +451,7 @@ public struct RootView: View {
                 .background { EchoDetailBackdrop { AlbumCoverView(model: model, album: album) } }
                 .modifier(EchoZoom(id: album.id, isSource: false))
         case .artist(let artist): ArtistDetailView(model: model, artist: artist)
+            .modifier(EchoZoom(id: artist.id, isSource: false))
         case .playlist(let playlist): PlaylistDetailView(model: model, playlist: playlist)
                 .background { EchoDetailBackdrop { PlaylistCoverView(model: model, playlist: playlist) } }
                 .modifier(EchoZoom(id: playlist.id, isSource: false))
@@ -542,7 +543,7 @@ struct OnboardingView: View {
                       ("person.crop.circle.badge.xmark", "没有账号，没有订阅"),
                       ("lock.shield.fill", "不追踪，数据只在本机")],
              colors: [Color(red: 0.20, green: 0.65, blue: 0.95),
-                      Color(red: 0.45, green: 0.35, blue: 0.95)]),
+                      Color(red: 0.35, green: 0.61, blue: 0.95)]),
         Page(icon: "folder.fill", title: "本地导入",
              text: "导入手机里的歌曲或整个文件夹，支持常见无损与有损格式；封面和歌词会自动补齐，补不到的也可以自己改。",
              points: [("folder.badge.plus", "歌曲和整个文件夹都能导入"),
@@ -551,19 +552,19 @@ struct OnboardingView: View {
              colors: [Color(red: 0.95, green: 0.55, blue: 0.20),
                       Color(red: 0.95, green: 0.30, blue: 0.45)]),
         Page(icon: "server.rack", title: "服务器与云盘",
-             text: "连接你自己的 Navidrome、Jellyfin 等音乐服务器，或 WebDAV 等云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。",
-             points: [("server.rack", "Navidrome、Jellyfin 等服务器"),
-                      ("cloud.fill", "WebDAV 等云盘在线听"),
+             text: "连接你自己的音乐服务器或云盘，在线听你自己曲库里的歌，凭证只存在这台设备上。",
+             points: [("server.rack", "自建音乐服务器"),
+                      ("cloud.fill", "云盘在线听"),
                       ("key.fill", "凭证只存在这台设备上")],
              colors: [Color(red: 0.15, green: 0.75, blue: 0.55),
                       Color(red: 0.10, green: 0.55, blue: 0.80)]),
-        Page(icon: "apple.logo", title: "Apple Music 与歌词音质",
-             text: "授权后可播放你 Apple Music 资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。",
-             points: [("apple.logo", "播放你的 Apple Music 资料库"),
+        Page(icon: "music.note.list", title: "系统曲库与歌词音质",
+             text: "授权后可播放系统资料库里的歌；逐字歌词、流动封面背景、均衡器和真实音质显示都在播放页里。",
+             points: [("music.note.list", "播放系统资料库"),
                       ("text.quote", "逐字歌词与流动封面背景"),
                       ("slider.horizontal.3", "均衡器与真实音质显示")],
              colors: [Color(red: 0.95, green: 0.25, blue: 0.35),
-                      Color(red: 0.65, green: 0.30, blue: 0.90)]),
+                      Color(red: 0.30, green: 0.53, blue: 0.90)]),
     ]
 
     private var currentColors: [Color] {
@@ -1021,7 +1022,7 @@ struct CoverView: View {
             .overlay {
                 ZStack {
                     LinearGradient(
-                        colors: [.indigo.opacity(0.75), .teal.opacity(0.75)],
+                        colors: [.blue.opacity(0.85), .blue.opacity(0.55)],
                         startPoint: .topLeading, endPoint: .bottomTrailing)
                     #if canImport(UIKit)
                     if let decoded, decodedFor == identity {
@@ -1197,7 +1198,7 @@ struct DecodedCoverView: View {
             .overlay {
                 ZStack {
                     LinearGradient(
-                        colors: [.purple.opacity(0.7), .blue.opacity(0.7)],
+                        colors: [.blue.opacity(0.7), .blue.opacity(0.7)],
                         startPoint: .topLeading, endPoint: .bottomTrailing)
                     #if canImport(UIKit)
                     if let decoded {
@@ -1432,6 +1433,7 @@ struct ArtistCard: View {
             .frame(maxWidth: fillsColumn ? .infinity : nil)
         }
         .buttonStyle(EchoCardPressStyle())
+        .modifier(EchoZoom(id: artist.id, isSource: true))
         .modifier(EchoShelfMotion())
         .contextMenu { ArtistMenuItems(model: model, artist: artist) }
     }
@@ -1677,11 +1679,11 @@ extension View {
                 Button { model.playNext(track); echoHaptic() } label: {
                     Label("下一首", systemImage: "text.insert")
                 }
-                .tint(.indigo)
+                .tint(.blue)
                 Button { model.addToQueue(track); echoHaptic() } label: {
                     Label("队列", systemImage: "text.append")
                 }
-                .tint(.teal)
+                .tint(.blue)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button { onAddToPlaylist() } label: {
@@ -2455,12 +2457,12 @@ struct DiscoverView: View {
                     Text("每次都是一份新混音").font(.subheadline)
                         .foregroundStyle(.white.opacity(0.85))
                     HStack(spacing: EchoSpace.s) {
-                        if startingShuffle { ProgressView().tint(Color(red: 0.36, green: 0.08, blue: 0.36)) }
+                        if startingShuffle { ProgressView().tint(Color(red: 0.08, green: 0.22, blue: 0.36)) }
                         Label(startingShuffle ? "准备中…" : "随机播放",
                               systemImage: "play.fill")
                     }
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color(red: 0.36, green: 0.08, blue: 0.36))
+                    .foregroundStyle(Color(red: 0.08, green: 0.22, blue: 0.36))
                     .padding(.horizontal, EchoSpace.l)
                     .frame(minHeight: 44)
                     .background(.white, in: Capsule())
@@ -2479,7 +2481,7 @@ struct DiscoverView: View {
                 ZStack {
                     LinearGradient(
                         stops: [
-                            .init(color: Color(red: 0.30, green: 0.10, blue: 0.56), location: 0),
+                            .init(color: Color(red: 0.10, green: 0.31, blue: 0.56), location: 0),
                             .init(color: Color(red: 0.66, green: 0.14, blue: 0.44), location: 0.55),
                             .init(color: Color(red: 0.93, green: 0.40, blue: 0.20), location: 1)
                         ],
@@ -2496,7 +2498,7 @@ struct DiscoverView: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .shadow(color: Color(red: 0.50, green: 0.12, blue: 0.42).opacity(0.32),
+            .shadow(color: Color(red: 0.12, green: 0.28, blue: 0.50).opacity(0.32),
                     radius: 18, x: 0, y: 10)
         }
         .buttonStyle(.plain)
@@ -2532,10 +2534,10 @@ struct DiscoverView: View {
     private func stationCard(_ artist: Artist, side: CGFloat = 160) -> some View {
         let palette: [Color] = {
             switch artist.id.utf8.reduce(0, { ($0 + Int($1)) % 3 }) {
-            case 0: return [Color(red: 0.26, green: 0.12, blue: 0.34),
+            case 0: return [Color(red: 0.12, green: 0.20, blue: 0.34),
                             Color(red: 0.72, green: 0.30, blue: 0.38)]
             case 1: return [Color(red: 0.10, green: 0.24, blue: 0.34),
-                            Color(red: 0.18, green: 0.55, blue: 0.62)]
+                            Color(red: 0.18, green: 0.37, blue: 0.62)]
             default: return [Color(red: 0.35, green: 0.12, blue: 0.10),
                              Color(red: 0.82, green: 0.25, blue: 0.13)]
             }
@@ -6277,10 +6279,10 @@ struct SearchView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 12)], spacing: 12) {
                 browseTile(.songs, "歌曲", 0, .pink)
                 browseTile(.albums, "专辑", 1, .blue)
-                browseTile(.artists, "歌手", 2, .purple)
+                browseTile(.artists, "歌手", 2, .blue)
                 browseTile(.playlists, "歌单", 3, .orange)
-                browseTile(.favorites, "收藏", 4, .teal)
-                browseTile(.downloads, "已下载", 5, .indigo)
+                browseTile(.favorites, "收藏", 4, .blue)
+                browseTile(.downloads, "已下载", 5, .blue)
             }
             .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 12, trailing: 20))
             .listRowSeparator(.hidden)
@@ -6746,17 +6748,17 @@ struct SettingsView: View {
         return [
             ("资料与外观", [item("sources", "服务器与云盘", "server.rack", sourcesDetail, .blue),
                        item("appearance", "外观", "paintbrush.fill",
-                            theme == "light" ? "浅色" : theme == "dark" ? "深色" : "跟随系统", .purple)]),
+                            theme == "light" ? "浅色" : theme == "dark" ? "深色" : "跟随系统", .blue)]),
             ("播放", [item("playback", "播放设置", "play.fill", playbackSummary, .pink),
                     item("eq", "均衡器", "slider.horizontal.3", model.eqSettings.presetName, .orange),
-                    item("sleep", "睡眠定时", "moon.zzz.fill", sleepSummary, .indigo)]),
+                    item("sleep", "睡眠定时", "moon.zzz.fill", sleepSummary, .blue)]),
             ("功能", [item("stats", "听歌报告", "chart.bar.fill", "\(model.statsStore.totalPlayCount) 次", .green),
-                    item("folders", "文件夹浏览", "folder.fill", "\(model.localTracks.count) 首", .teal),
+                    item("folders", "文件夹浏览", "folder.fill", "\(model.localTracks.count) 首", .blue),
                     item("downloads", "离线下载", "arrow.down", "\(model.downloadedTracks.count) 首", .blue),
                     item("batch", "批量编辑标签", "tag.fill", "", .brown),
                     item("backup", "导入导出与备份", "square.and.arrow.up", "m3u", .gray),
-                    item("metadata", "在线封面/歌词匹配", "sparkles", "", .mint),
-                    item("wifi", "Wi-Fi 传歌", "wifi", "局域网", .cyan)]),
+                    item("metadata", "在线封面/歌词匹配", "sparkles", "", .blue),
+                    item("wifi", "Wi-Fi 传歌", "wifi", "局域网", .blue)]),
             ("其他", [item("storage", "存储管理", "internaldrive.fill",
                          ByteCountFormatter.string(fromByteCount: model.coverCacheBytes + model.audioCacheBytes,
                                                    countStyle: .file), .gray),
@@ -6880,10 +6882,10 @@ struct SettingsView: View {
         case "moon.zzz": return Color(red: 0.32, green: 0.30, blue: 0.72)
         case "chart.bar": return Color(red: 0.22, green: 0.72, blue: 0.46)
         case "folder": return Color(red: 0.20, green: 0.60, blue: 0.90)
-        case "arrow.down.circle": return Color(red: 0.16, green: 0.62, blue: 0.70)
+        case "arrow.down.circle": return Color(red: 0.16, green: 0.40, blue: 0.70)
         case "tag": return Color(red: 0.97, green: 0.64, blue: 0.16)
         case "square.and.arrow.up.on.square": return Color(red: 0.42, green: 0.50, blue: 0.62)
-        case "sparkles": return Color(red: 0.66, green: 0.36, blue: 0.90)
+        case "sparkles": return Color(red: 0.36, green: 0.58, blue: 0.90)
         case "wifi": return Color(red: 0.20, green: 0.56, blue: 0.92)
         case "internaldrive": return Color(red: 0.50, green: 0.55, blue: 0.62)
         default: return EchoTheme.accent
@@ -6924,7 +6926,7 @@ struct AppearanceSettingsView: View {
     var body: some View {
         Form {
             EchoSettingsHeader(title: "外观", detail: "主题、强调色与播放样式",
-                               icon: "paintbrush.fill", colors: [.purple, .indigo])
+                               icon: "paintbrush.fill", colors: [.blue, .blue.opacity(0.65)])
             Section("主题") {
                 Picker("外观", selection: $theme) {
                     Text("跟随系统").tag("system")
@@ -7005,7 +7007,7 @@ struct PlaybackSettingsView: View {
             }
             Section("过渡") {
                 Toggle("智能 AutoMix", isOn: $model.autoMixEnabled)
-                Text("分析节拍、调性和能量，自动选混音点和淡化时长，下一首跳过前奏混入。本地和已下载歌曲完整分析；服务器和云盘歌曲尝试读直链分析，读不了时保守淡化。Apple Music 歌曲音量不受控，与其他来源之间单边淡化，两首都是 Apple Music 时只在尾奏点提前切换。")
+                Text("分析节拍、调性和能量，自动选混音点和淡化时长，下一首跳过前奏混入。本地和已下载歌曲完整分析；服务器和云盘歌曲尝试读直链分析，读不了时保守淡化。系统曲库歌曲音量不受控，与其他来源之间单边淡化，两首都是系统曲库时只在尾奏点提前切换。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Picker("交叉淡入淡出", selection: $model.crossfadeSeconds) {
                     Text("关闭").tag(0.0)
@@ -7222,7 +7224,7 @@ struct SourcesSettingsView: View {
     var body: some View {
         Form {
             EchoSettingsHeader(title: "音乐来源", detail: "服务器、云盘与本地曲库",
-                               icon: "server.rack", colors: [.blue, .teal])
+                               icon: "server.rack", colors: [.blue, .blue.opacity(0.65)])
             Section("曲库来源") {
                 HStack {
                     Label("本地歌曲", systemImage: "folder")

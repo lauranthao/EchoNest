@@ -125,7 +125,7 @@ enum EchoPlayerStatus {
     static func sourceLabel(sourceID: String, localSourceID: String,
                             remoteName: String?) -> String? {
         if sourceID == localSourceID { return "本地" }
-        if sourceID.hasPrefix("appleMusic") { return "Apple Music" }
+        if sourceID.hasPrefix("appleMusic") { return "系统曲库" }
         if let name = remoteName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty { return name }
         return nil

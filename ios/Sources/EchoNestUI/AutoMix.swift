@@ -14,7 +14,7 @@ import Accelerate
 // 服务器不支持 Range、格式系统解不了（ogg/ape 等走转码的）分析失败，
 // 退回保守过渡（固定短淡化、不跳前奏），不假装分析过。
 // Apple Music：系统播放器无 PCM、无音量控制，拿不到分析数据；
-// 与本地/服务器歌之间做单边淡化重叠，两首都是 Apple Music 时
+// 与本地/服务器歌之间做单边淡化重叠，两首都是系统曲库 时
 // 只在尾奏点提前切换、无淡化。界面文案如实说明。
 
 struct AutoMixProfile: Codable, Equatable {
@@ -118,9 +118,9 @@ enum AutoMixPlanner {
         if bothApple { fade = 0 }
         let summary: String
         if bothApple {
-            summary = "两首都是 Apple Music，只能在尾奏点提前切换"
+            summary = "两首都是系统曲库，只能在尾奏点提前切换"
         } else if currentIsAppleMusic || nextIsAppleMusic {
-            summary = "Apple Music 一侧音量不受控，单边淡化重叠"
+            summary = "系统曲库一侧音量不受控，单边淡化重叠"
         } else if score != nil {
             summary = "已分析节拍/调性/能量，淡化 \(Int(fade.rounded())) 秒"
         } else {

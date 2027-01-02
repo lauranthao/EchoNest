@@ -2164,6 +2164,12 @@ public struct PlayerView: View {
     /// 横屏左栏：封面按剩余高度缩放，高度太小就让位给播控。
     private func wideColumn(_ track: Track, width: CGFloat, height: CGFloat,
                             controlsWidth: CGFloat, metrics: ControlMetrics) -> AnyView {
+        if playerStyle == .minimal {
+            return minimalWideColumn(track, width: width, height: height)
+        }
+        if playerStyle == .immersive {
+            return immersiveWideColumn(track, width: width, height: height)
+        }
         let art = max(0, min(width, height - 290, 460))
         let alignment: HorizontalAlignment = playerStyle == .immersive ? .leading : .center
         return AnyView(
@@ -2183,6 +2189,79 @@ public struct PlayerView: View {
                           onLyrics: { selectPanelWide(.lyrics) },
                           onQueue: { selectPanelWide(panelPage == .queue ? .lyrics : .queue) })
                     .frame(height: 44)
+            }
+            .frame(width: width, height: height)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        )
+    }
+
+    /// 极简横屏：小方封面、居中文字、细进度条。
+    private func minimalWideColumn(_ track: Track, width: CGFloat, height: CGFloat) -> AnyView {
+        let barWidth = min(width, 340)
+        let art = max(0, min(barWidth * 0.8, height - 300))
+        return AnyView(
+            VStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if art >= 64 {
+                    CoverView(model: model, track: track, cornerRadius: 8)
+                        .frame(width: art, height: art)
+                        .shadow(color: .black.opacity(0.3), radius: 24, y: 14)
+                }
+                Spacer(minLength: 0)
+                centeredTitle(track)
+                    .frame(width: barWidth)
+                progress(metrics: ControlMetrics(width: barWidth).slimmed)
+                    .frame(width: barWidth)
+                smallTransport(width: min(barWidth, 270), playSize: 36)
+                bottomBar(width: barWidth,
+                          lyricsSelected: panelPage == .lyrics,
+                          queueSelected: panelPage == .queue,
+                          onLyrics: { selectPanelWide(.lyrics) },
+                          onQueue: { selectPanelWide(panelPage == .queue ? .lyrics : .queue) })
+                    .frame(height: 44)
+            }
+            .frame(width: width, height: height)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        )
+    }
+
+    /// 沉浸横屏：左栏整块铺封面，超大歌名和控件叠在下部。
+    private func immersiveWideColumn(_ track: Track, width: CGFloat, height: CGFloat) -> AnyView {
+        let barWidth = max(0, width - 32)
+        return AnyView(
+            ZStack(alignment: .bottom) {
+                CoverView(model: model, track: track, cornerRadius: 24, maxPixel: 1200)
+                    .frame(width: width, height: height)
+                    .opacity(model.isPlaying ? 1 : 0.72)
+                LinearGradient(colors: [.clear, .black.opacity(0.9)],
+                               startPoint: .top, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(track.title)
+                        .font(.system(.title, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                    HStack(spacing: 10) {
+                        artistButton(track)
+                        Spacer(minLength: 0)
+                        FavoriteStarButton(model: model, track: track)
+                        moreMenu(track)
+                    }
+                    .foregroundStyle(.white)
+                    progress(metrics: ControlMetrics(width: barWidth).slimmed)
+                        .frame(width: barWidth)
+                    smallTransport(width: barWidth, playSize: 38)
+                    bottomBar(width: barWidth,
+                              lyricsSelected: panelPage == .lyrics,
+                              queueSelected: panelPage == .queue,
+                              onLyrics: { selectPanelWide(.lyrics) },
+                              onQueue: { selectPanelWide(panelPage == .queue ? .lyrics : .queue) })
+                        .frame(height: 44)
+                }
+                .frame(width: barWidth)
+                .padding(.bottom, 10)
             }
             .frame(width: width, height: height)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -3459,7 +3538,7 @@ public struct PlayerView: View {
                             Button { model.playNext(track); echoHaptic() } label: {
                                 Label("下一首", systemImage: "text.insert")
                             }
-                            .tint(.indigo)
+                            .tint(.blue)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
