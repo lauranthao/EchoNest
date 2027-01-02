@@ -89,8 +89,9 @@ struct EchoDetailBackdrop<Cover: View>: View {
             ZStack {
                 EchoTheme.pageBase
                 cover()
-                    .frame(width: side, height: side)
-                    .blur(radius: 80, opaque: true)
+                    .frame(width: side / 4, height: side / 4)
+                    .blur(radius: 20, opaque: true)
+                    .scaleEffect(4)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
                 LinearGradient(colors: [EchoTheme.pageBase.opacity(scheme == .dark ? 0.30 : 0.45),

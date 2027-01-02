@@ -3861,7 +3861,7 @@ struct DetailHero<Cover: View, Subtitle: View, Actions: View>: View {
     let title: String
     let metadata: String
     var coverSize: CGFloat
-    var titleFont: Font = .system(.largeTitle, weight: .bold)
+    var titleFont: Font = .title2.bold()
     var isLoading = false
     /// 歌手页宽屏侧栏标题走艺术字，专辑/歌单标题保持原样。
     var titleIsArtistName = false

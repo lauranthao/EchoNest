@@ -615,7 +615,10 @@ struct EchoFlowBackdrop: View {
         GeometryReader { geo in
             TimelineView(.animation(minimumInterval: 1.0 / 15, paused: still)) { context in
                 let time = context.date.timeIntervalSinceReferenceDate / 9
-                let side = max(geo.size.width, geo.size.height)
+                // 按四分之一尺寸绘制和模糊，再放大铺满。
+                let width = geo.size.width / 4
+                let height = geo.size.height / 4
+                let side = max(width, height)
                 ZStack {
                     color(0)
                     ForEach(1..<4, id: \.self) { index in
@@ -623,12 +626,15 @@ struct EchoFlowBackdrop: View {
                         Circle()
                             .fill(color(index))
                             .frame(width: side * 0.72, height: side * 0.72)
-                            .offset(x: CGFloat(cos(phase)) * geo.size.width * 0.38,
-                                    y: CGFloat(sin(phase * 0.8)) * geo.size.height * 0.32)
+                            .offset(x: CGFloat(cos(phase)) * width * 0.38,
+                                    y: CGFloat(sin(phase * 0.8)) * height * 0.32)
                     }
                 }
+                .frame(width: width, height: height)
+                .clipped()
+                .blur(radius: 23, opaque: true)
+                .scaleEffect(4)
                 .frame(width: geo.size.width, height: geo.size.height)
-                .blur(radius: 90, opaque: true)
                 .overlay(Color.black.opacity(dim))
             }
         }

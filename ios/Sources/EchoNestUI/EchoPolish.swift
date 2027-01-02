@@ -104,10 +104,15 @@ struct EchoAmbient: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        CoverView(model: model, track: track, cornerRadius: 0)
-            .frame(maxWidth: .infinity)
+        // 缩到四分之一尺寸模糊再放大，离屏渲染面积小得多。
+        GeometryReader { geo in
+            CoverView(model: model, track: track, cornerRadius: 0)
+                .frame(width: geo.size.width / 4, height: 90)
+                .clipped()
+                .blur(radius: 20, opaque: true)
+                .scaleEffect(4, anchor: .topLeading)
+        }
             .frame(height: 360)
-            .blur(radius: 80, opaque: true)
             .opacity(scheme == .dark ? 0.38 : 0.22)
             .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
             .clipped()
